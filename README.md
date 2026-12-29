@@ -4,6 +4,15 @@ Design and animate 3D iterated function systems: take a shape, repeat it with a
 turn, a shift and a change of size, branch it into a fractal, mirror it, light it
 and turn the result into a video, a GIF, a stereo picture or a printable model.
 
+<p align="center">
+  <a href="https://github.com/SRathinaGiri/3DIFSAnimator/releases/latest"><img src="docs/cards/download.png" width="32%" alt="Download for Windows"></a>
+  <a href="#describe-it-in-plain-english"><img src="docs/cards/plain-english.png" width="32%" alt="Describe a scene in plain English"></a>
+  <a href="#find-your-way-around"><img src="docs/cards/features.png" width="32%" alt="What it can do"></a>
+  <a href="#recipes"><img src="docs/cards/recipes.png" width="32%" alt="Recipes: a scene in a few lines of text"></a>
+  <a href="#build-it"><img src="docs/cards/build.png" width="32%" alt="Build it from source"></a>
+  <a href="https://github.com/SRathinaGiri/3DIFSAnimator/issues"><img src="docs/cards/ideas.png" width="32%" alt="Share an idea or report a problem"></a>
+</p>
+
 ![Twenty of the built-in scenes](docs/worlds.png)
 
 ![The editor](docs/editor.png)

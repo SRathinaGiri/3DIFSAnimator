@@ -222,7 +222,7 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
     setup.power_preference = wgpu::PowerPreference::HighPerformance;
     setup.device_descriptor = Arc::new(crate::render::device_descriptor);
     let mut viewport = ViewportBuilder::default().with_title("IFS Animator").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 620.0]);
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app_icon.png")) {
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/window_icon.png")) {
         viewport = viewport.with_icon(icon);
     }
     let options = eframe::NativeOptions {
