@@ -3,7 +3,7 @@
 //!
 //! The skull's formula and the ideas for the other parts come from Delirium
 //! (<https://github.com/snicker02/Delirium>), MIT licence, copyright (c) 2026
-//! Brad Stefanov (snicker02). See LICENSE.
+//! Brad Stefanov (snicker02). See THIRD-PARTY.md.
 
 use crate::mesh::RawMesh;
 use crate::project::ShapeKind;

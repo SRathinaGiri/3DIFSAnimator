@@ -165,4 +165,5 @@ are thousands of copies.
 rendered pixels.
 
 MIT licensed, see [LICENSE](LICENSE). The skull, ten palettes and the ideas for
-several worlds come from [Delirium](https://github.com/snicker02/Delirium) by Brad Stefanov (MIT).
+several worlds come from [Delirium](https://github.com/snicker02/Delirium) by Brad Stefanov (MIT), see
+[THIRD-PARTY.md](THIRD-PARTY.md).
