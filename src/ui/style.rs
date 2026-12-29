@@ -1,59 +1,130 @@
 //! Colours and the handful of custom widgets the editor is built from.
 
 use eframe::egui::{self, *};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-pub const BG: Color32 = Color32::from_rgb(13, 15, 19);
-pub const PANEL: Color32 = Color32::from_rgb(20, 23, 29);
-pub const CARD: Color32 = Color32::from_rgb(29, 33, 41);
-pub const LINE: Color32 = Color32::from_rgb(44, 50, 61);
-pub const TEXT: Color32 = Color32::from_rgb(220, 225, 233);
-pub const DIM: Color32 = Color32::from_rgb(142, 151, 166);
-pub const ACCENT: Color32 = Color32::from_rgb(76, 164, 255);
 pub const AXES: [Color32; 3] = [Color32::from_rgb(244, 92, 92), Color32::from_rgb(108, 208, 108), Color32::from_rgb(98, 156, 255)];
 
-pub fn install(ctx: &Context) {
-    ctx.set_theme(Theme::Dark);
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = vec2(6.0, 6.0);
-        s.spacing.button_padding = vec2(9.0, 4.0);
-        s.spacing.interact_size.y = 22.0;
-        s.spacing.slider_rail_height = 5.0;
-        s.interaction.tooltip_delay = 0.35;
-        let v = &mut s.visuals;
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.window_stroke = Stroke::new(1.0, LINE);
-        v.extreme_bg_color = Color32::from_rgb(12, 14, 18);
-        v.override_text_color = Some(TEXT);
-        v.selection.bg_fill = Color32::from_rgb(34, 86, 144);
-        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-        v.slider_trailing_fill = true;
-        v.handle_shape = style::HandleShape::Circle;
-        v.window_corner_radius = CornerRadius::same(10);
-        v.menu_corner_radius = CornerRadius::same(8);
-        for (w, fill) in [
-            (&mut v.widgets.inactive, CARD),
-            (&mut v.widgets.hovered, Color32::from_rgb(42, 48, 60)),
-            (&mut v.widgets.active, Color32::from_rgb(52, 60, 76)),
-            (&mut v.widgets.open, Color32::from_rgb(42, 48, 60)),
-        ] {
-            w.bg_fill = fill;
-            w.weak_bg_fill = fill;
-            w.corner_radius = CornerRadius::same(6);
-            w.bg_stroke = Stroke::NONE;
-            w.expansion = 0.0;
-        }
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    });
+/// The colours of one theme.
+pub struct Palette {
+    pub bg: Color32,
+    pub panel: Color32,
+    pub card: Color32,
+    pub hover: Color32,
+    pub active: Color32,
+    pub field: Color32,
+    pub line: Color32,
+    pub text: Color32,
+    pub dim: Color32,
+    /// Text and marks that stand out most.
+    pub strong: Color32,
+    pub accent: Color32,
+    pub on_accent: Color32,
+    pub selection: Color32,
+    pub good: Color32,
+    pub bad: Color32,
+    /// Behind the gallery pictures.
+    pub picture: [u8; 3],
+}
+
+/// Also used in both themes for whatever is drawn over the 3D picture.
+pub static DARK: Palette = Palette {
+    bg: Color32::from_rgb(13, 15, 19),
+    panel: Color32::from_rgb(20, 23, 29),
+    card: Color32::from_rgb(29, 33, 41),
+    hover: Color32::from_rgb(42, 48, 60),
+    active: Color32::from_rgb(52, 60, 76),
+    field: Color32::from_rgb(12, 14, 18),
+    line: Color32::from_rgb(44, 50, 61),
+    text: Color32::from_rgb(220, 225, 233),
+    dim: Color32::from_rgb(142, 151, 166),
+    strong: Color32::WHITE,
+    accent: Color32::from_rgb(76, 164, 255),
+    on_accent: Color32::from_rgb(13, 15, 19),
+    selection: Color32::from_rgb(34, 86, 144),
+    good: Color32::from_rgb(130, 220, 160),
+    bad: Color32::from_rgb(255, 140, 120),
+    picture: [24, 27, 34],
+};
+
+pub static LIGHT: Palette = Palette {
+    bg: Color32::from_rgb(208, 214, 224),
+    panel: Color32::from_rgb(246, 247, 250),
+    card: Color32::from_rgb(226, 230, 238),
+    hover: Color32::from_rgb(211, 218, 230),
+    active: Color32::from_rgb(196, 206, 222),
+    field: Color32::WHITE,
+    line: Color32::from_rgb(200, 206, 217),
+    text: Color32::from_rgb(28, 33, 42),
+    dim: Color32::from_rgb(84, 93, 108),
+    strong: Color32::from_rgb(10, 14, 22),
+    accent: Color32::from_rgb(20, 104, 214),
+    on_accent: Color32::WHITE,
+    selection: Color32::from_rgb(168, 205, 250),
+    good: Color32::from_rgb(18, 116, 62),
+    bad: Color32::from_rgb(188, 40, 28),
+    picture: [226, 230, 238],
+};
+
+static IS_LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// The colours in use.
+pub fn look() -> &'static Palette {
+    if IS_LIGHT.load(Relaxed) { &LIGHT } else { &DARK }
+}
+
+/// Follow the theme egui has settled on. True when it has just changed.
+pub fn follow(ctx: &Context) -> bool {
+    let light = ctx.theme() == Theme::Light;
+    IS_LIGHT.swap(light, Relaxed) != light
+}
+
+pub fn install(ctx: &Context, theme: ThemePreference) {
+    ctx.set_theme(theme);
+    follow(ctx);
+    for (theme, c) in [(Theme::Dark, &DARK), (Theme::Light, &LIGHT)] {
+        ctx.style_mut_of(theme, |s| {
+            s.spacing.item_spacing = vec2(6.0, 6.0);
+            s.spacing.button_padding = vec2(9.0, 4.0);
+            s.spacing.interact_size.y = 22.0;
+            s.spacing.slider_rail_height = 5.0;
+            s.interaction.tooltip_delay = 0.35;
+            let v = &mut s.visuals;
+            v.panel_fill = c.panel;
+            v.window_fill = c.panel;
+            v.window_stroke = Stroke::new(1.0, c.line);
+            v.extreme_bg_color = c.field;
+            v.override_text_color = Some(c.text);
+            v.selection.bg_fill = c.selection;
+            v.selection.stroke = Stroke::new(1.0, c.strong);
+            v.slider_trailing_fill = true;
+            v.handle_shape = style::HandleShape::Circle;
+            v.window_corner_radius = CornerRadius::same(10);
+            v.menu_corner_radius = CornerRadius::same(8);
+            for (w, fill) in [
+                (&mut v.widgets.inactive, c.card),
+                (&mut v.widgets.hovered, c.hover),
+                (&mut v.widgets.active, c.active),
+                (&mut v.widgets.open, c.hover),
+            ] {
+                w.bg_fill = fill;
+                w.weak_bg_fill = fill;
+                w.corner_radius = CornerRadius::same(6);
+                w.bg_stroke = Stroke::NONE;
+                w.expansion = 0.0;
+            }
+            v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, c.line);
+        });
+    }
 }
 
 pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(text).size(13.0).strong().color(TEXT));
+    ui.label(RichText::new(text).size(13.0).strong().color(look().text));
 }
 
 pub fn note(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.5).color(DIM));
+    ui.label(RichText::new(text).size(11.5).color(look().dim));
 }
 
 /// Label on the left, slider filling the row. Double-click the label to reset.
@@ -68,7 +139,7 @@ pub fn slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeI
 pub fn slider_with<'a>(ui: &mut Ui, label: &str, value: &'a mut f32, default: f32, help: &str, make: impl FnOnce(&'a mut f32) -> Slider<'a>) -> bool {
     ui.horizontal(|ui| {
         let (rect, name) = ui.allocate_exact_size(vec2(82.0, 20.0), Sense::click());
-        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), DIM);
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), look().dim);
         let name = name.on_hover_text(format!("{help}\nDouble-click to reset."));
         let reset = name.double_clicked();
         if reset {
@@ -84,7 +155,7 @@ pub fn slider_with<'a>(ui: &mut Ui, label: &str, value: &'a mut f32, default: f3
 pub fn xyz(ui: &mut Ui, label: &str, v: [&mut f32; 3], speed: f32, range: std::ops::RangeInclusive<f32>, suffix: &str, help: &str) {
     ui.horizontal(|ui| {
         let (rect, name) = ui.allocate_exact_size(vec2(56.0, 20.0), Sense::hover());
-        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), DIM);
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), look().dim);
         name.on_hover_text(help);
         ui.spacing_mut().item_spacing.x = 4.0;
         let w = (ui.available_width() - 8.0) / 3.0;
@@ -103,7 +174,7 @@ pub fn tile(ui: &mut Ui, size: Vec2, label: &str, selected: bool, paint: impl Fn
     r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     if ui.is_rect_visible(rect) {
         let p = ui.painter_at(rect.expand(1.0));
-        p.rect_filled(rect, 7.0, if r.hovered() { Color32::from_rgb(42, 48, 60) } else { CARD });
+        p.rect_filled(rect, 7.0, if r.hovered() { look().hover } else { look().card });
         let caption = 17.0;
         let picture = Rect::from_min_max(rect.min + vec2(2.0, 2.0), rect.max - vec2(2.0, caption));
         paint(&p, picture, r.hovered());
@@ -112,9 +183,9 @@ pub fn tile(ui: &mut Ui, size: Vec2, label: &str, selected: bool, paint: impl Fn
             Align2::CENTER_CENTER,
             label,
             FontId::proportional(if label.len() > 14 { 9.5 } else { 11.0 }),
-            if selected { Color32::WHITE } else { DIM },
+            if selected { look().strong } else { look().dim },
         );
-        let stroke = if selected { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, LINE) };
+        let stroke = if selected { Stroke::new(2.0, look().accent) } else { Stroke::new(1.0, look().line) };
         p.rect_stroke(rect, 7.0, stroke, StrokeKind::Inside);
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
@@ -138,7 +209,7 @@ pub fn grid(ui: &mut Ui, columns: usize, aspect: f32, count: usize, mut add: imp
 pub fn color(ui: &mut Ui, label: &str, c: &mut [u8; 3]) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(82.0, 20.0), Sense::hover());
-        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), DIM);
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), look().dim);
         ui.spacing_mut().interact_size = vec2(ui.available_width().min(120.0), 22.0);
         ui.color_edit_button_srgb(c);
     });

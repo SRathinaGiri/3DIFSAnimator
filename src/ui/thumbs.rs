@@ -49,9 +49,12 @@ pub fn miniature(mut p: Project) -> Project {
     p.shape.vertices = p.shape.vertices.min(96.0);
     p.transform.iterations = p.transform.iterations.min(80.0);
     p.sanitize();
+    // Glowing and very clear looks would vanish on a pale picture.
+    let m = &p.material;
+    let backdrop = if m.additive || m.glow > 0.0 || m.alpha < 50.0 { &super::style::DARK } else { super::style::look() };
     p.view = View {
         show_floor: false,
-        background_color: [24, 27, 34],
+        background_color: backdrop.picture,
         render_width: WIDTH as f32,
         render_height: HEIGHT as f32,
         ..View::default()

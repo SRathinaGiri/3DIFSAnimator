@@ -141,6 +141,14 @@ ifs-render --scene "Menger Sponge" -o sponge.stl
 ifs-render my-project.json --size 1920x1080 -o film.mp4
 ```
 
+## Light or dark
+
+![The light theme](docs/light.png)
+
+The *Theme* menu has a dark look, a light look, and one that follows the system. The
+choice is remembered, and your pictures and videos stay the same. The window opens
+filling the screen; F11 switches full screen on and off.
+
 ## Projects from the Qt version
 
 Open them with *File > Open* or drop them on the window. Saving writes the new

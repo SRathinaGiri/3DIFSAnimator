@@ -115,7 +115,7 @@ impl App {
                         v.export_preset = "Custom".into();
                     }
                     if v.mode.is_stereo() {
-                        ui.label(RichText::new("per eye").color(DIM));
+                        ui.label(RichText::new("per eye").color(look().dim));
                     }
                 });
                 let (w, h) = output_size(v, v.render_width as u32, v.render_height as u32);
@@ -171,7 +171,7 @@ impl App {
             }
             ui.add_space(8.0);
             let busy = self.job.is_some();
-            let b = Button::new(RichText::new("Choose where to save...").strong().color(BG)).fill(ACCENT).min_size(vec2(430.0, 32.0));
+            let b = Button::new(RichText::new("Choose where to save...").strong().color(look().on_accent)).fill(look().accent).min_size(vec2(430.0, 32.0));
             go = ui.add_enabled(!busy, b).on_disabled_hover_text("Another export is still running").clicked();
         });
         self.export.open = open;

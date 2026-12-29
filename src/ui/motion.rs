@@ -34,7 +34,7 @@ impl App {
             }
             let fps = self.project.animation.fps;
             ui.label(RichText::new(format!("{:.2} s", self.frame as f32 / fps)).monospace());
-            ui.label(RichText::new(format!("frame {} of {total}", self.frame + 1)).color(DIM).size(12.0));
+            ui.label(RichText::new(format!("frame {} of {total}", self.frame + 1)).color(look().dim).size(12.0));
             ui.separator();
             ui.add(DragValue::new(&mut self.project.animation.fps).range(1.0..=120.0).speed(0.2).max_decimals(0).suffix(" fps"));
             ui.checkbox(&mut self.project.animation.seamless_loop, "Seamless loop")
@@ -102,11 +102,11 @@ impl App {
             self.scrub((frame.round() as u32).min(total - 1));
         }
         let painter = ui.painter().clone();
-        painter.rect_filled(Rect::from_min_max(ruler.left_center() - vec2(0.0, 2.0), ruler.right_center() + vec2(0.0, 2.0)), 2.0, LINE);
+        painter.rect_filled(Rect::from_min_max(ruler.left_center() - vec2(0.0, 2.0), ruler.right_center() + vec2(0.0, 2.0)), 2.0, look().line);
         let mut seconds = 0.0;
         for (b, d) in blocks.iter().zip(&durations) {
             seconds += d;
-            painter.text(pos2(b.right(), ruler.center().y), Align2::CENTER_CENTER, format!("{seconds:.1}"), FontId::proportional(10.0), DIM);
+            painter.text(pos2(b.right(), ruler.center().y), Align2::CENTER_CENTER, format!("{seconds:.1}"), FontId::proportional(10.0), look().dim);
         }
 
         // Starting pose.
@@ -129,7 +129,7 @@ impl App {
                 k.duration = (k.duration * (1.0 + r.drag_delta().x / 140.0)).clamp(0.1, 600.0);
             }
             if r.hovered() || r.dragged() {
-                painter.rect_filled(Rect::from_center_size(b.right_center(), vec2(3.0, b.height() - 8.0)), 1.5, ACCENT);
+                painter.rect_filled(Rect::from_center_size(b.right_center(), vec2(3.0, b.height() - 8.0)), 1.5, look().accent);
             }
         }
 
@@ -143,8 +143,8 @@ impl App {
         } else {
             x_of(self.frame.min(total - 1))
         };
-        painter.line_segment([pos2(x, ruler.center().y), pos2(x, track.bottom())], Stroke::new(2.0, Color32::WHITE));
-        painter.circle_filled(pos2(x, ruler.center().y), 6.0, Color32::WHITE);
+        painter.line_segment([pos2(x, ruler.center().y), pos2(x, track.bottom())], Stroke::new(2.0, look().strong));
+        painter.circle_filled(pos2(x, ruler.center().y), 6.0, look().strong);
     }
 
     /// One pose on the timeline: its picture, name and easing curve.
@@ -153,7 +153,7 @@ impl App {
         r.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         let on = self.selected == index && !self.playing && self.show == Show::Selection;
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 7.0, if r.hovered() { Color32::from_rgb(42, 48, 60) } else { CARD });
+        p.rect_filled(rect, 7.0, if r.hovered() { look().hover } else { look().card });
 
         let pose = timeline::state_before(&self.project, index.map_or(0, |i| i + 1));
         let q = &self.project;
@@ -165,7 +165,10 @@ impl App {
             let mut q = project.clone();
             q.hold(&pose);
             let mut q = super::thumbs::miniature(q);
-            q.view.background_color = [29, 33, 41];
+            if q.view.background_color == look().picture {
+                let [r, g, b, _] = look().card.to_array();
+                q.view.background_color = [r, g, b];
+            }
             (q, pose)
         };
         let key = index.map_or("pose-start".to_owned(), |i| format!("pose{i}"));
@@ -179,18 +182,18 @@ impl App {
             let k = &self.project.keyframes.items[i];
             let space = Rect::from_min_max(rect.min + vec2(10.0, 24.0), pos2(picture.left() - 8.0, rect.max.y - 10.0));
             if space.width() > 24.0 {
-                curve(&p, space, k.easing, Stroke::new(1.8, ACCENT.gamma_multiply(0.8)));
+                curve(&p, space, k.easing, Stroke::new(1.8, look().accent.gamma_multiply(0.8)));
             }
         }
         if index.is_none() {
-            p.rect_filled(Rect::from_min_size(rect.min + vec2(3.0, 3.0), vec2(40.0, 19.0)), 4.0, CARD.gamma_multiply(0.85));
+            p.rect_filled(Rect::from_min_size(rect.min + vec2(3.0, 3.0), vec2(40.0, 19.0)), 4.0, look().card.gamma_multiply(0.85));
         }
-        let name = p.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, label, FontId::proportional(11.5), TEXT);
+        let name = p.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, label, FontId::proportional(11.5), look().text);
         if let Some(i) = index {
             let seconds = format!("{:.1} s", self.project.keyframes.items[i].duration);
-            p.text(name.right_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, seconds, FontId::proportional(10.5), DIM);
+            p.text(name.right_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, seconds, FontId::proportional(10.5), look().dim);
         }
-        let stroke = if on { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, LINE) };
+        let stroke = if on { Stroke::new(2.0, look().accent) } else { Stroke::new(1.0, look().line) };
         p.rect_stroke(rect, 7.0, stroke, StrokeKind::Inside);
         r.clicked()
     }
@@ -223,7 +226,7 @@ impl App {
                 let name = ["Even", "Start slow", "End slow", "Both", "Smooth", "Over", "Spring", "Bounce", "Hold"][n];
                 let r = tile(ui, size, "", k.easing == e, |p, r, hover| {
                     let room = Rect::from_min_max(r.min + vec2(6.0, 8.0), r.max + vec2(-6.0, 5.0));
-                    curve(p, room, e, Stroke::new(1.8, if hover || k.easing == e { ACCENT } else { DIM }));
+                    curve(p, room, e, Stroke::new(1.8, if hover || k.easing == e { look().accent } else { look().dim }));
                 });
                 if r.on_hover_text(name).clicked() {
                     k.easing = e;

@@ -73,11 +73,11 @@ impl App {
             r.widget_info(|| WidgetInfo::selected(Role::Button, true, self.tab == tab, tab.label()));
             let on = self.tab == tab;
             if on || r.hovered() {
-                ui.painter().rect_filled(rect.shrink2(vec2(3.0, 1.0)), 7.0, if on { CARD } else { CARD.gamma_multiply(0.6) });
+                ui.painter().rect_filled(rect.shrink2(vec2(3.0, 1.0)), 7.0, if on { look().card } else { look().card.gamma_multiply(0.6) });
             }
-            let color = if on { ACCENT } else { DIM };
+            let color = if on { look().accent } else { look().dim };
             tab.icon(ui.painter(), rect.center_top() + vec2(0.0, height * 0.38), color);
-            ui.painter().text(rect.center_bottom() - vec2(0.0, height * 0.18), Align2::CENTER_CENTER, tab.label(), FontId::proportional(10.5), if on { TEXT } else { DIM });
+            ui.painter().text(rect.center_bottom() - vec2(0.0, height * 0.18), Align2::CENTER_CENTER, tab.label(), FontId::proportional(10.5), if on { look().text } else { look().dim });
             if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tab.help()).clicked() {
                 self.tab = tab;
             }
@@ -539,12 +539,12 @@ impl App {
         let p = ui.painter_at(rect);
         const REACH: f32 = 20.0;
         let (centre, k) = (rect.center(), side * 0.5 / REACH);
-        p.rect_filled(rect, 8.0, BG);
+        p.rect_filled(rect, 8.0, look().bg);
         for ring in [5.0, 10.0, 15.0, 20.0] {
-            p.circle_stroke(centre, ring * k, Stroke::new(1.0, LINE));
+            p.circle_stroke(centre, ring * k, Stroke::new(1.0, look().line));
         }
-        p.rect_filled(Rect::from_center_size(centre, Vec2::splat(12.0)), 2.0, ACCENT.gamma_multiply(0.6));
-        p.text(rect.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, "Seen from above", FontId::proportional(11.0), DIM);
+        p.rect_filled(Rect::from_center_size(centre, Vec2::splat(12.0)), 2.0, look().accent.gamma_multiply(0.6));
+        p.text(rect.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, "Seen from above", FontId::proportional(11.0), look().dim);
         let spot = |l: &Light| centre + vec2(l.position[0], -l.position[1]).clamp(Vec2::splat(-REACH), Vec2::splat(REACH)) * k;
         let lights = &mut self.project.material.lights;
         if let Some(at) = r.interact_pointer_pos() {
@@ -559,9 +559,9 @@ impl App {
             }
         }
         for (i, l) in lights.iter().enumerate() {
-            let c = if l.enabled { Color32::from_rgb(l.color[0], l.color[1], l.color[2]) } else { CARD };
-            p.circle(spot(l), 10.0, c, Stroke::new(if i == self.light { 3.0 } else { 1.0 }, if i == self.light { ACCENT } else { DIM }));
-            p.text(spot(l), Align2::CENTER_CENTER, i + 1, FontId::proportional(11.0), if l.enabled { BG } else { DIM });
+            let c = if l.enabled { Color32::from_rgb(l.color[0], l.color[1], l.color[2]) } else { look().card };
+            p.circle(spot(l), 10.0, c, Stroke::new(if i == self.light { 3.0 } else { 1.0 }, if i == self.light { look().accent } else { look().dim }));
+            p.text(spot(l), Align2::CENTER_CENTER, i + 1, FontId::proportional(11.0), if l.enabled { DARK.bg } else { look().dim });
         }
         ui.horizontal(|ui| {
             for i in 0..lights.len() {
@@ -640,12 +640,12 @@ fn draw_layout(p: &Painter, r: Rect, mode: ViewMode) {
     let (left, right) = (Color32::from_rgb(230, 90, 90), Color32::from_rgb(80, 200, 220));
     let frame = r.shrink2(vec2(r.width() * 0.12, 4.0));
     let ball = |p: &Painter, r: Rect, shift: f32, c: Color32| {
-        p.rect_filled(r, 2.0, BG);
+        p.rect_filled(r, 2.0, DARK.bg);
         p.circle_filled(r.center() + vec2(shift, 0.0), r.height() * 0.28, c);
     };
     let half = |i: f32| Rect::from_min_size(frame.min + vec2(frame.width() * 0.5 * i, 0.0), vec2(frame.width() * 0.5 - 1.0, frame.height()));
     match mode {
-        ViewMode::Mono => ball(p, frame, 0.0, TEXT),
+        ViewMode::Mono => ball(p, frame, 0.0, DARK.text),
         ViewMode::Cross | ViewMode::Parallel => {
             let (a, b) = if mode == ViewMode::Cross { (right, left) } else { (left, right) };
             ball(p, half(0.0), 0.0, a);
@@ -653,7 +653,7 @@ fn draw_layout(p: &Painter, r: Rect, mode: ViewMode) {
         }
         ViewMode::HalfSbs => {
             for (i, c) in [(0.0, left), (1.0, right)] {
-                p.rect_filled(half(i), 2.0, BG);
+                p.rect_filled(half(i), 2.0, DARK.bg);
                 p.rect_filled(Rect::from_center_size(half(i).center(), vec2(frame.height() * 0.28, frame.height() * 0.6)), 4.0, c);
             }
         }
@@ -664,7 +664,7 @@ fn draw_layout(p: &Painter, r: Rect, mode: ViewMode) {
             }
         }
         ViewMode::Anaglyph => {
-            p.rect_filled(frame, 2.0, BG);
+            p.rect_filled(frame, 2.0, DARK.bg);
             p.circle_filled(frame.center() - vec2(4.0, 0.0), frame.height() * 0.28, left.gamma_multiply(0.7));
             p.circle_filled(frame.center() + vec2(4.0, 0.0), frame.height() * 0.28, right.gamma_multiply(0.6));
         }

@@ -62,7 +62,7 @@ impl App {
         ui.add_space(2.0);
         ui.add_enabled_ui(room, |ui| {
             let full = vec2(ui.available_width(), 30.0);
-            let nest = Button::new(RichText::new("Grow it on itself").strong().color(BG)).fill(ACCENT);
+            let nest = Button::new(RichText::new("Grow it on itself").strong().color(look().on_accent)).fill(look().accent);
             let help = format!("Every copy of {name} sprouts the whole pattern again. Press again to go a level deeper.");
             if ui.add_sized(full, nest).on_hover_text(help).clicked() {
                 let n = self.project.nest(on, COMFORTABLE_COPIES);
@@ -123,7 +123,7 @@ impl App {
         });
 
         let p = ui.painter_at(line.expand(1.0));
-        p.rect_filled(rect, 7.0, if r.hovered() { Color32::from_rgb(42, 48, 60) } else { CARD });
+        p.rect_filled(rect, 7.0, if r.hovered() { look().hover } else { look().card });
         if let Some(id) = picture {
             let at = Rect::from_min_size(rect.min + vec2(2.0, 2.0), vec2((HEIGHT - 4.0) * 1.375, HEIGHT - 4.0));
             p.add(epaint::RectShape::filled(at, 5.0, Color32::WHITE).with_texture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
@@ -131,7 +131,7 @@ impl App {
         let visible = self.project.is_visible(n);
         let text = rect.min + vec2(74.0, 0.0);
         let clip = p.with_clip_rect(Rect::from_min_max(text, rect.max - vec2(if n == 0 { 30.0 } else { 54.0 }, 0.0)));
-        clip.text(text + vec2(0.0, 10.0), Align2::LEFT_TOP, &name, FontId::proportional(13.0), if visible { TEXT } else { DIM });
+        clip.text(text + vec2(0.0, 10.0), Align2::LEFT_TOP, &name, FontId::proportional(13.0), if visible { look().text } else { look().dim });
         let pose = self.current_pose();
         let copies = pose.of(n).iterations.round() as i32;
         let place = match n.checked_sub(1).map(|i| &self.project.objects[i]) {
@@ -140,9 +140,9 @@ impl App {
             Some(o) => format!(", on {}", o.parent.unwrap_or(0) + 1),
         };
         let count = if copies == 1 { "Single".to_owned() } else { format!("{copies} copies") };
-        clip.text(text + vec2(0.0, 27.0), Align2::LEFT_TOP, count + &place, FontId::proportional(11.0), DIM);
+        clip.text(text + vec2(0.0, 27.0), Align2::LEFT_TOP, count + &place, FontId::proportional(11.0), look().dim);
         let on = self.object == n;
-        p.rect_stroke(rect, 7.0, if on { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, LINE) }, StrokeKind::Inside);
+        p.rect_stroke(rect, 7.0, if on { Stroke::new(2.0, look().accent) } else { Stroke::new(1.0, look().line) }, StrokeKind::Inside);
 
         // Buttons on top of the row must not push the next row around.
         let mut ui = ui.new_child(UiBuilder::new().max_rect(line));

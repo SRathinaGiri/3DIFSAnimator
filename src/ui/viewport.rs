@@ -152,7 +152,7 @@ fn gizmo(ui: &Ui, s: &Screen, origin: Vec3, tool: Tool, use_axis: [bool; 3], gra
         }
     }
     if tool != Tool::Turn {
-        painter.circle(centre, 6.0, if hot == Some(3) { ACCENT } else { Color32::WHITE }, Stroke::new(1.0, BG));
+        painter.circle(centre, 6.0, if hot == Some(3) { DARK.accent } else { Color32::WHITE }, Stroke::new(1.0, DARK.bg));
     }
     (delta, hot.is_some())
 }
@@ -160,7 +160,7 @@ fn gizmo(ui: &Ui, s: &Screen, origin: Vec3, tool: Tool, use_axis: [bool; 3], gra
 impl App {
     pub(super) fn viewport(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(area, 0.0, BG);
+        ui.painter().rect_filled(area, 0.0, look().bg);
         let response = ui.interact(area, ui.scope_id().with("view"), Sense::click_and_drag());
 
         // Fit the output shape into the available area.
@@ -185,10 +185,10 @@ impl App {
             }
             Ok(None) => {}
             Err(e) => {
-                ui.painter().text(area.center(), Align2::CENTER_CENTER, e, FontId::proportional(14.0), TEXT);
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, e, FontId::proportional(14.0), look().text);
             }
         }
-        ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, LINE), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, look().line), StrokeKind::Outside);
 
         let frame = self.renderer.placed().frames.get(self.object).copied().unwrap_or(Affine3A::IDENTITY);
         let screen = Screen { cam: CameraFrame::new(&pose.camera), rect, frame };
@@ -317,7 +317,7 @@ impl App {
                     s.local(at(m) + Vec3::from(affine.matrix3 * glam::Vec3A::from(k * half)))
                 })
                 .collect();
-            let stroke = Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { ACCENT } else { DIM.gamma_multiply(0.6) });
+            let stroke = Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { DARK.accent } else { DARK.dim.gamma_multiply(0.6) });
             for c in 0..8 {
                 for bit in [1, 2, 4] {
                     if c & bit == 0
@@ -328,8 +328,8 @@ impl App {
                 }
             }
             if !selected {
-                painter.circle(p, 7.0, CARD, Stroke::new(2.0, ACCENT));
-                painter.text(p, Align2::CENTER_CENTER, i + 1, FontId::proportional(10.0), TEXT);
+                painter.circle(p, 7.0, DARK.card, Stroke::new(2.0, DARK.accent));
+                painter.text(p, Align2::CENTER_CENTER, i + 1, FontId::proportional(10.0), DARK.text);
                 if clicked && pointer.is_some_and(|q| q.distance(p) < 12.0) {
                     self.map = i;
                     return true;
@@ -361,8 +361,8 @@ impl App {
             let Some(p) = s.at(Vec3::from(l.position)) else { continue };
             let c = Color32::from_rgb(l.color[0], l.color[1], l.color[2]);
             let near = pointer.is_some_and(|q| q.distance(p) < 14.0);
-            painter.circle(p, 9.0, if l.enabled { c } else { CARD }, Stroke::new(if self.light == i { 3.0 } else { 1.0 }, if self.light == i { ACCENT } else { DIM }));
-            painter.text(p, Align2::CENTER_CENTER, i + 1, FontId::proportional(10.0), if l.enabled { BG } else { TEXT });
+            painter.circle(p, 9.0, if l.enabled { c } else { DARK.card }, Stroke::new(if self.light == i { 3.0 } else { 1.0 }, if self.light == i { DARK.accent } else { DARK.dim }));
+            painter.text(p, Align2::CENTER_CENTER, i + 1, FontId::proportional(10.0), if l.enabled { DARK.bg } else { DARK.text });
             hot |= near;
             if press.is_some_and(|q| q.distance(p) < 14.0) {
                 self.light = i;
@@ -450,9 +450,9 @@ impl App {
                 if ui.button("Fit").on_hover_text("Frame the whole form (F, or double-click the view)").clicked() {
                     self.frame_all();
                 }
-                let look = self.look.is_some();
-                if ui.selectable_label(look, "Look around").on_hover_text("Orbit freely without changing the animation's camera").clicked() {
-                    self.look = if look { None } else { Some(self.current_pose().camera) };
+                let looking = self.look.is_some();
+                if ui.selectable_label(looking, "Look around").on_hover_text("Orbit freely without changing the animation's camera").clicked() {
+                    self.look = if looking { None } else { Some(self.current_pose().camera) };
                 }
                 ui.checkbox(&mut self.project.view.show_floor, "Grid");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -461,7 +461,7 @@ impl App {
                     if s.limited {
                         text += "   (trimmed to stay fast)";
                     }
-                    ui.label(RichText::new(text).size(11.5).color(DIM));
+                    ui.label(RichText::new(text).size(11.5).color(look().dim));
                 });
             });
         });
@@ -476,7 +476,7 @@ impl App {
             };
             format!("Editing {what}.  Drag to orbit, right-drag to pan, scroll to zoom.")
         };
-        ui.painter().text(area.left_bottom() + vec2(16.0, -12.0), Align2::LEFT_BOTTOM, hint, FontId::proportional(11.5), DIM);
+        ui.painter().text(area.left_bottom() + vec2(16.0, -12.0), Align2::LEFT_BOTTOM, hint, FontId::proportional(11.5), look().dim);
     }
 }
 

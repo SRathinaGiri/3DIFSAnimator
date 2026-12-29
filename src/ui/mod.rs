@@ -24,6 +24,8 @@ use style::*;
 
 const HISTORY_LIMIT: usize = 200;
 const VERSIONS_KEPT: usize = 50;
+const THEMES: [(ThemePreference, &str); 3] =
+    [(ThemePreference::Dark, "Dark"), (ThemePreference::Light, "Light"), (ThemePreference::System, "Same as the system")];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -221,7 +223,7 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.power_preference = wgpu::PowerPreference::HighPerformance;
     setup.device_descriptor = Arc::new(crate::render::device_descriptor);
-    let mut viewport = ViewportBuilder::default().with_title("IFS Animator").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 620.0]);
+    let mut viewport = ViewportBuilder::default().with_title("IFS Animator").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 620.0]).with_maximized(true);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/window_icon.png")) {
         viewport = viewport.with_icon(icon);
     }
@@ -236,10 +238,12 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
 
 impl App {
     fn new(cc: &eframe::CreationContext, open: Option<PathBuf>) -> Result<Self, String> {
-        style::install(&cc.egui_ctx);
         let state = cc.wgpu_render_state.clone().ok_or("this program needs a graphics driver with DirectX 12, Vulkan or Metal")?;
         let gpu = Gpu::new(state.device.clone(), state.queue.clone());
         let dir = data_dir();
+        let theme = std::fs::read_to_string(dir.join("theme.txt")).unwrap_or_default();
+        let theme = THEMES.into_iter().find(|t| t.1 == theme.trim());
+        style::install(&cc.egui_ctx, theme.map_or(ThemePreference::Dark, |t| t.0));
         let first_run = !dir.join("autosave.json").exists();
         let project = Project::load(&dir.join("autosave.json"))
             .unwrap_or_else(|_| if first_run { presets::starter("Nautilus").unwrap_or_default() } else { Project::default() });
@@ -557,6 +561,10 @@ impl App {
                 }
             }
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -616,6 +624,14 @@ impl App {
     fn choose_and_open(&mut self) {
         if let Some(path) = rfd::FileDialog::new().add_filter("IFS project", &["json"]).pick_file() {
             self.open(&path);
+        }
+    }
+
+    fn set_theme(&mut self, ctx: &Context, theme: ThemePreference, name: &str) {
+        ctx.set_theme(theme);
+        let saved = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(data_dir().join("theme.txt"), name));
+        if let Err(e) = saved {
+            self.say(format!("The theme could not be remembered: {e}"), true);
         }
     }
 
@@ -694,12 +710,27 @@ impl App {
             if ui.add_enabled(!self.redo.is_empty(), Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
                 self.step_history(false);
             }
+            ui.menu_button("Theme", |ui| {
+                let now = ui.ctx().options(|o| o.theme_preference);
+                for (theme, label) in THEMES {
+                    if ui.radio(now == theme, label).clicked() {
+                        self.set_theme(ui.ctx(), theme, label);
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Dark or light. Your pictures and videos stay the same.");
+            let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if ui.button(if full { "Leave full screen" } else { "Full screen" }).on_hover_text("F11").clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+            }
             if let Some((text, since, error)) = &self.message {
                 let age = since.elapsed().as_secs_f32();
                 let life = if *error { 12.0 } else { 6.0 };
                 if age < life {
                     ui.add_space(12.0);
-                    let color = if *error { Color32::from_rgb(255, 140, 120) } else { Color32::from_rgb(130, 220, 160) };
+                    let color = if *error { look().bad } else { look().good };
                     ui.add(Label::new(RichText::new(text).color(color)).truncate());
                     ui.ctx().request_repaint_after(Duration::from_secs_f32(life - age));
                 } else {
@@ -707,7 +738,7 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let button = Button::new(RichText::new("Export").strong().color(BG)).fill(ACCENT).min_size(vec2(84.0, 28.0));
+                let button = Button::new(RichText::new("Export").strong().color(look().on_accent)).fill(look().accent).min_size(vec2(84.0, 28.0));
                 if ui.add(button).on_hover_text("Save a picture, video, GIF or 3D model (Ctrl+E)").clicked() {
                     self.export.open = true;
                 }
@@ -720,16 +751,19 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if style::follow(&ctx) {
+            self.thumbs.outdate("");
+        }
         self.shortcuts(&ctx);
         self.advance(&ctx);
         let held = ctx.input(|i| i.pointer.any_down());
         self.thumbs.begin_frame(held || self.playing);
 
         let bar = |fill| Frame::new().fill(fill).inner_margin(Margin::symmetric(12, 6));
-        Panel::top("top").exact_size(42.0).frame(bar(PANEL)).show(ui, |ui| self.top_bar(ui));
-        Panel::bottom("motion").exact_size(150.0).frame(bar(PANEL)).show(ui, |ui| self.timeline_panel(ui));
-        Panel::left("tabs").exact_size(66.0).resizable(false).frame(Frame::new().fill(BG)).show(ui, |ui| self.tab_rail(ui));
-        Panel::left("gallery").exact_size(312.0).resizable(false).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 6))).show(ui, |ui| {
+        Panel::top("top").exact_size(42.0).frame(bar(look().panel)).show(ui, |ui| self.top_bar(ui));
+        Panel::bottom("motion").exact_size(150.0).frame(bar(look().panel)).show(ui, |ui| self.timeline_panel(ui));
+        Panel::left("tabs").exact_size(66.0).resizable(false).frame(Frame::new().fill(look().bg)).show(ui, |ui| self.tab_rail(ui));
+        Panel::left("gallery").exact_size(312.0).resizable(false).frame(Frame::new().fill(look().panel).inner_margin(Margin::symmetric(10, 6))).show(ui, |ui| {
             ScrollArea::vertical().id_salt(self.tab as usize).auto_shrink(false).show(ui, |ui| {
                 ui.set_width(284.0);
                 self.tab_content(ui);
@@ -738,13 +772,13 @@ impl eframe::App for App {
                 }
             });
         });
-        Panel::right("pose").exact_size(272.0).resizable(false).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 6))).show(ui, |ui| {
+        Panel::right("pose").exact_size(272.0).resizable(false).frame(Frame::new().fill(look().panel).inner_margin(Margin::symmetric(10, 6))).show(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_width(246.0);
                 self.pose_panel(ui);
             });
         });
-        CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| self.viewport(ui));
+        CentralPanel::default().frame(Frame::new().fill(look().bg)).show(ui, |ui| self.viewport(ui));
         self.export_window(&ctx);
 
         self.project.sanitize();
@@ -768,6 +802,11 @@ impl eframe::App for App {
     #[cfg(debug_assertions)]
     fn raw_input_hook(&mut self, _: &Context, input: &mut RawInput) {
         self.script.feed(input);
+    }
+
+    /// Shows through hairline gaps between the panels.
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
+        look().line.to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self) {
