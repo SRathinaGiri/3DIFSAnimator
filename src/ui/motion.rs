@@ -213,6 +213,7 @@ impl App {
         let fractal = self.project.shape.structure != StructureKind::None;
         let warped = self.project.shape.warp != Warp::None;
         let morphs = warped || crate::equations::morphs(self.project.shape.structure);
+        let folds = self.project.shape.fold_mode == FoldMode::PolyFold || self.project.shape.kind == ShapeKind::Petal;
         let link = &mut self.link_scale;
 
         if let Some(i) = selected {
@@ -263,6 +264,10 @@ impl App {
         xyz(ui, "Turn", [&mut t.rotate_x, &mut t.rotate_y, &mut t.rotate_z], 0.3, -36000.0..=36000.0, "°", "Rotation added by each copy");
         xyz(ui, "Move", [&mut t.add_x, &mut t.add_y, &mut t.add_z], 0.01, -100.0..=100.0, "", "Distance from one copy to the next");
         ui.checkbox(link, "Keep proportions when scaling");
+        if folds || t.raise != 0.0 || t.raise_step != 0.0 {
+            slider(ui, "Raise", &mut t.raise, -90.0..=90.0, 0.0, "°", "Lift every copy from lying flat to upright. Opens and closes a flower.");
+            slider(ui, "Raise more", &mut t.raise_step, -30.0..=30.0, 0.0, "°", "Extra lift from one copy to the next. No copy goes past upright.");
+        }
         if fractal && !base {
             slider(ui, "Twist", &mut t.twist, -180.0..=180.0, 0.0, "°", "Turn every branch of the fractal");
             slider(ui, "Spread", &mut t.spread, 0.0..=3.0, 1.0, "x", "Pull branches apart or together");
@@ -332,6 +337,8 @@ fn reversed(k: &Keyframe) -> Keyframe {
         warp: -t.warp,
         morph: -t.morph,
         absent: -t.absent,
+        raise: -t.raise,
+        raise_step: -t.raise_step,
     };
     let camera_motion = CameraMotion {
         zoom_delta: -m.zoom_delta,

@@ -1,6 +1,6 @@
 ---
 name: 3d-ifs
-description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, tiny planet or clockwork, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
+description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, random or blooming flower, kaleidoscope, solar system or planetarium, spirograph, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, tiny planet or clockwork, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
 ---
 
 # 3D fractal scenes from plain English
@@ -24,8 +24,23 @@ ifs-render --recipe scene.json --size 1280x720 -o scene.mp4  video (needs ffmpeg
 ifs-render --recipe scene.json --size 640x360 -o scene.gif   GIF, no ffmpeg needed
 ifs-render --recipe scene.json --frame 48 -o scene.png       one frame
 ifs-render --recipe scene.json -o scene.stl                  geometry of one frame
+ifs-render --flower new --sheet -o f.png -o f.json           a new random flower
+ifs-render --kaleidoscope new --sheet -o k.png -o k.json     pieces falling between mirrors
+ifs-render --planets new --sheet -o p.png -o p.json          suns, planets, moons, trails
 ifs-render --names                                           every name you can use
 ```
+
+**Flowers.** `--flower new` grows a random flower with real petals that opens from its
+bud, and prints its code. `--colours one`, `two` or `many` and `--loop` (closes again)
+steer it; `--flower CODE` with the same options grows it again. Draw several sheets,
+pick what suits the request, and change its JSON like any recipe: every layer is an
+object with its own `fold_count`, `petal` and `raise`. A still or a 3D model needs a late
+`--frame`, because the flower starts as a bud.
+
+**Kaleidoscopes and planets** work the same way, with codes and `--colours`.
+`--kaleidoscope` takes `--mirrors round` or `ball`; `--planets` takes `--trails none`,
+`tails`, `spirograph` or `strings`. Tails repeat without a jump. In the JSON, all objects
+of one world share `chance.seed`, `structure_depth` and `morph`: change those together.
 
 For a phone use `--size 1080x1920`, for a square `--size 1080x1080`, and give the same
 `--size` with `--sheet`, because the framing follows it.

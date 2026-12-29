@@ -70,6 +70,7 @@ label_enum!(ShapeKind {
     Gyroid = "Gyroid",
     Supershape = "Supershape",
     Harmonic = "Harmonic",
+    Petal = "Petal",
     Custom = "Imported Mesh",
 });
 
@@ -82,6 +83,8 @@ label_enum!(FoldMode {
     Octant = "Octant Mirror",
     Tetrahedral = "Tetrahedral",
     Octahedral = "Octahedral",
+    CubeMirrors = "Cube Mirrors",
+    StarMirrors = "Star Mirrors",
 });
 
 impl FoldMode {
@@ -124,6 +127,8 @@ label_enum!(
         Thomas = "Thomas Attractor",
         Halvorsen = "Halvorsen Attractor",
         Field = "Field",
+        Falling = "Falling Pieces",
+        Orbits = "Orbits",
     }
 );
 
@@ -138,6 +143,32 @@ label_enum!(
         Power = "Power",
         Ripple = "Ripple",
         Flow = "Flow",
+    }
+);
+
+label_enum!(
+    /// What an object shows of the planets of the Orbits structure.
+    OrbitPart {
+        Planets = "Planets",
+        Moons = "Moons",
+        Rings = "Rings",
+        Suns = "Suns",
+        Paths = "Planet trails",
+        MoonPaths = "Moon trails",
+        Strings = "Strings",
+        Stars = "Star field",
+    }
+);
+
+label_enum!(
+    /// Where a petal shows its second colour.
+    Markings {
+        Plain = "Plain",
+        Throat = "Throat",
+        Tips = "Tips",
+        Edges = "Edges",
+        Stripe = "Stripe",
+        Veins = "Veins",
     }
 );
 
@@ -240,6 +271,72 @@ impl Default for IfsMap {
     }
 }
 
+/// The outline, bend and colouring of the Petal shape. A petal grows along its
+/// X axis from a foot at -0.5; the shape's size gives length and width.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Petal {
+    /// -1 notched like a heart, 0 round, 1 pointed.
+    pub tip: f32,
+    /// Where along its length it is widest, 0..1.
+    pub widest: f32,
+    /// Width of the foot compared with the widest place.
+    pub foot: f32,
+    /// How far the sides rise into a spoon. Negative droops them.
+    pub cup: f32,
+    /// Degrees the petal bends from foot to tip. Positive curls up and in.
+    pub curl: f32,
+    /// Strength of the waves along the rim.
+    pub ruffle: f32,
+    pub waves: f32,
+    /// Compared with the length.
+    pub thickness: f32,
+    pub markings: Markings,
+    pub marking_color: Rgb,
+    /// How much of the petal the markings take, 0..1.
+    pub marking_size: f32,
+}
+impl Default for Petal {
+    fn default() -> Self {
+        Self {
+            tip: 0.3,
+            widest: 0.6,
+            foot: 0.3,
+            cup: 0.3,
+            curl: 25.0,
+            ruffle: 0.0,
+            waves: 4.0,
+            thickness: 0.04,
+            markings: Markings::Plain,
+            marking_color: [255, 224, 120],
+            marking_size: 0.5,
+        }
+    }
+}
+
+/// Choices of the structures that move by themselves, Falling Pieces and Orbits.
+/// Objects with the same seed belong together.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chance {
+    pub seed: u32,
+    /// This object is every `shares`-th falling piece, starting at `share`.
+    pub share: i32,
+    pub shares: i32,
+    pub part: OrbitPart,
+    /// Size of the pieces or planets, or width of the trails.
+    pub size: f32,
+    /// Length of the trails in degrees of morph.
+    pub trail: f32,
+    /// Trails that thin out behind, instead of being drawn from the start.
+    pub fades: bool,
+}
+impl Default for Chance {
+    fn default() -> Self {
+        Self { seed: 1, share: 0, shares: 1, part: OrbitPart::Planets, size: 1.0, trail: 60.0, fades: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Shape {
@@ -262,6 +359,10 @@ pub struct Shape {
     pub maps: Vec<IfsMap>,
     /// The constant of q² + c, for Julia structures and solids.
     pub julia_c: [f32; 3],
+    pub petal: Petal,
+    pub chance: Chance,
+    /// Light of its own, for suns and lamps.
+    pub shine: f32,
     /// How strongly it bends is [`Transform::warp`].
     pub warp: Warp,
     /// Bend at every step, so the curve itself is iterated.
@@ -288,6 +389,9 @@ impl Default for Shape {
             structure_keep: false,
             maps: Vec::new(),
             julia_c: [-0.4, 0.6, 0.0],
+            petal: Petal::default(),
+            chance: Chance::default(),
+            shine: 0.0,
             warp: Warp::None,
             warp_each: false,
             warp_radius: 3.0,
@@ -403,6 +507,11 @@ pub struct Transform {
     /// How much of an object is missing: 0 is all there, 1 is not there yet.
     /// A move changes it by -1 to grow the object in and by 1 to take it away.
     pub absent: f32,
+    /// Degrees each copy is lifted out of the flat plane about the centre, from
+    /// 0 lying flat to 90 upright. With a PolyFold this opens and closes a flower.
+    pub raise: f32,
+    /// Extra lift from one copy to the next. No copy goes past upright.
+    pub raise_step: f32,
 }
 impl Default for Transform {
     fn default() -> Self {
@@ -423,6 +532,8 @@ impl Default for Transform {
             warp: 0.0,
             morph: 0.0,
             absent: 0.0,
+            raise: 0.0,
+            raise_step: 0.0,
         }
     }
 }
@@ -450,6 +561,8 @@ impl Transform {
             warp: self.warp + step.warp,
             morph: self.morph + step.morph,
             absent: (self.absent + step.absent).clamp(0.0, 1.0),
+            raise: self.raise + step.raise,
+            raise_step: self.raise_step + step.raise_step,
         }
     }
 
@@ -472,6 +585,8 @@ impl Transform {
             warp: l(self.warp, o.warp),
             morph: l(self.morph, o.morph),
             absent: l(self.absent, o.absent),
+            raise: l(self.raise, o.raise),
+            raise_step: l(self.raise_step, o.raise_step),
         }
     }
 }
@@ -882,6 +997,48 @@ impl Project {
         }
     }
 
+    /// Falling pieces and planets with one seed share a clock and a place. After
+    /// the main form was edited, pass what it was before to bring the rest along.
+    pub fn keep_together(&mut self, before: &Shape) {
+        let s = self.shape.clone();
+        if s.structure != before.structure || !crate::equations::moves(s.structure) {
+            return;
+        }
+        let size = |s: &Shape| s.size_x.max(s.size_y).max(s.size_z);
+        let grown = size(&s) / size(before);
+        let clock = |to: &mut Transform, from: &Transform| (to.morph, to.spread) = (from.morph, from.spread);
+        for (i, o) in self.objects.iter_mut().enumerate() {
+            let r = &mut o.shape;
+            if r.structure != before.structure || r.chance.seed != before.chance.seed {
+                continue;
+            }
+            r.chance.seed = s.chance.seed;
+            (r.structure_depth, r.fold_mode, r.fold_count) = (s.structure_depth, s.fold_mode, s.fold_count);
+            if (grown - 1.0).abs() > 1e-5 {
+                [&mut r.size_x, &mut r.size_y, &mut r.size_z].into_iter().for_each(|v| *v *= grown);
+            }
+            clock(&mut o.transform, &self.transform);
+            for k in &mut self.keyframes.items {
+                clock(&mut k.config.objects[i], &k.config.transform);
+            }
+        }
+    }
+
+    /// Let the main form join objects that already have its moving structure.
+    pub fn join(&mut self) {
+        let kind = self.shape.structure;
+        let Some(i) = self.objects.iter().position(|o| crate::equations::moves(kind) && o.shape.structure == kind) else { return };
+        let r = &self.objects[i].shape;
+        let size = r.size_x.max(r.size_y).max(r.size_z);
+        let s = &mut self.shape;
+        s.chance.seed = r.chance.seed;
+        (s.structure_depth, s.fold_mode, s.fold_count, s.size_x, s.size_y, s.size_z) = (r.structure_depth, r.fold_mode, r.fold_count, size, size, size);
+        (self.transform.morph, self.transform.spread) = (self.objects[i].transform.morph, self.objects[i].transform.spread);
+        for k in &mut self.keyframes.items {
+            (k.config.transform.morph, k.config.transform.spread) = (k.config.objects[i].morph, k.config.objects[i].spread);
+        }
+    }
+
     /// Freeze the scene at a pose, dropping the animation.
     pub fn hold(&mut self, pose: &crate::timeline::Pose) {
         self.transform = pose.transform;
@@ -1038,6 +1195,22 @@ impl Project {
             s.structure_depth = s.structure_depth.clamp(1, 12);
             s.julia_c.iter_mut().for_each(|v| c(v, -2.0, 2.0));
             c(&mut s.warp_radius, 0.05, 500.0);
+            let p = &mut s.petal;
+            c(&mut p.tip, -1.0, 1.0);
+            c(&mut p.widest, 0.15, 0.9);
+            c(&mut p.foot, 0.0, 1.0);
+            c(&mut p.cup, -1.5, 1.5);
+            c(&mut p.curl, -270.0, 270.0);
+            c(&mut p.ruffle, 0.0, 1.0);
+            c(&mut p.waves, 1.0, 16.0);
+            c(&mut p.thickness, 0.002, 0.3);
+            c(&mut p.marking_size, 0.0, 1.0);
+            let r = &mut s.chance;
+            r.shares = r.shares.clamp(1, 24);
+            r.share = r.share.clamp(0, r.shares - 1);
+            c(&mut r.size, 0.05, 10.0);
+            c(&mut r.trail, 1.0, 360.0);
+            c(&mut s.shine, 0.0, 4.0);
             s.maps.truncate(32);
             for m in &mut s.maps {
                 c(&mut m.scale, -2.0, 2.0);
@@ -1079,7 +1252,7 @@ impl Project {
             for v in [&mut t.scale_x, &mut t.scale_y, &mut t.scale_z] {
                 c(v, -5.0, 5.0);
             }
-            for v in [&mut t.rotate_x, &mut t.rotate_y, &mut t.rotate_z, &mut t.twist, &mut t.hue, &mut t.morph] {
+            for v in [&mut t.rotate_x, &mut t.rotate_y, &mut t.rotate_z, &mut t.twist, &mut t.hue, &mut t.morph, &mut t.raise, &mut t.raise_step] {
                 c(v, -36000.0, 36000.0);
             }
             for v in [&mut t.add_x, &mut t.add_y, &mut t.add_z] {
@@ -1137,6 +1310,30 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planets_and_their_trails_stay_together() {
+        let mut p = crate::worlds::planetarium(3, Default::default(), Default::default(), None);
+        for n in [0, 2, 4] {
+            p.swap_with_main(n);
+            let before = p.shape.clone();
+            p.shape.chance.seed ^= 5;
+            p.shape.structure_depth = 4 + n as i32;
+            p.transform.morph += 30.0;
+            p.keyframes.items[0].config.transform.morph = 100.0 + n as f32;
+            p.keep_together(&before);
+            p.swap_with_main(n);
+            let first = p.shape.chance.seed;
+            assert!(p.objects.iter().all(|o| o.shape.chance.seed == first && o.shape.structure_depth == 4 + n as i32 && o.transform.morph == p.transform.morph));
+            assert!(p.keyframes.items[0].config.objects.iter().all(|t| t.morph == 100.0 + n as f32));
+        }
+        let n = p.add_object(Object { parent: None, ..Object::default() });
+        p.swap_with_main(n);
+        p.shape.structure = StructureKind::Orbits;
+        p.join();
+        assert_eq!(p.shape.chance.seed, p.objects[0].shape.chance.seed);
+        assert_eq!(p.keyframes.items[0].config.transform.morph, 104.0);
+    }
 
     #[test]
     fn round_trips() {

@@ -8,7 +8,7 @@ use crate::project::*;
 use crate::timeline::Pose;
 use glam::{Affine3A, EulerRot, Mat3, Mat3A, Quat, Vec3, Vec3A, vec3};
 use rayon::prelude::*;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -16,6 +16,8 @@ pub struct Instance {
     /// Rows of the 3x4 object-to-world matrix.
     pub rows: [[f32; 4]; 3],
     pub color: [f32; 4],
+    /// Colour of the markings, for shapes that have them.
+    pub accent: [f32; 4],
 }
 
 pub const MAX_INSTANCES: usize = 400_000;
@@ -114,7 +116,9 @@ pub fn structure_maps(kind: StructureKind, custom: &[IfsMap]) -> Vec<IfsMap> {
         | StructureKind::Aizawa
         | StructureKind::Thomas
         | StructureKind::Halvorsen
-        | StructureKind::Field => vec![],
+        | StructureKind::Field
+        | StructureKind::Falling
+        | StructureKind::Orbits => vec![],
     }
 }
 
@@ -160,6 +164,42 @@ fn branches(maps: &[Affine3A], depth: u32, keep: bool) -> Vec<(Affine3A, f32)> {
     out
 }
 
+/// The three mirrors that meet in one corner and make up a mirrored ball.
+pub fn mirrors(mode: FoldMode) -> [Vec3; 3] {
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    match mode {
+        FoldMode::StarMirrors => {
+            // Meeting at 36, 60 and 90 degrees, like the facets of an icosahedron.
+            let a = (std::f32::consts::PI / 5.0).cos();
+            [Vec3::X, vec3(-a, -0.5, (0.75 - a * a).sqrt()), Vec3::Y]
+        }
+        _ => [vec3(half, -half, 0.0), vec3(0.0, half, -half), Vec3::Z],
+    }
+}
+
+/// Every way of looking from mirror to mirror: 48 for a cube, 120 for a star.
+fn mirrored(mode: FoldMode) -> &'static [Mat3A] {
+    static BOTH: [OnceLock<Vec<Mat3A>>; 2] = [const { OnceLock::new() }; 2];
+    BOTH[(mode == FoldMode::StarMirrors) as usize].get_or_init(|| {
+        let flips = mirrors(mode).map(|n| {
+            let n = Vec3A::from(n);
+            Mat3A::from_cols(Vec3A::X - 2.0 * n.x * n, Vec3A::Y - 2.0 * n.y * n, Vec3A::Z - 2.0 * n.z * n)
+        });
+        let mut all = vec![Mat3A::IDENTITY];
+        let mut i = 0;
+        while i < all.len() {
+            for f in flips {
+                let m = all[i] * f;
+                if !all.iter().any(|a| a.abs_diff_eq(m, 1e-3)) {
+                    all.push(m);
+                }
+            }
+            i += 1;
+        }
+        all
+    })
+}
+
 pub fn fold_matrices(mode: FoldMode, count: i32) -> Vec<Mat3A> {
     let n = count.max(2);
     let spin = |i: i32| Mat3A::from_rotation_z(std::f32::consts::TAU * i as f32 / n as f32);
@@ -171,6 +211,7 @@ pub fn fold_matrices(mode: FoldMode, count: i32) -> Vec<Mat3A> {
         FoldMode::Symmetry => (0..n).flat_map(|i| [spin(i), spin(i) * flip(-1.0, 1.0, 1.0)]).collect(),
         FoldMode::Dihedral => (0..n).flat_map(|i| [spin(i), spin(i) * flip(1.0, -1.0, -1.0)]).collect(),
         FoldMode::Octant => (0..8).map(|i| flip([1.0, -1.0][i & 1], [1.0, -1.0][i >> 1 & 1], [1.0, -1.0][i >> 2])).collect(),
+        FoldMode::CubeMirrors | FoldMode::StarMirrors => mirrored(mode).to_vec(),
         FoldMode::Tetrahedral | FoldMode::Octahedral => {
             // Rotations among the signed permutation matrices.
             let axes = [Vec3A::X, Vec3A::Y, Vec3A::Z];
@@ -280,7 +321,9 @@ impl Form {
     /// Transform, colour position and growth of every copy, iteration by iteration.
     fn copies(&self, shape: &Shape, tr: &Transform, source: ColorSource) -> Vec<Part> {
         let spread_out = |cloud: &equations::Cloud| -> Vec<(Affine3A, f32)> {
-            let half = Vec3A::from(half_size(shape)) * tr.spread;
+            let half = half_size(shape);
+            let half = if equations::moves(shape.structure) { Vec3::splat(half.max_element()) } else { half };
+            let half = Vec3A::from(half) * tr.spread;
             cloud.iter().map(|(a, t)| (Affine3A { matrix3: a.matrix3, translation: a.translation * half }, *t)).collect()
         };
         let mut branch = match &self.cloud {
@@ -301,6 +344,8 @@ impl Form {
         let mut out = Vec::with_capacity(self.count());
         let mut current = Affine3A::IDENTITY;
         for i in 0..self.iterations {
+            let lift = (tr.raise + tr.raise_step * i as f32).clamp(-90.0, 90.0);
+            let lifted = Affine3A::from_rotation_y(-lift.to_radians());
             // The newest iteration grows in while its count is fractional.
             let grown = (iter_f - i as f32).clamp(0.0, 1.0);
             if layered && i > 0 {
@@ -312,7 +357,7 @@ impl Form {
                     if *torn {
                         continue;
                     }
-                    let a = current * *b;
+                    let a = if lift == 0.0 { current * *b } else { current * lifted * *b };
                     let mut at = Affine3A { matrix3: *fold * a.matrix3 * grown, translation: *fold * a.translation };
                     if whole {
                         let Some(bent) = equations::warped(&at, shape, tr, 12.0) else { continue };
@@ -527,6 +572,9 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         // The main hue turns everything; an object's own hue comes on top.
         let degrees = pose.transform.hue + if g.object == 0 { 0.0 } else { pose.of(g.object).hue };
         let hue = hue_matrix(degrees);
+        let turned = |c: Vec3| if degrees == 0.0 { c } else { (hue * c).clamp(Vec3::ZERO, Vec3::ONE) };
+        let shine = 1.0 + p.shape_of(g.object).shine;
+        let accent = turned(rgb(p.shape_of(g.object).petal.marking_color)).extend(1.0).to_array();
         list.par_extend(raw[g.start..g.end].par_iter().map(|(a, t, grown)| {
             let color = if let Some(colors) = colors {
                 let mut t = t.clamp(0.0, 1.0).powf(1.0 / m.gradient_speed);
@@ -538,11 +586,11 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             } else {
                 rgb(m.color)
             };
-            let color = if degrees == 0.0 { color } else { (hue * color).clamp(Vec3::ZERO, Vec3::ONE) };
             let (r, t) = (Mat3::from(a.matrix3).transpose(), a.translation);
             Instance {
                 rows: [r.x_axis.extend(t.x).to_array(), r.y_axis.extend(t.y).to_array(), r.z_axis.extend(t.z).to_array()],
-                color: color.extend(alpha * grown).to_array(),
+                color: (turned(color) * shine).extend(alpha * grown).to_array(),
+                accent,
             }
         }));
     }
@@ -588,6 +636,7 @@ mod tests {
         for (fold, n) in [
             (FoldMode::None, 1), (FoldMode::Mirror, 2), (FoldMode::PolyFold, 4), (FoldMode::Symmetry, 8),
             (FoldMode::Dihedral, 8), (FoldMode::Octant, 8), (FoldMode::Tetrahedral, 12), (FoldMode::Octahedral, 24),
+            (FoldMode::CubeMirrors, 48), (FoldMode::StarMirrors, 120),
         ] {
             p.shape.fold_mode = fold;
             assert_eq!(count(&p), n * 2, "{fold:?}");

@@ -25,6 +25,8 @@ fn equation_note(kind: StructureKind) -> &'static str {
         StructureKind::Julia => "Points that never escape under q² + c, found by running it backwards. A constant with only a few loose points makes dust.",
         StructureKind::Apollonian => "Every gap between touching spheres is filled with another. Use the Sphere shape.",
         StructureKind::Hopf => "Circles that are all linked, seen from the fourth dimension. Morph turns them through it.",
+        StructureKind::Falling => "Pieces that tumble between the mirrors of the Symmetry tab. Every 360° of Morph tips them over once: they fall, settle and make a new pattern.",
+        StructureKind::Orbits => "Suns, planets and moons on random orbits. Morph is their clock: after 360° everything is back where it began. Each object shows one part of them.",
         StructureKind::Field => "Upright copies scattered over the ground, like seeds in a sunflower. For forests, cities and crowds.",
         _ => "One endless path that never repeats. Morph makes the copies flow along it.",
     }
@@ -101,6 +103,7 @@ impl App {
     fn tab_body(&mut self, ui: &mut Ui) {
         match self.tab {
             Tab::Scenes => self.scenes_tab(ui),
+            Tab::Random => self.random_tab(ui),
             Tab::Objects => self.objects_tab(ui),
             Tab::Shape => self.shape_tab(ui),
             Tab::Pattern => self.pattern_tab(ui),
@@ -154,7 +157,9 @@ impl App {
             let make = || {
                 let mut p = Project::default();
                 p.shape.kind = kind;
-                p.transform = Transform { iterations: 1.0, ..Transform::default() };
+                // A petal lies flat, so tip it towards the viewer.
+                let raise = if kind == ShapeKind::Petal { -60.0 } else { 0.0 };
+                p.transform = Transform { iterations: 1.0, raise, ..Transform::default() };
                 studio(&mut p);
                 miniature(p)
             };
@@ -177,6 +182,9 @@ impl App {
 
         if self.project.shape.kind == ShapeKind::JuliaSolid {
             self.julia_constant(ui);
+        }
+        if self.project.shape.kind == ShapeKind::Petal {
+            self.petal_controls(ui);
         }
         heading(ui, "Proportions");
         let s = &mut self.project.shape;
@@ -256,6 +264,9 @@ impl App {
                 p.shape.structure = kind;
                 p.shape.fold_mode = FoldMode::None;
                 p.shape.structure_depth = if crate::equations::is_equation(kind) { 5 } else { 8 };
+                if kind == StructureKind::Orbits {
+                    p.shape.chance = Chance { size: 3.0, ..Chance::default() };
+                }
                 if kind == StructureKind::Custom && p.shape.maps.is_empty() {
                     (presets::MAP_SETS[1].apply)(&mut p.shape);
                 }
@@ -265,6 +276,7 @@ impl App {
             if self.scene_tile(ui, size, &format!("fractal{i}"), kind.label().trim_end_matches(" Tetrahedron").trim_end_matches(" Attractor").trim_end_matches(" Spheres"), selected, sig, "", make) {
                 let first = self.project.shape.structure == StructureKind::None;
                 self.project.shape.structure = kind;
+                self.project.join();
                 if kind == StructureKind::Custom && self.project.shape.maps.is_empty() {
                     (presets::MAP_SETS[1].apply)(&mut self.project.shape);
                 }
@@ -283,7 +295,7 @@ impl App {
             return;
         }
         let mut depth = self.project.shape.structure_depth as f32;
-        if slider_with(ui, "Depth", &mut depth, 3.0, "Generations of branching, or how finely an equation is traced", |v| Slider::new(v, 1.0..=12.0).integer()) {
+        if slider_with(ui, match self.project.shape.structure { StructureKind::Falling => "Pieces", StructureKind::Orbits => "Planets", _ => "Depth" }, &mut depth, 3.0, "Generations of branching, or how finely an equation is traced. For falling pieces, 8 to each step.", |v| Slider::new(v, 1.0..=12.0).integer()) {
             self.project.shape.structure_depth = depth as i32;
         }
         let t = &mut self.project.transform;
@@ -300,6 +312,8 @@ impl App {
         if crate::equations::is_equation(kind) {
             if kind == StructureKind::Julia {
                 self.julia_constant(ui);
+            } else if crate::equations::moves(kind) {
+                self.chance_controls(ui);
             }
             note(ui, equation_note(kind));
         } else if kind == StructureKind::Custom {
@@ -369,6 +383,7 @@ impl App {
             let about = [
                 "No symmetry", "Reflected left to right", "Repeated around the vertical axis", "Repeated and reflected, like a kaleidoscope",
                 "Repeated above and below", "Reflected on all three axes", "The 12 turns of a tetrahedron", "The 24 turns of a cube",
+                "Three mirrors meeting in a corner of a cube, 48 copies", "Three mirrors of a twelve-pointed star, 120 copies",
             ][i];
             if self.scene_tile(ui, size, &format!("fold{i}"), fold.label(), self.project.shape.fold_mode == fold, sig, about, make) {
                 self.project.shape.fold_mode = fold;

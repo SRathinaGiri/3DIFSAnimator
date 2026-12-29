@@ -1,6 +1,7 @@
 //! The editor.
 
 mod export_dialog;
+mod random;
 mod motion;
 mod objects;
 mod panels;
@@ -30,6 +31,7 @@ const THEMES: [(ThemePreference, &str); 3] =
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Scenes,
+    Random,
     Objects,
     Shape,
     Pattern,
@@ -48,15 +50,16 @@ impl Tab {
         matches!(self, Tab::Shape | Tab::Pattern | Tab::Fractal | Tab::Symmetry | Tab::Warp)
     }
 
-    const ALL: [Tab; 11] = [Tab::Scenes, Tab::Objects, Tab::Shape, Tab::Pattern, Tab::Fractal, Tab::Symmetry, Tab::Warp, Tab::Material, Tab::Colour, Tab::Light, Tab::View];
+    const ALL: [Tab; 12] = [Tab::Scenes, Tab::Random, Tab::Objects, Tab::Shape, Tab::Pattern, Tab::Fractal, Tab::Symmetry, Tab::Warp, Tab::Material, Tab::Colour, Tab::Light, Tab::View];
 
     fn label(self) -> &'static str {
-        ["Scenes", "Objects", "Shape", "Pattern", "Fractal", "Symmetry", "Warp", "Material", "Colour", "Light", "View"][self as usize]
+        ["Scenes", "Random", "Objects", "Shape", "Pattern", "Fractal", "Symmetry", "Warp", "Material", "Colour", "Light", "View"][self as usize]
     }
 
     fn help(self) -> &'static str {
         [
             "Finished animations to play with",
+            "New flowers, kaleidoscopes and planets, never seen before",
             "Grow forms on forms, level after level",
             "The form that gets repeated",
             "How each copy follows from the last",
@@ -81,6 +84,12 @@ impl Tab {
                 for (x, y) in [(-5.0, -5.0), (5.0, -5.0), (-5.0, 5.0), (5.0, 5.0)] {
                     p.rect_stroke(Rect::from_center_size(c + vec2(x, y), Vec2::splat(7.5)), 1.5, s, StrokeKind::Middle);
                 }
+            }
+            Tab::Random => {
+                for q in ring(5, 6.2, up) {
+                    p.circle_stroke(q, 4.0, s);
+                }
+                p.circle_filled(c, 2.6, color);
             }
             Tab::Objects => {
                 p.circle_stroke(c, 5.0, s);
@@ -195,6 +204,7 @@ pub struct App {
     stats: Stats,
     thumbs: thumbs::Thumbs,
     rng: presets::Rng,
+    garden: random::Garden,
 
     export: export_dialog::State,
     job: Option<Arc<Progress>>,
@@ -319,6 +329,7 @@ impl App {
             stats: Stats::default(),
             thumbs: thumbs::Thumbs::new(gpu),
             rng: presets::Rng(seed),
+            garden: random::Garden::default(),
             job: None,
             message: None,
             recent,
@@ -342,12 +353,13 @@ impl App {
     /// the last one was.
     fn begin(&mut self, mut project: Project) {
         let view = &self.settings.view;
+        let framed_wide = project.view.render_width >= project.view.render_height;
         project.view.adopt(view);
         // Scenes are framed for a wide picture; a tall one needs more distance,
         // except on a flight through the inside.
         let inside = project.keyframes.items.iter().any(|k| k.config.camera_motion.pan_x.abs() > 20.0);
         let aspect = view.render_width / view.render_height.max(1.0);
-        if aspect < 1.0 && !inside {
+        if aspect < 1.0 && framed_wide && !inside {
             project.camera.distance /= aspect;
         }
         // The right depth depends on how far away the scene is.
@@ -506,7 +518,9 @@ impl App {
     fn focused<R>(&mut self, edit: impl FnOnce(&mut Self) -> R) -> R {
         let object = self.object;
         self.project.swap_with_main(object);
+        let before = self.project.shape.clone();
         let result = edit(self);
+        self.project.keep_together(&before);
         self.project.swap_with_main(object);
         result
     }

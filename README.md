@@ -47,11 +47,12 @@ else works without it.
 | Tab | What you pick, by picture |
 | --- | --- |
 | Scenes | 35 finished animations, and *Surprise me* for a random one |
+| Random | A new flower, kaleidoscope or planetarium at every press, already animated |
 | Objects | Forms that grow on other forms, or stand beside them, each with its own iterations |
-| Shape | 37 solids, from cubes and gems to a skull, a mushroom, a turret, a Mandelbulb and a gyroid, or your own OBJ or STL file |
+| Shape | 38 solids, from cubes and gems to a petal, a skull, a mushroom, a turret, a Mandelbulb and a gyroid, or your own OBJ or STL file |
 | Pattern | 16 ways for each copy to follow the last, and 5 rules for how the step changes |
-| Fractal | Sierpinski, Menger, Jerusalem cube, Cantor dust, trees, Julia sets, sphere packings, Hopf rings, the Lorenz and other attractors, scattered fields, or your own branches |
-| Symmetry | Mirrors, rotations and the symmetries of the cube and tetrahedron |
+| Fractal | Sierpinski, Menger, Jerusalem cube, Cantor dust, trees, Julia sets, sphere packings, Hopf rings, the Lorenz and other attractors, scattered fields, falling pieces, orbits, or your own branches |
+| Symmetry | Mirrors, rotations and the symmetries of the cube, the tetrahedron and the twelve-pointed star, up to 120 copies |
 | Warp | Curved transformations: twist, bend, swirl, inversion through a sphere, power maps, ripple and flow, on the whole form or at every step |
 | Material | 12 finishes, from wire and copper rods to crystal and hologram |
 | Colour | Palettes, spread by step, branch, mirror copy, height or distance |
@@ -78,6 +79,31 @@ An object can be there from the start or **grow in during a move**. Select the m
 the timeline first and add the object, or choose under *When*. Start with a sphere, let
 Move 1 wind it into a spiral, and let the spiral grow on itself only in Move 2. It can
 shrink away again in a later move.
+
+**Random.** One press makes something that has never existed. Each one has a code that
+makes it again, and is an ordinary project to edit, save and export.
+
+![Thirty random flowers](docs/flowers.jpg)
+
+**Flowers** roll everything afresh: how many layers and the
+symmetry of each, the petals' outline, length, width, thickness, curl and ruffles, the
+angle from one petal to the next, and the colours, as shades of one, a pair, or many.
+Each flower opens from its bud, and can close again for a seamless loop. *Raise* opens
+and closes a layer, and the Shape tab forms its petals.
+
+![Random kaleidoscopes](docs/kaleidoscopes.jpg)
+
+**Kaleidoscopes** hold beads, strings, bands and Mobius strips between mirrors: round
+one axis like the toy, or meeting in a point so that the pattern covers a ball. Every
+360° of *Morph* tips the chamber to a random side. The pieces fall, bump into each other,
+settle and make a new pattern, always the same way for the same project.
+
+![Random planetariums](docs/planets.jpg)
+
+**Planets** have one to three suns, moons and rings, and travel on random ellipses at
+random angles and speeds, fastest near the sun. They can leave tails, draw their whole
+paths until the moons have made a spirograph, or stretch threads between two neighbours.
+360° of *Morph* brings everything back to its start.
 
 **On the timeline.** *Start* is the first pose and every *Move* leads to a new one.
 Click a pose to edit it in the 3D view, drag its right edge to make it longer, and
@@ -144,6 +170,9 @@ PLY save the geometry of the current frame.
 ifs-render --list
 ifs-render --scene "Menger Sponge" -o sponge.stl
 ifs-render my-project.json --size 1920x1080 -o film.mp4
+ifs-render --flower new --colours two --loop -o flower.mp4 -o flower.json
+ifs-render --kaleidoscope new --mirrors ball -o kaleidoscope.mp4
+ifs-render --planets new --trails spirograph -o planets.mp4
 ```
 
 ## Light or dark
@@ -186,6 +215,8 @@ are thousands of copies.
 | `src/render/` | GPU renderer and shaders |
 | `src/export.rs`, `src/mesh_export.rs` | Video, image and model files |
 | `src/recipe.rs`, `recipes/` | Recipes and their checks |
+| `src/flower.rs`, `src/worlds.rs` | Random flowers, kaleidoscopes and planetariums |
+| `src/motion.rs` | Falling pieces and orbits |
 | `src/presets.rs` | Scenes, patterns, materials and palettes |
 | `src/ui/` | The editor |
 

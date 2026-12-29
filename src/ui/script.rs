@@ -2,7 +2,7 @@
 //! saves window captures, so the interface can be checked automatically.
 //!
 //! Commands: `click X Y`, `move X Y`, `drag X0 Y0 X1 Y1`, `scroll X Y AMOUNT`,
-//! `key NAME`, `wait FRAMES`, `shot FILE`, `quit`.
+//! `key NAME`, `text WORDS`, `wait FRAMES`, `shot FILE`, `quit`.
 
 use eframe::egui::*;
 use std::collections::VecDeque;
@@ -63,6 +63,7 @@ impl Script {
                         }
                     }
                 }
+                Some("text") => push(vec![Event::Text(w[1..].join(" "))]),
                 Some("wait") => (0..n(1) as u32).for_each(|_| push(vec![])),
                 Some("shot") => steps.push_back(Step::Shot(w[1..].join(" "))),
                 Some("quit") => steps.push_back(Step::Quit),

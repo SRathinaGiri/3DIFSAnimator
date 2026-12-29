@@ -491,13 +491,13 @@ pub fn surprise(rng: &mut Rng, keep: &Project) -> Project {
     let pattern = &PATTERNS[1 + rng.next() as usize % (PATTERNS.len() - 1)];
     (pattern.apply)(&mut p);
     if rng.range(0.0, 1.0) < 0.35 {
-        p.shape.structure = *rng.pick(&StructureKind::ALL[1..StructureKind::ALL.len() - 1]);
+        p.shape.structure = *rng.pick(&StructureKind::ALL[1..StructureKind::Field as usize]);
         p.shape.structure_depth = 2;
         p.transform.iterations = p.transform.iterations.min(10.0);
         p.shape.faces = 60.0;
     }
     if rng.range(0.0, 1.0) < 0.6 {
-        p.shape.fold_mode = *rng.pick(&FoldMode::ALL[1..]);
+        p.shape.fold_mode = *rng.pick(&FoldMode::ALL[1..=FoldMode::Octahedral as usize]);
         p.shape.fold_count = 3 + (rng.next() % 6) as i32;
     }
     apply_material(&mut p.material, rng.pick(MATERIALS));

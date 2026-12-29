@@ -450,6 +450,8 @@ impl Slot {
             && s.mesh_path == shape.mesh_path
             && (s.size_x, s.size_y, s.size_z) == (shape.size_x, shape.size_y, shape.size_z)
             && (s.vertices, s.faces, s.smooth) == (shape.vertices, shape.faces, shape.smooth)
+            && (s.kind != ShapeKind::JuliaSolid || s.julia_c == shape.julia_c)
+            && (s.kind != ShapeKind::Petal || Petal { marking_color: [0; 3], ..s.petal } == Petal { marking_color: [0; 3], ..shape.petal })
     }
 
     fn triangles(&self, level: usize) -> usize {

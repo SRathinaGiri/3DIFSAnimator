@@ -2,6 +2,8 @@
 
 use ifs_animator::export::{self, Format, Job, Progress};
 use ifs_animator::render::{Gpu, Image, Options, Renderer};
+use ifs_animator::flower::{self, Colours};
+use ifs_animator::worlds::{Mirrors, Order, Trails, World};
 use ifs_animator::{mesh_export, presets, project::Project, recipe, timeline};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +12,8 @@ use std::sync::atomic::Ordering::Relaxed;
 const USAGE: &str = "\
 Render IFS Animator projects from the command line.
 
-usage: ifs-render <project.json | --scene NAME | --recipe FILE> -o OUTPUT [options]
+usage: ifs-render <project.json | --scene NAME | --recipe FILE | --flower new |
+                   --kaleidoscope new | --planets new> -o OUTPUT [options]
 
 The output name decides what is written:
   .png             one frame
@@ -25,6 +28,14 @@ The output name decides what is written:
 options:
   --scene NAME     use a built-in scene (see --list)
   --recipe FILE    use a recipe: a short project with shortcuts, checked strictly
+  --flower CODE    grow a flower: \"new\" for one never seen before, or the
+                   code of an earlier one
+  --kaleidoscope CODE  pieces that fall between mirrors, the same way
+  --planets CODE   suns, planets and moons on random orbits, the same way
+  --colours WHICH  for these three: any, one, two or many
+  --loop           for --flower: close again, so the animation repeats
+  --mirrors WHICH  for --kaleidoscope: any, round or ball
+  --trails WHICH   for --planets: none, tails, spirograph or strings
   --sheet          with a .png, draw frames from the whole animation side by side
                    and report how well each one fills the picture
   --frame N        frame for a still or geometry (default 0)
@@ -36,10 +47,30 @@ options:
   --names          list every shape, pattern, warp, palette and other name";
 
 fn main() {
-    if let Err(e) = run() {
+    let result = run();
+    if let Err(e) = &result {
         eprintln!("error: {e}");
-        std::process::exit(1);
     }
+    finish(result.is_err() as u32);
+}
+
+/// End at once, now that every file is written. The ordinary way out unloads
+/// the graphics driver while its threads may still be busy, which now and then
+/// crashed and made a finished picture look like a failure.
+fn finish(code: u32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+        }
+        // SAFETY: both take plain values, and nothing runs after the call.
+        unsafe { TerminateProcess(GetCurrentProcess(), code) };
+    }
+    std::process::exit(code as i32)
 }
 
 fn run() -> Result<(), String> {
@@ -47,6 +78,7 @@ fn run() -> Result<(), String> {
     let mut recipe = None;
     let (mut project, mut outputs, mut frame, mut range, mut size) = (None, vec![], 0u32, None, None);
     let (mut h265, mut transparent, mut sheet) = (false, false, false);
+    let (mut grown, mut order) = (None, Order::default());
     let pair = |s: &str, sep: char| -> Option<(u32, u32)> {
         let (a, b) = s.split_once(sep)?;
         Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
@@ -63,6 +95,29 @@ fn run() -> Result<(), String> {
                 let name = value()?;
                 project = Some(presets::starter(&name).ok_or(format!("no built-in scene called {name}; try --list"))?);
             }
+            "--flower" | "--kaleidoscope" | "--planets" => {
+                order.world = match arg.as_str() {
+                    "--flower" => World::Flower,
+                    "--planets" => World::Planets,
+                    _ => World::Kaleidoscope,
+                };
+                let code = value()?;
+                let seed = if code.eq_ignore_ascii_case("new") { Some(flower::new_seed()) } else { flower::seed(&code) };
+                grown = Some(seed.ok_or(format!("{code} is not a code; use \"new\" or a code like 1A2B-3C4D-5E6F7"))?);
+            }
+            "--colours" | "--colors" => {
+                let which = value()?;
+                order.colours = Colours::ALL.into_iter().find(|c| c.1.eq_ignore_ascii_case(&which)).ok_or("--colours is any, one, two or many")?.0;
+            }
+            "--mirrors" => {
+                let which = value()?;
+                order.mirrors = Mirrors::ALL.into_iter().find(|c| c.1.eq_ignore_ascii_case(&which)).ok_or("--mirrors is any, round or ball")?.0;
+            }
+            "--trails" => {
+                let which = value()?;
+                order.trails = Trails::ALL.into_iter().find(|c| c.1.eq_ignore_ascii_case(&which)).ok_or("--trails is none, tails, spirograph or strings")?.0;
+            }
+            "--loop" => order.closes = true,
             "--names" => {
                 recipe::names().iter().for_each(|(key, names)| println!("{key}: {}\n", names.join(", ")));
                 return Ok(());
@@ -86,6 +141,18 @@ fn run() -> Result<(), String> {
         let cooked = recipe::cook_for(&text, size).map_err(|e| format!("{path} has mistakes\n{e}"))?;
         cooked.warnings.iter().for_each(|w| println!("warning: {w}"));
         project = Some(cooked.project);
+    }
+    if let Some(seed) = grown {
+        let world = order.world;
+        println!("{} {}", World::ALL[world as usize].1.to_lowercase(), flower::code(seed));
+        for (given, name, owner) in [(order.closes, "--loop", World::Flower), (order.mirrors != Mirrors::Any, "--mirrors", World::Kaleidoscope), (order.trails != Trails::default(), "--trails", World::Planets)] {
+            if given && world != owner {
+                return Err(format!("{name} belongs to --{}", World::ALL[owner as usize].1.to_lowercase()));
+            }
+        }
+        project = Some(order.make(seed, size));
+    } else if order != Order::default() {
+        return Err("--colours, --loop, --mirrors and --trails belong to --flower, --kaleidoscope and --planets".into());
     }
     let mut project = project.ok_or(USAGE)?;
     if outputs.is_empty() {

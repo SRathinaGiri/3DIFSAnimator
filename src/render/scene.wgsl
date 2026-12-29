@@ -13,7 +13,8 @@ struct Scene {
     wire: vec4f,
     lights: array<Light, 4>,
 }
-struct Instance { r0: vec4f, r1: vec4f, r2: vec4f, color: vec4f }
+struct Instance { r0: vec4f, r1: vec4f, r2: vec4f, color: vec4f, accent: vec4f }
+// normal.w is how much of the accent colour shows here.
 struct Vertex { pos: vec4f, normal: vec4f }
 struct Edge { a: vec4f, b: vec4f }
 
@@ -27,7 +28,7 @@ struct SolidOut {
     @builtin(position) clip: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
-    @location(2) @interpolate(flat) color: vec4f,
+    @location(2) color: vec4f,
 }
 
 fn place(i: Instance, p: vec3f) -> vec3f {
@@ -47,7 +48,7 @@ fn solid(i: Instance, v: Vertex) -> SolidOut {
     // Normalising by the largest part first keeps tiny copies from underflowing.
     let m = max(max(abs(n.x), abs(n.y)), max(abs(n.z), 1e-37));
     out.normal = normalize(n / m);
-    out.color = i.color;
+    out.color = vec4f(mix(i.color.rgb, i.accent.rgb, v.normal.w), i.color.a);
     return out;
 }
 

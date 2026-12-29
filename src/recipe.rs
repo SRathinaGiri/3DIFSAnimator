@@ -30,6 +30,8 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("wire_style", labels!(WireStyle)),
         ("mode", labels!(ViewMode)),
         ("anaglyph", labels!(AnaglyphKind)),
+        ("markings", labels!(Markings)),
+        ("part", labels!(OrbitPart)),
     ]
 }
 
@@ -240,6 +242,10 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
         }
     }
     if let Some((w, h)) = picture {
+        // Overruled on purpose, so not worth a warning.
+        if let Some(v) = patch.get_mut("view").and_then(Value::as_object_mut) {
+            v.retain(|k, _| k != "render_width" && k != "render_height");
+        }
         (project.view.render_width, project.view.render_height) = (w as f32, h as f32);
     }
     project.project = ProjectInfo::default();
@@ -576,12 +582,22 @@ fn idle(notes: &mut Notes, p: &Project) {
         if s.warp == Warp::None && !crate::equations::morphs(s.structure) && ever(|t| t.morph) {
             notes.warnings.push(format!("{at}.morph does nothing without a warp or an equation structure"));
         }
+        let apart = |o: usize| {
+            let r = p.shape_of(o);
+            let clock = |n: usize| p.keyframes.items.iter().map(move |k| if n == 0 { k.config.transform.morph } else { k.config.objects[n - 1].morph });
+            crate::equations::moves(s.structure) && r.structure == s.structure && r.chance.seed == s.chance.seed
+                && (r.structure_depth != s.structure_depth || r.fold_mode != s.fold_mode || !clock(o).eq(clock(n)))
+        };
+        if let Some(o) = (0..n).find(|o| apart(*o)) {
+            let with = if o == 0 { "the main form".to_owned() } else { format!("objects[{}]", o - 1) };
+            notes.warnings.push(format!("{at}: shares its seed with {with} but not its structure_depth, fold_mode or morph, so they will not match"));
+        }
         if s.warp != Warp::None && s.structure == StructureKind::None && t.iterations <= 1.0 {
             notes.warnings.push(format!("{at}: a warp bends where copies go, so a single copy hardly shows it; add copies or a structure"));
         }
         if t.iterations > 1.0 && !moves().any(|t| *t != Transform::default()) {
             let still = |a: f32, b: f32| (a - b).abs() < 1e-6;
-            if [t.add_x, t.add_y, t.add_z, t.rotate_x, t.rotate_y, t.rotate_z, t.twist].iter().all(|v| still(*v, 0.0)) && [t.scale_x, t.scale_y, t.scale_z].iter().all(|v| still(*v, 1.0)) {
+            if t.raise_step == 0.0 && [t.add_x, t.add_y, t.add_z, t.rotate_x, t.rotate_y, t.rotate_z, t.twist].iter().all(|v| still(*v, 0.0)) && [t.scale_x, t.scale_y, t.scale_z].iter().all(|v| still(*v, 1.0)) {
                 notes.warnings.push(format!("{at}: every copy lies exactly on the last; add a move, a turn or a scale, or a pattern"));
             }
         }

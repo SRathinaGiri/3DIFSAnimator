@@ -30,7 +30,7 @@ pub fn save(path: &Path, parts: Parts) -> Result<usize, String> {
 }
 
 /// World-space triangles, rewound where a mirrored copy turned them inside out.
-fn triangles<'a>(parts: Parts<'a>) -> impl Iterator<Item = ([Vec3; 3], [f32; 4])> + 'a {
+fn triangles<'a>(parts: Parts<'a>) -> impl Iterator<Item = ([Vec3; 3], [Vec4; 3])> + 'a {
     parts.iter().flat_map(|(mesh, list)| list.iter().map(move |i| (*mesh, i))).flat_map(|(mesh, i)| {
         let rows = i.rows.map(Vec4::from);
         let [x, y, z] = rows.map(|r| r.truncate());
@@ -40,7 +40,9 @@ fn triangles<'a>(parts: Parts<'a>) -> impl Iterator<Item = ([Vec3; 3], [f32; 4])
                 let v = Vec4::from(t[k].pos);
                 Vec3::new(rows[0].dot(v), rows[1].dot(v), rows[2].dot(v))
             };
-            (if mirrored { [p(0), p(2), p(1)] } else { [p(0), p(1), p(2)] }, i.color)
+            let c = |k: usize| Vec4::from(i.color).lerp(i.accent.into(), t[k].normal[3]);
+            let order = if mirrored { [0, 2, 1] } else { [0, 1, 2] };
+            (order.map(p), order.map(c))
         })
     })
 }
@@ -78,8 +80,8 @@ fn write_ply(w: &mut impl Write, parts: Parts, count: usize) -> std::io::Result<
         count * 3
     )?;
     for (t, c) in triangles(parts) {
-        let rgb = [c[0], c[1], c[2]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-        for p in t {
+        for (p, c) in t.into_iter().zip(c) {
+            let rgb = [c.x, c.y, c.z].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
             w.write_all(bytemuck::bytes_of(&p))?;
             w.write_all(&rgb)?;
         }

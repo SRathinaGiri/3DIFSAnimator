@@ -27,7 +27,7 @@ Contents: top level, shape, transform, objects, camera, moves, material, view.
 
 | Key | Meaning |
 | --- | --- |
-| `type` | Cube, Sphere, Gem, Skull, Mushroom, Mandelbulb and 31 more |
+| `type` | Cube, Sphere, Gem, Skull, Mushroom, Mandelbulb, Petal and 31 more |
 | `size` | A number or `[x, y, z]`. A hero shape is 2 to 5 |
 | `faces` | Smoothness, about 80 for many small copies up to 1500 for one big one. Mandelbulb, Julia Solid and Gyroid like 4000 to 14000 |
 | `smooth` | `false` gives flat, cut facets |
@@ -37,7 +37,36 @@ Contents: top level, shape, transform, objects, camera, moves, material, view.
 | `fold_mode`, `fold_count` | Symmetry: PolyFold repeats round Z `fold_count` times, Octahedral 24-fold, and so on |
 | `rule` | How the step changes: Repeat, Alternate, Accelerate, Wave, Reflect |
 | `warp`, `warp_radius`, `warp_each` | Bend space. Strength is `transform.warp`. `warp_each` bends at every step |
+| `petal` | Outline and colouring of the Petal shape, see below |
 | `julia_c` | `[real, imaginary, third]` for Julia Set and Julia Solid |
+
+**Petals.** `"type": "Petal"` is a thin curved leaf along X with its foot at one end;
+`size` is `[length, width, length]`. `"petal": { ... }` takes `tip` (-1 heart, 0 round,
+1 pointed), `widest` (0.15 to 0.9), `foot` (0 to 1), `cup` (-1.5 to 1.5), `curl`
+(degrees, positive inwards), `ruffle` (0 to 1), `waves`, `thickness` (0.01 to 0.06 of
+the length), `markings` (Plain, Throat, Tips, Edges, Stripe, Veins), `marking_color` and
+`marking_size` (0 to 1). To put the foot at the centre of a flower use
+`"structure": "Custom Maps", "structure_depth": 1, "maps": [{ "scale": 1, "offset": [1, 0, 0] }]`
+with a PolyFold, then `raise` it.
+
+**Falling Pieces and Orbits.** Structures that move by themselves; `morph` is their clock,
+best with `"easing": "Linear"`. Give every object of one world `"parent": null`, the same
+largest `size`, `structure_depth`, `morph` moves and `chance.seed`. `"chance": { ... }` takes:
+
+| Key | Meaning |
+| --- | --- |
+| `seed` | Any whole number up to 4294967295: another number, another world |
+| `size` | Size of pieces or planets, or width of trails (0.05 to 10) |
+| `shares`, `share` | Falling: this object is number `share` (from 0) of `shares` kinds of pieces |
+| `part` | Orbits: Planets, Moons, Rings, Suns, Planet trails, Moon trails, Strings or Star field |
+| `trail`, `fades` | Length of trails in degrees; `true` thins them out behind, `false` draws them from the start |
+
+Falling needs mirrors: `fold_mode` Symmetry with a `fold_count`, Octant Mirror, Cube
+Mirrors (48 copies) or Star Mirrors (120). There are 8 pieces to each `structure_depth`.
+360° of morph is one turn, natural in 4 seconds. For Orbits `structure_depth` is the
+number of planets and 360° is a perfect loop. Use Cube for trails and strings, Ring with
+a small height for Rings, and `gradient_source` Branch to give each planet its colour.
+`shine` (0 to 4, on any shape) is light of its own, for suns.
 
 **Structures.** With branching ones (Menger Sponge, Sierpinski Tetrahedron, Fractal
 Tree, ...) the copies touch when the shape is a cube or the matching solid. Each
@@ -75,6 +104,8 @@ Applied again for each copy: scale, then turn, then move.
 | `warp` | Strength of the shape's warp, usually -2 to 2. Set to 1 when you name a warp and leave this out |
 | `morph` | Degrees that carry a warp or equation along |
 | `hue` | Shift all colours, degrees |
+| `raise` | Degrees each copy is lifted from lying flat (0) to upright (90) about the centre. With a PolyFold, a move of `"raise": -60` opens a flower that starts at 80 |
+| `raise_step` | Extra lift from one copy to the next, so inner petals stay more closed. No copy goes past upright |
 
 The main form itself stands still and cannot be turned or placed. If it has to be, set
 `hide_main` and use an object with `"parent": null` instead, for example with

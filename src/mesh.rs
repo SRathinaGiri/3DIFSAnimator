@@ -1,7 +1,7 @@
 //! Base shapes, imported meshes, and the data the renderer draws from them.
 
-use crate::project::{Shape, ShapeKind};
-use glam::{Vec2, Vec3, vec2, vec3};
+use crate::project::{Markings, Petal, Shape, ShapeKind};
+use glam::{FloatExt, Vec2, Vec3, vec2, vec3};
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 use std::path::Path;
@@ -11,6 +11,8 @@ use std::path::Path;
 pub struct RawMesh {
     pub points: Vec<Vec3>,
     pub tris: Vec<[u32; 3]>,
+    /// How much of the second colour shows at each point; empty for none.
+    pub shade: Vec<f32>,
 }
 
 #[repr(C)]
@@ -61,7 +63,7 @@ impl RawMesh {
                 )
             })
             .collect();
-        let mut m = RawMesh { points, tris: vec![] };
+        let mut m = RawMesh { points, tris: vec![], shade: vec![] };
         for [a, b, c, d] in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
             m.quad(a, b, c, d);
         }
@@ -109,7 +111,7 @@ impl RawMesh {
 
     pub(crate) fn hull(points: Vec<Vec3>) -> RawMesh {
         let faces = Self::hull_faces(&points);
-        let mut m = RawMesh { points, tris: vec![] };
+        let mut m = RawMesh { points, tris: vec![], shade: vec![] };
         faces.iter().for_each(|f| m.polygon(f));
         m
     }
@@ -235,14 +237,17 @@ impl RawMesh {
         let extent = self.points.iter().map(|p| (*p * size).abs().max_element()).fold(0.0, f32::max).max(1e-9);
         let mut lookup: HashMap<[i32; 3], u32> = HashMap::new();
         let mut points: Vec<Vec3> = Vec::new();
+        let mut shade: Vec<f32> = Vec::new();
         let remap: Vec<u32> = self
             .points
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(i, p)| {
                 let q = *p * size;
                 let key = (q / extent * 1e5).round().as_ivec3().to_array();
                 *lookup.entry(key).or_insert_with(|| {
                     points.push(q);
+                    shade.push(self.shade.get(i).copied().unwrap_or(0.0));
                     points.len() as u32 - 1
                 })
             })
@@ -288,7 +293,7 @@ impl RawMesh {
                 } else {
                     own
                 };
-                mesh.vertices.push(Vertex { pos: points[i as usize].extend(1.0).to_array(), normal: normal.extend(0.0).to_array() });
+                mesh.vertices.push(Vertex { pos: points[i as usize].extend(1.0).to_array(), normal: normal.extend(shade[i as usize]).to_array() });
             }
         }
         let mut feature: Vec<(u32, u32)> = edges
@@ -337,7 +342,8 @@ pub const TETRAHEDRON: [Vec3; 4] = [
 
 /// Unit-sized mesh for a built-in shape. `faces` and `vertices` are the detail
 /// targets the Qt version used, interpreted the same way.
-fn builtin(kind: ShapeKind, faces: f32, vertices: f32, julia_c: [f32; 3]) -> RawMesh {
+fn builtin(shape: &Shape, faces: f32, vertices: f32) -> RawMesh {
+    let (kind, julia_c) = (shape.kind, shape.julia_c);
     let round = (faces as usize / 3).clamp(12, 512);
     let major = (faces as usize / 6).clamp(12, 256);
     let minor = (vertices as usize / 12).clamp(8, 96);
@@ -386,7 +392,7 @@ fn builtin(kind: ShapeKind, faces: f32, vertices: f32, julia_c: [f32; 3]) -> Raw
         ShapeKind::Stellated => {
             let points = dodecahedron();
             let faces = RawMesh::hull_faces(&points);
-            let mut m = RawMesh { points, tris: vec![] };
+            let mut m = RawMesh { points, tris: vec![], shade: vec![] };
             for f in faces {
                 let centre = f.iter().map(|&i| m.points[i as usize]).sum::<Vec3>() / f.len() as f32;
                 m.points.push(centre * 2.1);
@@ -482,6 +488,7 @@ fn builtin(kind: ShapeKind, faces: f32, vertices: f32, julia_c: [f32; 3]) -> Raw
         | ShapeKind::Gyroid
         | ShapeKind::Supershape
         | ShapeKind::Harmonic => crate::figures::build(kind, faces, julia_c),
+        ShapeKind::Petal => petal(&shape.petal, faces),
         ShapeKind::Star => {
             let outline: Vec<Vec2> = (0..10)
                 .map(|i| Vec2::from_angle(PI / 2.0 + PI * i as f32 / 5.0) * if i % 2 == 0 { 0.5 } else { 0.21 })
@@ -536,6 +543,79 @@ fn builtin(kind: ShapeKind, faces: f32, vertices: f32, julia_c: [f32; 3]) -> Raw
     }
 }
 
+/// A thin curved leaf with its foot at x = -0.5, closed along the rim.
+fn petal(p: &Petal, faces: f32) -> RawMesh {
+    let long = (faces.sqrt() as usize).clamp(6, 90);
+    let wide = (long * 2 / 3).clamp(4, 60).next_multiple_of(2);
+    // The rim from foot to tip, as a share of the greatest width.
+    let bend = 0.5f32.ln() / p.widest.ln();
+    let sharp = if p.tip > 0.0 { 0.55 + 1.05 * p.tip } else { 0.55 + 0.15 * p.tip };
+    let width = |u: f32| {
+        let s = u.powf(bend);
+        let arch = (PI * s).sin().max(0.0);
+        if s < 0.5 { p.foot + (1.0 - p.foot) * arch } else { arch.powf(sharp) }
+    };
+    let ease = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // The midline is an arc that bends more towards the tip.
+    let heading = |u: f32| p.curl.to_radians() * u.powf(1.4);
+    let mut spine = vec![Vec2::ZERO];
+    const STEPS: usize = 256;
+    for i in 0..STEPS {
+        let last = spine[i];
+        spine.push(last + Vec2::from_angle(heading((i as f32 + 0.5) / STEPS as f32)) / STEPS as f32);
+    }
+    let along = |u: f32| {
+        let at = u.clamp(0.0, 1.0) * STEPS as f32;
+        let i = (at as usize).min(STEPS - 1);
+        spine[i].lerp(spine[i + 1], at - i as f32)
+    };
+
+    let mut m = RawMesh::default();
+    let columns = 2 * wide;
+    for i in 0..=long {
+        // Closer rows towards the tip, where the outline turns fastest.
+        let u = (i as f32 / long as f32 * PI / 2.0).sin().lerp(i as f32 / long as f32, 0.4);
+        let w = if i == long { 0.0 } else { width(u) };
+        for c in 0..columns {
+            // Once around: over the top from side to side, back underneath.
+            let (v, side) = if c < wide { (c as f32 / wide as f32 * 2.0 - 1.0, 1.0) } else { (1.0 - (c - wide) as f32 / wide as f32 * 2.0, -1.0) };
+            let y = v * w;
+            let notch = (-p.tip).max(0.0) * 0.3 * (-(y / 0.3).powi(2)).exp() * ease(0.45, 1.0, u);
+            let spot = along(u - notch);
+            let up = Vec2::from_angle(heading(u - notch) + PI / 2.0);
+            let wave = (p.waves * PI * u * 2.0 + if v > 0.0 { 0.0 } else { 1.9 }).sin();
+            let lift = 0.45 * p.cup * y * y + 0.13 * p.ruffle * wave * y.abs().powi(3).min(1.0) * ease(0.1, 0.5, u)
+                - 0.012 * (-(y / 0.08).powi(2)).exp() * w;
+            // Thickest in the middle, vanishing at the rim.
+            let body = 0.5 * p.thickness * (1.0 - v * v).max(0.0).sqrt() * (u / 0.06).min(1.0).sqrt() * ease(0.0, 0.12, 1.0 - u).max(if i == long { 0.0 } else { 0.05 });
+            let at = spot + up * (lift + side * body);
+            m.points.push(vec3(at.x - 0.5, y * 0.5, at.y));
+
+            let size = p.marking_size;
+            let shown = match p.markings {
+                Markings::Plain => 0.0,
+                Markings::Throat => 1.0 - ease(size * 0.45, size * 0.95 + 0.05, u),
+                Markings::Tips => ease(0.95 - size * 0.9, 1.0 - size * 0.35, u),
+                Markings::Edges => ease(0.95 - size * 0.8, 1.0 - size * 0.3, v.abs().max(u.powi(3))),
+                Markings::Stripe => (1.0 - ease(size * 0.25, size * 0.6 + 0.06, y.abs() / w.max(0.3))) * (1.0 - ease(0.75, 1.0, u)),
+                Markings::Veins => ((v * PI * 3.0).cos() * 0.5 + 0.5).powi(2) * (1.0 - ease(size * 0.6, size + 0.1, u)),
+            };
+            m.shade.push(shown);
+        }
+    }
+    for i in 0..long {
+        let (a, b) = (i * columns, (i + 1) * columns);
+        for c in 0..columns {
+            let d = (c + 1) % columns;
+            m.quad((a + c) as u32, (b + c) as u32, (b + d) as u32, (a + d) as u32);
+        }
+    }
+    m
+}
+
 /// Build the drawable mesh for a project shape at a detail percentage.
 pub fn build(shape: &Shape, quality: f32) -> Result<Mesh, String> {
     let factor = (quality / 100.0).max(0.05);
@@ -545,7 +625,7 @@ pub fn build(shape: &Shape, quality: f32) -> Result<Mesh, String> {
         }
         import(Path::new(&shape.mesh_path))?
     } else {
-        builtin(shape.kind, (shape.faces * factor).max(12.0), (shape.vertices * factor).max(12.0), shape.julia_c)
+        builtin(shape, (shape.faces * factor).max(12.0), (shape.vertices * factor).max(12.0))
     };
     let mesh = raw.finish(vec3(shape.size_x, shape.size_y, shape.size_z), shape.smooth);
     if mesh.vertices.is_empty() { Err("the mesh has no usable triangles".into()) } else { Ok(mesh) }
