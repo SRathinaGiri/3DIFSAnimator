@@ -454,7 +454,10 @@ impl App {
                 if ui.selectable_label(looking, "Look around").on_hover_text("Orbit freely without changing the animation's camera").clicked() {
                     self.look = if looking { None } else { Some(self.current_pose().camera) };
                 }
-                ui.checkbox(&mut self.project.view.show_floor, "Grid");
+                if ui.checkbox(&mut self.project.view.show_floor, "Grid").changed() {
+                    self.settings.grid = self.project.view.show_floor;
+                    self.settings.save();
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let s = &self.stats;
                     let mut text = format!("{} copies   {} triangles", thousands(s.instances), thousands(s.triangles));

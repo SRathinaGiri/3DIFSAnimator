@@ -1,7 +1,7 @@
 //! Objects: forms that grow on other forms, each with its own iterations.
 
 use super::thumbs::{miniature, signature, studio};
-use super::{App, Tab, style::*};
+use super::{App, Show, Tab, style::*};
 use crate::project::{Shape, Sides, *};
 use crate::presets;
 use eframe::egui::*;
@@ -38,9 +38,16 @@ impl App {
         // Colours of its own, so each level stands out.
         let o = &mut self.project.objects[n - 1];
         (o.own_colors, o.colors) = (true, presets::PALETTES[(n * 2) % presets::PALETTES.len()].1);
+        // With a move selected, that is where the object comes in.
+        self.project.set_stay(n, self.arrival(), None);
         self.object = n;
         self.map = 0;
         self.refit = true;
+    }
+
+    /// The move during which a new object grows in, or `None` for the start.
+    fn arrival(&self) -> Option<usize> {
+        self.selected.filter(|_| self.show == Show::Selection && !self.playing)
     }
 
     pub(super) fn objects_tab(&mut self, ui: &mut Ui) {
@@ -81,6 +88,10 @@ impl App {
                     self.choose_new(n);
                 }
             });
+        });
+        note(ui, &match self.arrival() {
+            Some(i) => format!("New objects grow in during Move {}. Select Start to have them from the beginning.", i + 1),
+            None => "New objects are there from the start. Select a move on the timeline to make them grow in during it.".into(),
         });
         if !room {
             note(ui, &format!("A scene holds up to {} objects.", MAX_OBJECTS + 1));
@@ -139,7 +150,16 @@ impl App {
             Some(Object { parent: None, .. }) => ", on its own".into(),
             Some(o) => format!(", on {}", o.parent.unwrap_or(0) + 1),
         };
-        let count = if copies == 1 { "Single".to_owned() } else { format!("{copies} copies") };
+        let (count, place) = if n > 0 && pose.of(n).absent > 0.999 {
+            let when = match self.project.stay_of(n) {
+                (Some(a), l) if self.selected.is_none_or(|s| s < a) || l.is_none() => format!("Grows in during Move {}", a + 1),
+                (_, Some(l)) => format!("Gone since Move {}", l + 1),
+                _ => "Not in this pose".into(),
+            };
+            (when, String::new())
+        } else {
+            (if copies == 1 { "Single".to_owned() } else { format!("{copies} copies") }, place)
+        };
         clip.text(text + vec2(0.0, 27.0), Align2::LEFT_TOP, count + &place, FontId::proportional(11.0), look().dim);
         let on = self.object == n;
         p.rect_stroke(rect, 7.0, if on { Stroke::new(2.0, look().accent) } else { Stroke::new(1.0, look().line) }, StrokeKind::Inside);
@@ -163,8 +183,40 @@ impl App {
         remove
     }
 
+    /// When the object comes and goes.
+    fn stay(&mut self, ui: &mut Ui) {
+        heading(ui, "When");
+        let n = self.object;
+        let moves = self.project.keyframes.items.len();
+        let (was_in, was_out) = self.project.stay_of(n);
+        let (mut arrives, mut leaves) = (was_in, was_out);
+        let during = |what: &str, m: usize| format!("{what} during Move {}", m + 1);
+        let width = ui.available_width();
+        let text = arrives.map_or("There from the start".into(), |m| during("Grows in", m));
+        ComboBox::from_id_salt("arrives").width(width).selected_text(text).show_ui(ui, |ui| {
+            ui.selectable_value(&mut arrives, None, "There from the start");
+            for m in 0..moves {
+                ui.selectable_value(&mut arrives, Some(m), during("Grows in", m));
+            }
+        });
+        let first = arrives.map_or(0, |a| a + 1);
+        let text = leaves.map_or("Stays to the end".into(), |m| during("Shrinks away", m));
+        ComboBox::from_id_salt("leaves").width(width).selected_text(text).show_ui(ui, |ui| {
+            ui.selectable_value(&mut leaves, None, "Stays to the end");
+            for m in first..moves {
+                ui.selectable_value(&mut leaves, Some(m), during("Shrinks away", m));
+            }
+        });
+        if (arrives, leaves) != (was_in, was_out) {
+            self.project.set_stay(n, arrives, leaves);
+            // Show the pose where the object is whole.
+            self.select(if arrives != was_in { arrives } else { leaves.map_or(self.selected, |l| l.checked_sub(1)) });
+        }
+    }
+
     fn placement(&mut self, ui: &mut Ui) {
         let index = self.object - 1;
+        self.stay(ui);
         heading(ui, "Grows on");
         let names: Vec<String> = (0..self.object).map(|n| self.object_name(n)).collect();
         let parent = self.project.objects[index].parent;

@@ -18,14 +18,33 @@ enum Target {
 pub struct State {
     pub open: bool,
     target: Target,
+    /// The target picked by hand, even if ffmpeg is missing just now.
+    chosen: Target,
     /// Frame range, or everything.
     range: Option<(u32, u32)>,
     ffmpeg: Option<bool>,
 }
 
-impl Default for State {
-    fn default() -> Self {
-        Self { open: false, target: Target::Animation(Format::H264), range: None, ffmpeg: None }
+impl Target {
+    fn name(self) -> &'static str {
+        match self {
+            Target::Picture => "Picture",
+            Target::Model => "3D model",
+            Target::Animation(f) => f.label(),
+        }
+    }
+}
+
+impl State {
+    /// `choice` is the name of the format used last.
+    pub fn new(choice: &str) -> Self {
+        let all = Format::ALL.map(Target::Animation).into_iter().chain([Target::Picture, Target::Model]);
+        let target = all.into_iter().find(|t| t.name() == choice).unwrap_or(Target::Animation(Format::H264));
+        Self { open: false, target, chosen: target, range: None, ffmpeg: None }
+    }
+
+    pub fn choice(&self) -> &'static str {
+        self.chosen.name()
     }
 }
 
@@ -84,6 +103,7 @@ impl App {
                         let b = Button::selectable(self.export.target == *target, RichText::new(text).size(11.5)).min_size(vec2(102.0, 54.0)).wrap();
                         if ui.add_enabled(!missing, b).on_disabled_hover_text("Needs ffmpeg").clicked() {
                             self.export.target = *target;
+                            self.export.chosen = *target;
                         }
                     }
                 });

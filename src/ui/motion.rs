@@ -18,7 +18,7 @@ impl App {
         if let Some(i) = self.selected
             && self.project.keyframes.items.len() > 1
         {
-            self.project.keyframes.items.remove(i);
+            self.project.remove_move(i);
             self.select(i.checked_sub(1));
         }
     }
@@ -331,6 +331,7 @@ fn reversed(k: &Keyframe) -> Keyframe {
         hue: -t.hue,
         warp: -t.warp,
         morph: -t.morph,
+        absent: -t.absent,
     };
     let camera_motion = CameraMotion {
         zoom_delta: -m.zoom_delta,

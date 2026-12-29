@@ -141,7 +141,7 @@ impl App {
             };
             if self.scene_tile(ui, size, &format!("scene{i}"), s.name, false, 0, s.about, make) {
                 let p = presets::starter(s.name).expect("listed");
-                self.replace(p, None);
+                self.begin(p);
                 self.play();
             }
         });
@@ -633,6 +633,11 @@ impl App {
         slider(ui, "Fog", &mut v.fog, 0.0..=1.0, 0.0, "", "Fade distant parts into the background");
         heading(ui, "Preview");
         slider(ui, "Detail", &mut v.preview_quality, 5.0..=300.0, 100.0, "%", "Mesh detail while editing. Exports use their own setting.");
+        heading(ui, "New projects");
+        note(ui, "New projects and scenes start with the 3D layout, depth, picture size and export format you chose last. A saved project keeps its own.");
+        if ui.button("Back to standard settings").on_hover_text("Flat picture, 1920 x 1080. Undo brings yours back.").clicked() {
+            v.adopt(&View::default());
+        }
     }
 }
 

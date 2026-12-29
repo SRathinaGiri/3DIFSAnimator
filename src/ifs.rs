@@ -395,6 +395,12 @@ fn standing(o: &Object) -> Affine3A {
     Affine3A { matrix3: rotation(Vec3::from(o.turn)) * o.size, translation: Vec3::from(o.position).into() }
 }
 
+/// Size of an object while it grows in or shrinks away. The main form always
+/// stays, whatever object's motion it may be standing in for.
+fn presence(pose: &Pose, n: usize) -> f32 {
+    if n == 0 { 1.0 } else { (1.0 - pose.of(n).absent).max(0.0) }
+}
+
 /// How many copies of each object the scene asks for, before any limit.
 pub fn requested_copies(p: &Project, pose: &Pose) -> Vec<usize> {
     let mut asked: Vec<usize> = Vec::with_capacity(p.objects.len() + 1);
@@ -404,7 +410,7 @@ pub fn requested_copies(p: &Project, pose: &Pose) -> Vec<usize> {
             let o = &p.objects[n - 1];
             asked[parent].div_ceil(o.every.max(1) as usize).saturating_mul(directions(o).len())
         });
-        asked.push(own.saturating_mul(places));
+        asked.push(if presence(pose, n) < 1e-3 { 0 } else { own.saturating_mul(places) });
     }
     asked
 }
@@ -458,6 +464,12 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             }
         };
         frames.push(spots.first().map_or(Affine3A::IDENTITY, |s| s.0));
+        let presence = presence(pose, n);
+        if presence < 1e-3 {
+            spots.clear();
+        } else if presence != 1.0 {
+            spots.iter_mut().for_each(|s| s.0.matrix3 *= presence);
+        }
         let asked = spots.len().saturating_mul(form.count());
         if asked > share[n] {
             // Shed the smallest spots and the last copies about equally.

@@ -201,9 +201,37 @@ pub struct App {
     message: Option<(String, Instant, bool)>,
     recent: Vec<PathBuf>,
     autosaved: (Instant, Project),
+    settings: Settings,
+    /// The view settings last seen, to notice when they are changed by hand.
+    habits: View,
     title: String,
     #[cfg(debug_assertions)]
     script: script::Script,
+}
+
+/// What new projects start with: the choices made last.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Settings {
+    view: View,
+    grid: bool,
+    /// Name of the export format.
+    export: String,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self { view: View::default(), grid: true, export: String::new() }
+    }
+}
+impl Settings {
+    fn path() -> PathBuf {
+        data_dir().join("settings.json")
+    }
+
+    fn save(&self) {
+        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::write(Self::path(), serde_json::to_string_pretty(self).unwrap_or_default());
+    }
 }
 
 /// Where autosave, recent files and earlier versions live.
@@ -255,7 +283,15 @@ impl App {
             .filter(|p| p.exists())
             .collect();
         let seed = std::time::UNIX_EPOCH.elapsed().map(|d| d.as_nanos() as u64).unwrap_or(1);
+        // Without settings yet, the last project shows what is liked.
+        let settings: Settings = std::fs::read_to_string(Settings::path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| Settings { view: project.view.habits(), ..Settings::default() });
         let mut app = Self {
+            habits: project.view.habits(),
+            export: export_dialog::State::new(&settings.export),
+            settings,
             committed: project.clone(),
             autosaved: (Instant::now(), project.clone()),
             frame: 0,
@@ -283,7 +319,6 @@ impl App {
             stats: Stats::default(),
             thumbs: thumbs::Thumbs::new(gpu),
             rng: presets::Rng(seed),
-            export: Default::default(),
             job: None,
             message: None,
             recent,
@@ -303,10 +338,43 @@ impl App {
         self.message = Some((text.into(), Instant::now(), error));
     }
 
+    /// Swap in a new project or built-in scene, watched and exported the way
+    /// the last one was.
+    fn begin(&mut self, mut project: Project) {
+        let view = &self.settings.view;
+        project.view.adopt(view);
+        // Scenes are framed for a wide picture; a tall one needs more distance,
+        // except on a flight through the inside.
+        let inside = project.keyframes.items.iter().any(|k| k.config.camera_motion.pan_x.abs() > 20.0);
+        let aspect = view.render_width / view.render_height.max(1.0);
+        if aspect < 1.0 && !inside {
+            project.camera.distance /= aspect;
+        }
+        // The right depth depends on how far away the scene is.
+        if view.mode.is_stereo() && view.stereo_window != 0.0 {
+            project.view.stereo_window = crate::render::auto_convergence(&project, &project.camera);
+        }
+        project.sanitize();
+        self.replace(project, None);
+    }
+
+    /// Remember view and export choices as they are made.
+    fn learn(&mut self) {
+        let habits = self.project.view.habits();
+        let export = self.export.choice();
+        if habits != self.habits || export != self.settings.export {
+            self.settings.view = habits.clone();
+            self.settings.export = export.to_owned();
+            self.settings.save();
+            self.habits = habits;
+        }
+    }
+
     /// Swap in another project. Undo brings the old one back.
     fn replace(&mut self, project: Project, path: Option<PathBuf>) {
         self.keep_version();
         self.project = project;
+        self.habits = self.project.view.habits();
         self.thumbs.outdate("pose");
         self.path = path;
         self.selected = None;
@@ -405,6 +473,7 @@ impl App {
         if let Some(p) = from.pop() {
             to.push(std::mem::replace(&mut self.project, p));
             self.committed = self.project.clone();
+            self.habits = self.project.view.habits();
             let moves = self.project.keyframes.items.len();
             self.selected = self.selected.map(|i| i.min(moves - 1));
             self.object = self.object.min(self.project.objects.len());
@@ -641,7 +710,9 @@ impl App {
             ui.add_space(8.0);
             ui.menu_button("File", |ui| {
                 if ui.button("New").clicked() {
-                    self.replace(Project::default(), None);
+                    let mut p = Project::default();
+                    p.view.show_floor = self.settings.grid;
+                    self.begin(p);
                     ui.close();
                 }
                 if ui.add(Button::new("Open...").shortcut_text("Ctrl+O")).clicked() {
@@ -785,6 +856,7 @@ impl eframe::App for App {
         // One undo step per finished gesture, not per mouse movement.
         if !held && !ctx.egui_wants_keyboard_input() {
             self.commit();
+            self.learn();
         }
         if self.autosaved.0.elapsed() > Duration::from_secs(20) {
             self.autosave();

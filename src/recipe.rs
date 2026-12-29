@@ -119,6 +119,8 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     let mut patch = Map::new();
     let mut fit = 1.0;
     let mut placed = [false; 2];
+    // The moves in which each object grows in and shrinks away.
+    let mut stays: Vec<[Option<Value>; 2]> = vec![];
     for (key, value) in recipe {
         match key.as_str() {
             "shape" => drop(patch.insert(key, shape(value))),
@@ -171,7 +173,14 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
                 if list.len() > MAX_OBJECTS {
                     notes.error("objects", format!("a scene holds {MAX_OBJECTS} besides the main form"));
                 }
-                let made = list.into_iter().enumerate().map(|(i, o)| object(&mut notes, i, o)).collect();
+                let made = list
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, mut o)| {
+                        stays.push(["arrives", "leaves"].map(|k| o.as_object_mut().and_then(|o| o.remove(k)).filter(|v| !v.is_null())));
+                        object(&mut notes, i, o)
+                    })
+                    .collect();
                 patch.insert(key, Value::Array(made));
             }
             "moves" => {
@@ -196,6 +205,24 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     for (i, o) in project.objects.iter().enumerate() {
         if o.parent.is_some_and(|p| p > i) {
             notes.error(&format!("objects[{i}].parent"), format!("must be 0 (the main form) to {i}; an object grows on an earlier one"));
+        }
+    }
+    let moves = project.keyframes.items.len();
+    for (i, stay) in stays.iter().enumerate() {
+        let mut which = |k: usize| {
+            let v = stay[k].as_ref()?;
+            let n = v.as_u64().filter(|n| (1..=moves as u64).contains(n));
+            if n.is_none() {
+                notes.error(&format!("objects[{i}].{}", ["arrives", "leaves"][k]), format!("needs the number of a move, 1 to {moves}"));
+            }
+            n.map(|n| n as usize - 1)
+        };
+        let (arrives, leaves) = (which(0), which(1));
+        if arrives.zip(leaves).is_some_and(|(a, l)| l <= a) {
+            notes.error(&format!("objects[{i}].leaves"), "must be a later move than arrives");
+        }
+        if (arrives.is_some() || leaves.is_some()) && notes.errors.is_empty() {
+            project.set_stay(i + 1, arrives, leaves);
         }
     }
     if !notes.errors.is_empty() {
@@ -417,7 +444,7 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                         "transform" => &["copies", "scale", "rotate", "move"],
                         "camera" => &["look_at", "fit"],
                         "camera_motion" => &["orbit", "tilt", "zoom", "travel", "lens"],
-                        l if l.starts_with("objects[") => &["pattern", "palette", "stand"],
+                        l if l.starts_with("objects[") => &["pattern", "palette", "stand", "arrives", "leaves"],
                         _ => &[],
                     };
                     let known: Vec<&str> = shortcuts.iter().copied().chain(f.keys().map(String::as_str)).collect();
@@ -567,6 +594,16 @@ fn idle(notes: &mut Notes, p: &Project) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn objects_arrive_and_leave_with_moves() {
+        let recipe = |stay: &str| format!(r#"{{"objects": [{{"shape": "Cone"{stay}}}], "moves": [{{}}, {{}}, {{}}]}}"#);
+        let p = cook(&recipe(r#", "arrives": 2, "leaves": 3"#)).unwrap().project;
+        assert_eq!(p.stay_of(1), (Some(1), Some(2)));
+        assert_eq!(cook(&recipe("")).unwrap().project.stay_of(1), (None, None));
+        assert!(cook(&recipe(r#", "arrives": 4"#)).unwrap_err().contains("objects[0].arrives: needs the number of a move, 1 to 3"));
+        assert!(cook(&recipe(r#", "arrives": 2, "leaves": 2"#)).unwrap_err().contains("later move"));
+    }
 
     #[test]
     fn shortcuts_reach_the_full_format() {

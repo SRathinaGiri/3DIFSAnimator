@@ -24,6 +24,7 @@
 | mathematical, equation | Mandelbulb, Julia, Hopf Rings, Lorenz, Gyroid, Supershape, Harmonic |
 | chaos, butterfly | Lorenz Attractor |
 | growing, blooming, being built | few `copies` at the start, a move adding many |
+| first this, then that sprouts or appears | `"arrives": 2` on the object: it grows in during move 2 |
 | breathing, pulsing | move `scale` 1.02 and then 0.98, both Smooth |
 
 Julia constants with character: Spirals [-0.4, 0.6, 0], Dragon [-0.8, 0.156, 0],

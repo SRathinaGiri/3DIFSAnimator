@@ -400,6 +400,9 @@ pub struct Transform {
     pub warp: f32,
     /// Phase in degrees that carries a curve or equation through its shapes.
     pub morph: f32,
+    /// How much of an object is missing: 0 is all there, 1 is not there yet.
+    /// A move changes it by -1 to grow the object in and by 1 to take it away.
+    pub absent: f32,
 }
 impl Default for Transform {
     fn default() -> Self {
@@ -419,6 +422,7 @@ impl Default for Transform {
             hue: 0.0,
             warp: 0.0,
             morph: 0.0,
+            absent: 0.0,
         }
     }
 }
@@ -445,6 +449,7 @@ impl Transform {
             hue: self.hue + step.hue,
             warp: self.warp + step.warp,
             morph: self.morph + step.morph,
+            absent: (self.absent + step.absent).clamp(0.0, 1.0),
         }
     }
 
@@ -466,6 +471,7 @@ impl Transform {
             hue: l(self.hue, o.hue),
             warp: l(self.warp, o.warp),
             morph: l(self.morph, o.morph),
+            absent: l(self.absent, o.absent),
         }
     }
 }
@@ -618,6 +624,31 @@ pub struct View {
     pub show_floor: bool,
     pub audio_file: String,
     pub sequence_pattern: String,
+}
+impl View {
+    /// Take over how someone likes to watch and export: the 3D layout, picture
+    /// size and quality. Colours, fog and music belong to the scene and stay.
+    pub fn adopt(&mut self, from: &View) {
+        *self = View {
+            background_color: self.background_color,
+            background_gradient: self.background_gradient,
+            background_top: self.background_top,
+            fog: self.fog,
+            preview_width: self.preview_width,
+            preview_height: self.preview_height,
+            transparent_export: self.transparent_export,
+            show_floor: self.show_floor,
+            audio_file: std::mem::take(&mut self.audio_file),
+            ..from.clone()
+        };
+    }
+
+    /// Only the part that [`View::adopt`] takes over.
+    pub fn habits(&self) -> View {
+        let mut v = View::default();
+        v.adopt(self);
+        v
+    }
 }
 impl Default for View {
     fn default() -> Self {
@@ -879,17 +910,21 @@ impl Project {
             position: [0.0; 3],
             size: if base.parent.is_some() { base.size } else { Object::default().size },
             shape: self.shape_of(on).clone(),
-            transform: Transform { hue: 0.0, ..transform },
+            transform: Transform { hue: 0.0, absent: 0.0, ..transform },
             ..base
         };
         let n = self.add_object(object);
         for k in &mut self.keyframes.items {
             let step = if on == 0 { k.config.transform } else { k.config.objects[on - 1] };
-            k.config.objects[n - 1] = Transform { hue: 0.0, ..step };
+            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, ..step };
         }
         loop {
-            let pose = crate::timeline::pose_at(self, 0);
-            if crate::ifs::requested_copies(self, &pose).iter().sum::<usize>() <= limit {
+            // Count at every pose, as copies may only be added by a later move.
+            let most = (0..=self.keyframes.items.len()).map(|i| {
+                let pose = crate::timeline::state_before(self, i);
+                crate::ifs::requested_copies(self, &pose).iter().sum::<usize>()
+            });
+            if most.max().unwrap_or(0) <= limit {
                 return n;
             }
             let o = &mut self.objects[n - 1];
@@ -899,6 +934,41 @@ impl Project {
                 o.every += 1;
             } else {
                 return n;
+            }
+        }
+    }
+
+    /// The moves during which an object grows in and shrinks away, if any.
+    pub fn stay_of(&self, object: usize) -> (Option<usize>, Option<usize>) {
+        let i = object - 1;
+        let step = |k: &Keyframe| k.config.objects.get(i).map_or(0.0, |t| t.absent);
+        let items = &self.keyframes.items;
+        let arrives = if self.objects[i].transform.absent > 0.5 { items.iter().position(|k| step(k) < 0.0) } else { None };
+        let from = arrives.map_or(0, |a| a + 1);
+        let leaves = items[from..].iter().position(|k| step(k) > 0.0).map(|l| l + from);
+        (arrives, leaves)
+    }
+
+    /// Let an object grow in during one move and shrink away during a later one.
+    pub fn set_stay(&mut self, object: usize, arrives: Option<usize>, leaves: Option<usize>) {
+        self.sanitize();
+        let i = object - 1;
+        let leaves = leaves.filter(|l| arrives.is_none_or(|a| *l > a));
+        self.objects[i].transform.absent = if arrives.is_some() { 1.0 } else { 0.0 };
+        for (n, k) in self.keyframes.items.iter_mut().enumerate() {
+            k.config.objects[i].absent = if arrives == Some(n) { -1.0 } else if leaves == Some(n) { 1.0 } else { 0.0 };
+        }
+    }
+
+    /// Delete a move. Objects that arrived during it arrive in its neighbour.
+    pub fn remove_move(&mut self, index: usize) {
+        let stays: Vec<_> = (1..=self.objects.len()).map(|n| self.stay_of(n)).collect();
+        self.keyframes.items.remove(index);
+        let last = self.keyframes.items.len().saturating_sub(1);
+        let earlier = |m: usize| if m > index { m - 1 } else { m };
+        for (n, (arrives, leaves)) in stays.into_iter().enumerate() {
+            if arrives == Some(index) || leaves == Some(index) {
+                self.set_stay(n + 1, arrives.map(|a| earlier(a).min(last)), leaves.filter(|l| *l != index).map(earlier));
             }
         }
     }
@@ -1019,6 +1089,7 @@ impl Project {
             c(&mut t.warp, -20.0, 20.0);
             let max = MAX_ITERATIONS as f32;
             c(&mut t.iterations, if step { -max } else { 1.0 }, max);
+            c(&mut t.absent, if step { -1.0 } else { 0.0 }, 1.0);
         }
         transform(&mut self.transform, false);
         self.objects.iter_mut().for_each(|o| transform(&mut o.transform, false));
@@ -1109,6 +1180,57 @@ mod tests {
         assert!(Project::from_json("[1]").is_err());
         assert!(Project::from_json(r#"{"name": "package"}"#).is_err());
         assert!(Project::from_json(r#"{"project": {"schema_version": 99}, "shape": {}}"#).is_err());
+    }
+
+    #[test]
+    fn objects_come_and_go_with_the_moves() {
+        use crate::ifs::requested_copies;
+        use crate::timeline::{pose_at, state_before};
+        // One sphere, a move that makes it a spiral, then a move that grows it on itself.
+        let mut p = Project::default();
+        p.animation.fps = 10.0;
+        p.transform.iterations = 1.0;
+        p.keyframes.items = vec![Keyframe::default(); 3];
+        p.keyframes.items[0].config.transform = Transform { iterations: 9.0, add_x: 1.0, rotate_z: 20.0, ..Transform::default() };
+        let n = p.nest(0, 40_000);
+        assert_eq!(p.stay_of(n), (None, None));
+        p.set_stay(n, Some(1), None);
+        let copies = |p: &Project, i| requested_copies(p, &state_before(p, i))[n];
+        assert_eq!([0, 1, 2, 3].map(|i| copies(&p, i)), [0, 0, 600, 600]);
+        let half = pose_at(&p, 15).objects[n - 1].absent;
+        assert!((half - 0.5).abs() < 1e-4, "{half}");
+        // Its copies start tiny and end at full size.
+        let size = |p: &Project, frame| {
+            let built = crate::ifs::build(p, &pose_at(p, frame), &[1, 1]);
+            built.groups.iter().find(|g| g.object == n).filter(|g| g.end > g.start).map_or(0.0, |g| built.list[g.start].rows[0][0].hypot(built.list[g.start].rows[1][0]).hypot(built.list[g.start].rows[2][0]))
+        };
+        let (none, some, all) = (size(&p, 9), size(&p, 15), size(&p, 25));
+        assert!(none == 0.0 && (some / all - 0.5).abs() < 1e-3, "{none} {some} {all}");
+
+        p.set_stay(n, Some(0), Some(2));
+        assert_eq!((p.stay_of(n), copies(&p, 1) > 0, copies(&p, 3)), ((Some(0), Some(2)), true, 0));
+        // Deleting the move of arrival must not lose the object.
+        p.remove_move(0);
+        assert_eq!(p.stay_of(n), (Some(0), Some(1)));
+        p.remove_move(1);
+        assert_eq!(p.stay_of(n), (Some(0), None));
+        // Leaving before arriving makes no sense and is dropped.
+        p.set_stay(n, Some(0), Some(0));
+        assert_eq!(p.stay_of(n), (Some(0), None));
+        // Editing the object in the main form's place shows it whole.
+        p.swap_with_main(n);
+        assert_eq!(requested_copies(&p, &pose_at(&p, 0))[0], 1);
+    }
+
+    #[test]
+    fn viewing_habits_carry_over_but_the_scene_keeps_its_look() {
+        let mine = View { mode: ViewMode::HalfSbs, eye_separation: 0.8, render_width: 2560.0, background_color: [1, 2, 3], fog: 0.5, audio_file: "mine.mp3".into(), ..View::default() };
+        let mut scene = View { background_color: [9, 9, 9], fog: 0.2, audio_file: "scene.mp3".into(), show_floor: false, ..View::default() };
+        scene.adopt(&mine);
+        assert_eq!((scene.mode, scene.eye_separation, scene.render_width), (ViewMode::HalfSbs, 0.8, 2560.0));
+        assert_eq!((scene.background_color, scene.fog, scene.audio_file.as_str(), scene.show_floor), ([9, 9, 9], 0.2, "scene.mp3", false));
+        assert_eq!(scene.habits(), mine.habits());
+        assert_ne!(mine.habits(), View::default().habits());
     }
 
     #[test]

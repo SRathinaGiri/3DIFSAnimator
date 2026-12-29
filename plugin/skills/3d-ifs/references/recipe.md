@@ -97,6 +97,8 @@ and `scale` below 1 for a shell.
 | `distance` | From the parent's centre; 1 is its surface |
 | `stand` | `true` puts the feet on the surface and the head outward: Mushroom, Turret, Column, Cone, trees |
 | `turn` | Extra `[x, y, z]` turn. Without `stand`, the object's X axis points outward |
+| `arrives` | Number of the move, from 1, during which it grows in. Without it, it is there from the start |
+| `leaves` | Number of a later move during which it shrinks away |
 | `position` | `[x, y, z]`, only with `"parent": null` |
 
 Copies multiply: 40 parent copies × 12 sides × 20 own copies = 9600. Children of

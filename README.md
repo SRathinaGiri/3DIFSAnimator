@@ -74,6 +74,11 @@ how many copies carry one. Click an object in the 3D view or its number in a pan
 to edit it. Each has its own shape, pattern, fractal, symmetry, colours and moves
 on the timeline. The material and lights are shared.
 
+An object can be there from the start or **grow in during a move**. Select the move on
+the timeline first and add the object, or choose under *When*. Start with a sphere, let
+Move 1 wind it into a spiral, and let the spiral grow on itself only in Move 2. It can
+shrink away again in a later move.
+
 **On the timeline.** *Start* is the first pose and every *Move* leads to a new one.
 Click a pose to edit it in the 3D view, drag its right edge to make it longer, and
 use *Reverse* to come back to where you were.
@@ -148,6 +153,12 @@ ifs-render my-project.json --size 1920x1080 -o film.mp4
 The *Theme* menu has a dark look, a light look, and one that follows the system. The
 choice is remembered, and your pictures and videos stay the same. The window opens
 filling the screen; F11 switches full screen on and off.
+
+## Your settings stay
+
+New projects and scenes start with the 3D layout, depth, picture size, quality and
+export format you chose last, also after closing the program. A saved project keeps its
+own. *Back to standard settings* in the View tab starts over.
 
 ## Projects from the Qt version
 
