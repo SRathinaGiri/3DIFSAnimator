@@ -1,0 +1,103 @@
+---
+name: 3d-ifs
+description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, tiny planet or clockwork, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
+---
+
+# 3D fractal scenes from plain English
+
+You write a short *recipe* (JSON). `ifs-render` checks it, draws it and saves it.
+You look at the picture, improve the recipe, and hand over the result. The person
+only describes what they want to see; never ask them for numbers or JSON.
+
+## The tool
+
+`bin/ifs-render.exe` in this skill's folder (Windows, needs a graphics card).
+Quote the path. If it is missing or will not run on this system, look for
+`ifs-render` on the PATH or in the user's IFS Animator folder. Failing that, say
+that it has to be built from the IFS Animator source with
+`cargo build --release`, and stop: recipes cannot be drawn without it.
+
+```
+ifs-render --recipe scene.json --sheet -o sheet.png          six frames in one picture
+ifs-render --recipe scene.json -o scene-project.json         project for the IFS Animator app
+ifs-render --recipe scene.json --size 1280x720 -o scene.mp4  video (needs ffmpeg)
+ifs-render --recipe scene.json --size 640x360 -o scene.gif   GIF, no ffmpeg needed
+ifs-render --recipe scene.json --frame 48 -o scene.png       one frame
+ifs-render --recipe scene.json -o scene.stl                  geometry of one frame
+ifs-render --names                                           every name you can use
+```
+
+For a phone use `--size 1080x1920`, for a square `--size 1080x1080`, and give the same
+`--size` with `--sheet`, because the framing follows it.
+
+## Steps
+
+1. **Picture it.** Decide the main form, what grows on it, the mood (colours,
+   backdrop) and one clear movement. Fill gaps with your own taste and say what you
+   chose. Ask only if the request could mean two very different things.
+2. **Start from the nearest example** in `examples/` (table below). Reading one or
+   two shows the format faster than any description.
+3. **Write the recipe** in the user's working folder. Keys are in
+   [references/recipe.md](references/recipe.md): read it before your first recipe.
+   For how to get a given look, read [references/design.md](references/design.md).
+4. **Draw the sheet and look at it.** Open the PNG and judge it as the user would:
+   Is it what they asked for? Does it fill the picture? Can you tell the parts
+   apart? Does it move? The printed lines tell what the eye can miss: almost empty,
+   reaching the edge, copies cut.
+5. **Improve and repeat**, usually two or three rounds. Change the biggest problem
+   first. A recipe that passes the check can still be a grey blob, which is why
+   looking matters more than the check.
+6. **Deliver.** Save the project JSON always, plus what they asked for. With no
+   format named, make an MP4, or a GIF when ffmpeg is missing. Video can take a
+   minute or more, so render it only once the sheet looks right. Say in a sentence
+   or two what you made, where the files are, and offer one or two concrete
+   variations.
+
+Mistakes in a recipe are listed all at once with the valid choices, so fix them
+together. Warnings point at settings that do nothing or were out of range.
+
+## The idea behind every scene
+
+Form = one shape × a **structure** (fractal branches) × a **transform** repeated
+copy after copy × a **fold** (symmetry), then bent by a **warp**. **Objects** are
+more forms: they grow on every copy of an earlier form, or stand alone. X and Y lie
+flat and Z points up. The camera frames itself unless you give a `distance`.
+
+```json
+{
+  "shape": { "type": "Sphere", "size": 2 },
+  "pattern": "Nautilus",
+  "transform": { "copies": 40 },
+  "palette": "Sunset",
+  "background": ["#0a0a14", "#2a1c3c"],
+  "objects": [
+    { "sides": "Everywhere", "side_count": 12, "size": 0.25, "stand": true,
+      "shape": { "type": "Cone", "size": [0.6, 0.6, 1.6] }, "palette": "Ice" }
+  ],
+  "loop": true,
+  "moves": [{ "seconds": 8, "camera": { "orbit": 360 } }]
+}
+```
+
+## Examples
+
+| File in `examples/` | Shows |
+| --- | --- |
+| skull-king | One hero shape, a halo standing behind it, gentle sway |
+| tower-of-babel | Stacked, tapering copies with things around every floor |
+| mushroom-forest | A field of things on the ground, small ones standing on big ones |
+| tiny-planet | Things standing on all sides of a globe, a ring of moons |
+| whirlpool-city | A field bent by an animated warp |
+| crystal-tunnel, neon-halls | Flying through: camera inside, `travel`, fog, wide lens |
+| brass-clockwork | Three levels of objects, each turning its own way |
+| endless-staircase | Spiral stairs, two-fold symmetry, columns |
+| twisted-sponge | A fractal wrung by a warp, there and back |
+| ice-castle | Buildings on a ground plate, floating island, drifting snow, plain colours |
+| julia-flower | Folded, blooming petals from an equation |
+| julia-tower | Julia sets stacked in layers, animated constant |
+| bubble-world, hopf-fibration, lorenz-butterfly | Famous equations as structures |
+| mandelbulb-garden | An equation solid that grows on itself |
+
+The app's built-in scenes (`--list`) also work as a base: `"scene": "Fractal Tree"`
+and then only what changes. To edit someone's saved project, pass it as the recipe;
+every project is a valid one.

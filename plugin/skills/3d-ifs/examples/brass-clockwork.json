@@ -1,0 +1,17 @@
+{
+  "about": "Gears on gears, every layer turning against the one below",
+  "shape": { "type": "Gear", "size": [4, 4, 0.5] },
+  "transform": { "copies": 5, "scale": 0.72, "rotate": [0, 0, 0], "move": [0, 0, 0.42] },
+  "material": { "preset": "Gold", "gradient_source": "Level" },
+  "palette": "Bronze",
+  "background": ["#0b0d12", "#2b3440"],
+  "objects": [
+    { "sides": "Around", "side_count": 6, "size": 0.5, "distance": 1.42, "every": 5, "palette": "Verdigris", "shape": { "type": "Gear", "size": [4, 4, 0.8] },
+      "transform": { "copies": 4, "scale": 0.7, "move": [0, 0, 0.6] } },
+    { "parent": 1, "sides": "Around", "side_count": 6, "size": 0.42, "distance": 1.4, "every": 4, "palette": "Lapis", "shape": { "type": "Gear", "size": [4, 4, 1] },
+      "transform": { "copies": 3, "scale": 0.7, "move": [0, 0, 0.8] } }
+  ],
+  "camera": { "elevation": 42, "azimuth": 35, "fov": 40 },
+  "loop": true,
+  "moves": [{ "seconds": 8, "camera": { "orbit": 60 }, "transform": { "rotate": [0, 0, 360] }, "objects": [{ "rotate": [0, 0, -360] }, { "rotate": [0, 0, 360] }] }]
+}

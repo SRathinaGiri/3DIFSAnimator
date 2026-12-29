@@ -1,0 +1,14 @@
+{
+  "about": "A Menger sponge wrung like a cloth, one way and then the other",
+  "shape": { "type": "Cube", "size": 3, "structure": "Menger Sponge", "structure_depth": 3, "warp": "Twist", "warp_radius": 3 },
+  "transform": { "warp": -1 },
+  "material": { "preset": "Matte Solid", "gradient_source": "Height" },
+  "palette": "Lapis",
+  "background": ["#12100e", "#4a3a2c"],
+  "camera": { "elevation": 24, "azimuth": 35, "fov": 40 },
+  "loop": true,
+  "moves": [
+    { "seconds": 4, "easing": "Smooth", "transform": { "warp": 2 }, "camera": { "orbit": 45 } },
+    { "seconds": 4, "easing": "Smooth", "transform": { "warp": -2 }, "camera": { "orbit": -45 } }
+  ]
+}

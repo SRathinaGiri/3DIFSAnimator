@@ -1,0 +1,16 @@
+{
+  "about": "A little world with castles and mushrooms standing on every side, and a ring of moons",
+  "shape": { "type": "Sphere", "size": 4, "faces": 900 },
+  "material": "Matte Solid",
+  "palette": "Forest",
+  "background": ["#070b1e", "#24305e"],
+  "objects": [
+    { "sides": "Everywhere", "side_count": 14, "stand": true, "size": 0.4, "palette": ["#f6dfae", "#f6dfae", "#f6dfae"], "shape": { "type": "Turret", "size": [2, 2, 4.4] } },
+    { "sides": "Everywhere", "side_count": 31, "stand": true, "size": 0.2, "palette": "Candy", "shape": { "type": "Mushroom", "size": [2, 2, 2.4], "faces": 300 } },
+    { "sides": "Around", "side_count": 32, "size": 0.12, "distance": 2.1, "palette": "Ice", "shape": { "type": "Sphere", "size": 2, "faces": 200 },
+      "transform": { "copies": 3, "scale": 0.7, "move": [1.9, 0, 0] } }
+  ],
+  "camera": { "elevation": 20, "fov": 40 },
+  "loop": true,
+  "moves": [{ "seconds": 10, "camera": { "orbit": 360 } }]
+}

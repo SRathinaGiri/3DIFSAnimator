@@ -1,0 +1,12 @@
+{
+  "about": "An endless hall of glowing frames that slowly rolls",
+  "shape": { "type": "Cube Frame", "size": [2, 6, 6] },
+  "transform": { "copies": 60, "rotate": [4, 0, 0], "move": [2.2, 0, 0] },
+  "material": { "preset": "Porcelain", "glow": 0.6, "gradient_cycles": 1 },
+  "palette": "Neon",
+  "background": "#04020a",
+  "view": { "fog": 0.6 },
+  "objects": [{ "sides": "Corners", "size": 0.12, "distance": 0.95, "palette": "Lava", "shape": { "type": "Sphere", "size": 3, "faces": 200 } }],
+  "camera": { "look_at": [12, 0, 0], "distance": 4, "azimuth": 180, "elevation": 0, "fov": 85 },
+  "moves": [{ "seconds": 10, "camera": { "travel": [66, 0, 0] } }]
+}

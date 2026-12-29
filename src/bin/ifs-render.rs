@@ -1,0 +1,203 @@
+//! Render projects without opening the editor.
+
+use ifs_animator::export::{self, Format, Job, Progress};
+use ifs_animator::render::{Gpu, Image, Options, Renderer};
+use ifs_animator::{mesh_export, presets, project::Project, recipe, timeline};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
+const USAGE: &str = "\
+Render IFS Animator projects from the command line.
+
+usage: ifs-render <project.json | --scene NAME | --recipe FILE> -o OUTPUT [options]
+
+The output name decides what is written:
+  .png             one frame
+  .mp4 .webm .mov  video (needs ffmpeg)
+  .gif             animated GIF
+  .stl .obj .ply   geometry of one frame
+  .json            the finished project, to open in IFS Animator
+  a folder         PNG sequence
+
+-o can be given several times.
+
+options:
+  --scene NAME     use a built-in scene (see --list)
+  --recipe FILE    use a recipe: a short project with shortcuts, checked strictly
+  --sheet          with a .png, draw frames from the whole animation side by side
+                   and report how well each one fills the picture
+  --frame N        frame for a still or geometry (default 0)
+  --frames A-B     range for animations (default: all)
+  --size WxH       size per eye
+  --h265           use H.265 for .mp4
+  --transparent    leave out the background where the format allows
+  --list           list built-in scenes
+  --names          list every shape, pattern, warp, palette and other name";
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    let mut recipe = None;
+    let (mut project, mut outputs, mut frame, mut range, mut size) = (None, vec![], 0u32, None, None);
+    let (mut h265, mut transparent, mut sheet) = (false, false, false);
+    let pair = |s: &str, sep: char| -> Option<(u32, u32)> {
+        let (a, b) = s.split_once(sep)?;
+        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    };
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(println!("{USAGE}")),
+            "--list" => {
+                presets::STARTERS.iter().for_each(|s| println!("{:<18} {}", s.name, s.about));
+                return Ok(());
+            }
+            "--scene" => {
+                let name = value()?;
+                project = Some(presets::starter(&name).ok_or(format!("no built-in scene called {name}; try --list"))?);
+            }
+            "--names" => {
+                recipe::names().iter().for_each(|(key, names)| println!("{key}: {}\n", names.join(", ")));
+                return Ok(());
+            }
+            "--recipe" => {
+                recipe = Some(value()?);
+            }
+            "--sheet" => sheet = true,
+            "-o" | "--output" => outputs.push(PathBuf::from(value()?)),
+            "--frame" => frame = value()?.parse().map_err(|_| "--frame needs a number")?,
+            "--frames" => range = Some(pair(&value()?, '-').ok_or("--frames looks like 0-47")?),
+            "--size" => size = Some(pair(&value()?, 'x').ok_or("--size looks like 1920x1080")?),
+            "--h265" => h265 = true,
+            "--transparent" => transparent = true,
+            other if other.starts_with('-') => return Err(format!("unknown option {other}\n\n{USAGE}")),
+            path => project = Some(Project::load(Path::new(path))?),
+        }
+    }
+    if let Some(path) = recipe {
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+        let cooked = recipe::cook_for(&text, size).map_err(|e| format!("{path} has mistakes\n{e}"))?;
+        cooked.warnings.iter().for_each(|w| println!("warning: {w}"));
+        project = Some(cooked.project);
+    }
+    let mut project = project.ok_or(USAGE)?;
+    if outputs.is_empty() {
+        return Err("no output given (-o)".into());
+    }
+    if let Some((w, h)) = size {
+        (project.view.render_width, project.view.render_height) = (w as f32, h as f32);
+    }
+    project.view.transparent_export |= transparent;
+    project.sanitize();
+
+    outputs.into_iter().try_for_each(|output| write(project.clone(), output, frame, range, h265, sheet))
+}
+
+/// Six frames from start to end in one picture, with what can be measured.
+fn contact_sheet(project: &Project, output: &Path) -> Result<(), String> {
+    const COLUMNS: usize = 3;
+    const SHOWN: u32 = 6;
+    let mut r = Renderer::new(Gpu::headless()?);
+    let last = timeline::total_frames(project) - 1;
+    println!("{:.1} s, {} frames, {} objects", (last + 1) as f32 / project.animation.fps, last + 1, project.objects.len() + 1);
+    let mut o = export::options(project);
+    let scale = 560.0 / o.width.max(o.height) as f32;
+    (o.width, o.height) = (((o.width as f32 * scale) as u32).max(2), ((o.height as f32 * scale) as u32).max(2));
+    let mut sheet: Option<Image> = None;
+    for n in 0..SHOWN {
+        let frame = last * n / (SHOWN - 1);
+        let pose = timeline::pose_at(project, frame);
+        // Without a background, opacity shows what the scene covers.
+        let stats = r.render(project, &pose, &Options { transparent: true, ..o })?;
+        let solid = r.read()?;
+        let (w, h) = (solid.width as usize, solid.height as usize);
+        let covered = |x: usize, y: usize| solid.rgba[(y * w + x) * 4 + 3] > 20;
+        let area = (0..w * h).filter(|i| covered(i % w, i / w)).count() as f32 / (w * h) as f32;
+        let edge = (0..w).filter(|x| covered(*x, 0) || covered(*x, h - 1)).count() + (0..h).filter(|y| covered(0, *y) || covered(w - 1, *y)).count();
+        let mut remark = String::new();
+        if area < 0.02 {
+            remark += ", almost empty";
+        } else if edge > 0 {
+            remark += ", reaches the edge of the picture";
+        }
+        if stats.limited {
+            remark += ", copies cut to stay within the limits";
+        }
+        if let Some(e) = &stats.mesh_error {
+            return Err(format!("imported mesh: {e}"));
+        }
+        println!("frame {frame:>4}: {:>6} copies, {:>8} triangles, fills {:>2.0}%{remark}", stats.instances, stats.triangles, area * 100.0);
+        r.render(project, &pose, &o)?;
+        let picture = r.read()?;
+        let all = sheet.get_or_insert_with(|| Image { width: (w * COLUMNS) as u32, height: (h * (SHOWN as usize).div_ceil(COLUMNS)) as u32, rgba: vec![0; w * h * 4 * SHOWN as usize] });
+        let (left, top) = (n as usize % COLUMNS * w, n as usize / COLUMNS * h);
+        for y in 0..h {
+            let to = ((top + y) * w * COLUMNS + left) * 4;
+            all.rgba[to..to + w * 4].copy_from_slice(&picture.rgba[y * w * 4..(y + 1) * w * 4]);
+        }
+    }
+    export::write_png(output, &sheet.expect("frames were drawn"))?;
+    println!("{}", output.display());
+    Ok(())
+}
+
+fn write(project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)>, h265: bool, sheet: bool) -> Result<(), String> {
+    let last = timeline::total_frames(&project) - 1;
+    if output.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+        project.save(&output)?;
+        println!("{}", output.display());
+        return Ok(());
+    }
+    if sheet && output.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        return contact_sheet(&project, &output);
+    }
+    let gpu = Gpu::headless()?;
+    let ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let format = match ext.as_str() {
+        "png" | "stl" | "obj" | "ply" => {
+            let mut r = Renderer::new(gpu);
+            let stats = r.render(&project, &timeline::pose_at(&project, frame.min(last)), &export::options(&project))?;
+            if let Some(e) = stats.mesh_error {
+                return Err(format!("imported mesh: {e}"));
+            }
+            if ext == "png" {
+                export::write_png(&output, &r.read()?)?;
+            } else {
+                mesh_export::save(&output, &r.parts())?;
+            }
+            println!("{}: {} copies, {} triangles", output.display(), stats.instances, stats.triangles);
+            return Ok(());
+        }
+        "mp4" if h265 => Format::H265,
+        "mp4" => Format::H264,
+        "webm" => Format::Webm,
+        "mov" => Format::ProRes,
+        "gif" => Format::Gif,
+        "" => Format::Sequence,
+        other => return Err(format!("cannot write .{other} files")),
+    };
+    let (start, end) = range.unwrap_or((0, last));
+    if start > end || start > last {
+        return Err(format!("the animation has frames 0-{last}"));
+    }
+    let progress = Arc::new(Progress::default());
+    let shown = progress.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            eprint!("\rframe {} / {}", shown.done.load(Relaxed), shown.total.load(Relaxed));
+        }
+    });
+    let began = std::time::Instant::now();
+    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last) }, &progress)?;
+    eprintln!();
+    println!("{message} in {:.1} s", began.elapsed().as_secs_f32());
+    Ok(())
+}

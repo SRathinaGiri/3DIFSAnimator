@@ -1,0 +1,10 @@
+{
+  "about": "The butterfly of chaos theory, drawn in beads",
+  "shape": { "type": "Sphere", "size": 4, "faces": 80, "structure": "Lorenz Attractor", "structure_depth": 9 },
+  "material": { "preset": "Porcelain", "gradient_source": "Branch", "glow": 0.2 },
+  "palette": "Sunset",
+  "background": ["#05060c", "#1a2140"],
+  "camera": { "elevation": 10, "azimuth": 45, "fov": 40 },
+  "loop": true,
+  "moves": [{ "seconds": 8, "camera": { "orbit": 360 }, "transform": { "morph": 360 } }]
+}

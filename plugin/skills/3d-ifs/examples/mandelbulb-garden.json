@@ -1,0 +1,14 @@
+{
+  "about": "A Mandelbulb with smaller bulbs budding on every side, twice over",
+  "shape": { "type": "Mandelbulb", "size": 4, "faces": 14000 },
+  "material": { "preset": "Matte Solid", "gradient_source": "Level" },
+  "palette": "Jade",
+  "background": ["#0a100e", "#28453e"],
+  "objects": [
+    { "sides": "All six sides", "size": 0.42, "distance": 1.25, "shape": { "type": "Mandelbulb", "size": 4, "faces": 6000 } },
+    { "parent": 1, "sides": "All six sides", "size": 0.4, "distance": 1.25, "shape": { "type": "Mandelbulb", "size": 4, "faces": 2000 } }
+  ],
+  "camera": { "elevation": 22, "azimuth": 30, "fov": 40 },
+  "loop": true,
+  "moves": [{ "seconds": 8, "camera": { "orbit": 360 } }]
+}

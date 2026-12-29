@@ -1,0 +1,14 @@
+{
+  "about": "Julia sets stacked into a tower, the equation changing a little on every floor",
+  "shape": { "type": "Sphere", "size": 4, "faces": 80, "structure": "Julia Set", "structure_depth": 7, "julia_c": [-0.4, 0.6, 0] },
+  "transform": { "copies": 28, "move": [0, 0, 0.13], "scale": 0.985, "twist": 2 },
+  "material": { "preset": "Porcelain", "gradient_source": "Height" },
+  "palette": "Aurora",
+  "background": ["#05070f", "#1c2747"],
+  "camera": { "elevation": 24, "fov": 40 },
+  "loop": true,
+  "moves": [
+    { "seconds": 5, "easing": "Smooth", "transform": { "morph": 25 }, "camera": { "orbit": 180 } },
+    { "seconds": 5, "easing": "Smooth", "transform": { "morph": -25 }, "camera": { "orbit": 180 } }
+  ]
+}

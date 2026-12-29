@@ -1,0 +1,14 @@
+{
+  "about": "A whole city of towers dragged round by a whirlpool",
+  "shape": { "type": "Turret", "size": [16, 16, 60], "structure": "Field", "structure_depth": 7, "warp": "Swirl", "warp_radius": 6 },
+  "transform": { "warp": 0 },
+  "material": { "preset": "Matte Solid", "gradient_source": "Distance from centre" },
+  "palette": "Ocean",
+  "background": ["#0a1726", "#4b7f97"],
+  "camera": { "elevation": 38, "fov": 50, "fit": 0.9 },
+  "loop": true,
+  "moves": [
+    { "seconds": 5, "easing": "Smooth", "transform": { "warp": 1.5 }, "camera": { "orbit": 40 } },
+    { "seconds": 5, "easing": "Smooth", "transform": { "warp": -1.5 }, "camera": { "orbit": -40 } }
+  ]
+}

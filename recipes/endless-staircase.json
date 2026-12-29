@@ -1,0 +1,15 @@
+{
+  "about": "Two marble stairs winding round each other, a column under every step",
+  "shape": { "type": "Rounded Cube", "size": [2.6, 1, 0.28], "fold_mode": "PolyFold", "fold_count": 2 },
+  "pattern": "Staircase",
+  "transform": { "copies": 40, "rotate": [0, 0, 16], "move": [0.75, 0, 0.32] },
+  "material": "Porcelain",
+  "palette": "Dusk",
+  "background": ["#efe3dc", "#8fa9c9"],
+  "objects": [
+    { "sides": "Top", "stand": true, "every": 2, "size": 1, "shape": { "type": "Column", "size": [0.4, 0.4, 2.4] }, "palette": "Bone" }
+  ],
+  "camera": { "elevation": 14, "fov": 45 },
+  "loop": true,
+  "moves": [{ "seconds": 10, "camera": { "orbit": 360 } }]
+}

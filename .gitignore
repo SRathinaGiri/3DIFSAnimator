@@ -1,0 +1,9 @@
+/target
+/history
+/QT
+/*.exe
+/release
+*.skill
+*.mp4
+*.gif
+__pycache__/

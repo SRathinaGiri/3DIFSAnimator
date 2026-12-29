@@ -1,0 +1,312 @@
+//! Stills, image sequences, GIF and video. Runs on its own thread with its own
+//! renderer, so the editor stays responsive.
+
+use crate::project::Project;
+use crate::render::{Gpu, Image, Options, Renderer};
+use crate::timeline;
+use rayon::prelude::*;
+use std::collections::VecDeque;
+use std::io::{BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    H264,
+    H265,
+    Webm,
+    ProRes,
+    Gif,
+    Sequence,
+}
+
+impl Format {
+    pub const ALL: [Format; 6] = [Format::H264, Format::H265, Format::Webm, Format::ProRes, Format::Gif, Format::Sequence];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::H264 => "MP4 (H.264)",
+            Format::H265 => "MP4 (H.265)",
+            Format::Webm => "WebM (VP9)",
+            Format::ProRes => "MOV (ProRes 4444)",
+            Format::Gif => "Animated GIF",
+            Format::Sequence => "PNG sequence",
+        }
+    }
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::H264 | Format::H265 => "mp4",
+            Format::Webm => "webm",
+            Format::ProRes => "mov",
+            Format::Gif => "gif",
+            Format::Sequence => "png",
+        }
+    }
+    pub fn needs_ffmpeg(self) -> bool {
+        !matches!(self, Format::Gif | Format::Sequence)
+    }
+    pub fn supports_alpha(self) -> bool {
+        matches!(self, Format::Webm | Format::ProRes | Format::Sequence | Format::Gif)
+    }
+}
+
+#[derive(Clone)]
+pub struct Job {
+    pub project: Project,
+    pub format: Format,
+    /// Output file, or the folder for an image sequence.
+    pub path: PathBuf,
+    /// Inclusive frame range.
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicU32,
+    pub total: AtomicU32,
+    pub cancel: AtomicBool,
+    /// Set once, when the job ends.
+    pub result: Mutex<Option<Result<String, String>>>,
+}
+
+pub fn options(p: &Project) -> Options {
+    Options {
+        width: p.view.render_width as u32,
+        height: p.view.render_height as u32,
+        quality: p.view.render_quality,
+        supersample: p.view.supersample,
+        transparent: p.view.transparent_export,
+    }
+}
+
+pub fn start(gpu: Arc<Gpu>, job: Job) -> Arc<Progress> {
+    let progress = Arc::new(Progress::default());
+    let shared = progress.clone();
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(gpu, &job, &shared)))
+            .unwrap_or_else(|_| Err("the export stopped unexpectedly".into()));
+        *shared.result.lock().unwrap() = Some(result);
+    });
+    progress
+}
+
+pub fn ffmpeg() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    beside.into_iter().chain(std::env::split_paths(&path)).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+pub fn write_png(path: &Path, image: &Image) -> Result<(), String> {
+    let write = || -> Result<(), Box<dyn std::error::Error>> {
+        let mut enc = png::Encoder::new(BufWriter::new(std::fs::File::create(path)?), image.width, image.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut w = enc.write_header()?;
+        w.write_image_data(&image.rgba)?;
+        w.finish()?;
+        Ok(())
+    };
+    write().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Expand `{frame}` or `{frame:04d}`, the notation the Qt version stored.
+pub fn frame_name(pattern: &str, frame: u32) -> String {
+    let mut name = match (pattern.find("{frame"), pattern.find('}')) {
+        (Some(a), Some(b)) if b > a => {
+            let width = pattern[a + 6..b].trim_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0usize).min(12);
+            format!("{}{:0width$}{}", &pattern[..a], frame, &pattern[b + 1..])
+        }
+        _ => format!("{}_{frame:04}", pattern.trim_end_matches(".png")),
+    };
+    // A pattern names files inside the chosen folder, nothing else.
+    name = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    if !name.to_lowercase().ends_with(".png") {
+        name.push_str(".png");
+    }
+    name
+}
+
+/// Render the range in order, keeping one frame in flight on the GPU.
+fn frames(gpu: Arc<Gpu>, job: &Job, progress: &Progress, mut sink: impl FnMut(u32, Image) -> Result<(), String>) -> Result<(), String> {
+    let mut renderer = Renderer::new(gpu);
+    let mut opts = options(&job.project);
+    opts.transparent &= job.format.supports_alpha();
+    let mut pending = VecDeque::new();
+    let mut deliver = |(frame, image): (u32, crate::render::PendingImage)| {
+        sink(frame, image.finish()?)?;
+        progress.done.fetch_add(1, Relaxed);
+        Ok::<_, String>(())
+    };
+    for frame in job.start..=job.end {
+        if progress.cancel.load(Relaxed) {
+            return Err("cancelled".into());
+        }
+        let stats = renderer.render(&job.project, &timeline::pose_at(&job.project, frame), &opts)?;
+        if let Some(e) = stats.mesh_error {
+            return Err(format!("imported mesh: {e}"));
+        }
+        pending.push_back((frame, renderer.begin_read()));
+        if pending.len() > 1 {
+            deliver(pending.pop_front().expect("just checked"))?;
+        }
+    }
+    pending.into_iter().try_for_each(deliver)
+}
+
+/// Run a job to completion. Returns a message describing what was written.
+pub fn run(gpu: Arc<Gpu>, job: &Job, progress: &Progress) -> Result<String, String> {
+    if job.end < job.start {
+        return Err("the frame range is empty".into());
+    }
+    let total = job.end - job.start + 1;
+    progress.total.store(total, Relaxed);
+    if job.format == Format::Sequence {
+        std::fs::create_dir_all(&job.path).map_err(|e| format!("{}: {e}", job.path.display()))?;
+        sequence(gpu, job, progress)?;
+    } else {
+        // Work beside the target so a failed or cancelled export never
+        // destroys a file that was already there.
+        let stem = job.path.file_stem().and_then(|s| s.to_str()).unwrap_or("animation");
+        let partial = job.path.with_file_name(format!("{stem}.partial.{}", job.format.extension()));
+        let result = if job.format == Format::Gif { gif(gpu, job, progress, &partial) } else { video(gpu, job, progress, &partial) };
+        let result = result.and_then(|_| std::fs::rename(&partial, &job.path).map_err(|e| format!("{}: {e}", job.path.display())));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        result?;
+    }
+    Ok(format!("{total} frames written to {}", job.path.display()))
+}
+
+fn sequence(gpu: Arc<Gpu>, job: &Job, progress: &Progress) -> Result<(), String> {
+    let batch = rayon::current_num_threads().clamp(2, 8);
+    let mut waiting: Vec<(u32, Image)> = Vec::new();
+    let write = |batch: &mut Vec<(u32, Image)>| {
+        batch
+            .par_iter()
+            .try_for_each(|(f, image)| write_png(&job.path.join(frame_name(&job.project.view.sequence_pattern, *f)), image))
+            .map(|_| batch.clear())
+    };
+    frames(gpu, job, progress, |frame, image| {
+        waiting.push((frame, image));
+        if waiting.len() >= batch { write(&mut waiting) } else { Ok(()) }
+    })?;
+    write(&mut waiting)
+}
+
+fn gif(gpu: Arc<Gpu>, job: &Job, progress: &Progress, path: &Path) -> Result<(), String> {
+    let fail = |e: gif::EncodingError| e.to_string();
+    let mut encoder: Option<gif::Encoder<BufWriter<std::fs::File>>> = None;
+    let batch = rayon::current_num_threads().clamp(2, 8);
+    let mut waiting: Vec<(u32, Image)> = Vec::new();
+    let fps = job.project.animation.fps;
+    let tick = |n: u32| (n as f32 * 100.0 / fps).round() as u32;
+    let mut flush = |waiting: &mut Vec<(u32, Image)>| -> Result<(), String> {
+        let encoded: Vec<gif::Frame> = waiting
+            .par_drain(..)
+            .map(|(f, mut image)| {
+                let n = f - job.start;
+                let mut frame = gif::Frame::from_rgba_speed(image.width as u16, image.height as u16, &mut image.rgba, 10);
+                frame.delay = (tick(n + 1) - tick(n)).max(2) as u16;
+                frame.dispose = gif::DisposalMethod::Background;
+                frame
+            })
+            .collect();
+        for frame in encoded {
+            if encoder.is_none() {
+                let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let mut e = gif::Encoder::new(BufWriter::new(file), frame.width, frame.height, &[]).map_err(fail)?;
+                e.set_repeat(gif::Repeat::Infinite).map_err(fail)?;
+                encoder = Some(e);
+            }
+            encoder.as_mut().expect("created above").write_frame(&frame).map_err(fail)?;
+        }
+        Ok(())
+    };
+    frames(gpu, job, progress, |frame, image| {
+        waiting.push((frame, image));
+        if waiting.len() >= batch { flush(&mut waiting) } else { Ok(()) }
+    })?;
+    flush(&mut waiting)
+}
+
+fn video(gpu: Arc<Gpu>, job: &Job, progress: &Progress, path: &Path) -> Result<(), String> {
+    let exe = ffmpeg().ok_or("video export needs ffmpeg. Install it, or put ffmpeg.exe next to this program. GIF and PNG sequence work without it.")?;
+    let v = &job.project.view;
+    let (w, h) = crate::render::output_size(v, v.render_width as u32, v.render_height as u32);
+    let mut cmd = Command::new(exe);
+    cmd.args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba"]);
+    cmd.args(["-s", &format!("{w}x{h}"), "-r", &job.project.animation.fps.to_string(), "-i", "-"]);
+    let audio = v.audio_file.trim();
+    if !audio.is_empty() {
+        if !Path::new(audio).is_file() {
+            return Err(format!("the audio file {audio} was not found"));
+        }
+        // Silence pads short audio; -shortest then trims to the picture.
+        cmd.args(["-i", audio, "-map", "0:v", "-map", "1:a", "-af", "apad", "-shortest"]);
+    }
+    // Chroma-subsampled formats need even dimensions.
+    cmd.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2:color=black@0,scale=out_color_matrix=bt709:out_range=tv"]);
+    cmd.args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]);
+    match job.format {
+        Format::H265 => cmd.args(["-c:v", "libx265", "-crf", "20", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-x265-params", "log-level=error"]),
+        Format::Webm => cmd.args(["-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-row-mt", "1", "-pix_fmt", if v.transparent_export { "yuva420p" } else { "yuv420p" }]),
+        Format::ProRes => cmd.args(["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", if v.transparent_export { "yuva444p10le" } else { "yuv444p10le" }]),
+        _ => cmd.args(["-c:v", "libx264", "-crf", "17", "-preset", "medium", "-pix_fmt", "yuv420p"]),
+    };
+    if !audio.is_empty() {
+        cmd.args(["-c:a", match job.format { Format::Webm => "libopus", Format::ProRes => "pcm_s16le", _ => "aac" }]);
+    }
+    if job.format.extension() == "mp4" {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    cmd.arg(path).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("could not start ffmpeg: {e}"))?;
+    let mut stderr = child.stderr.take().expect("piped");
+    let log = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let mut stdin = child.stdin.take().expect("piped");
+    let mut broken = false;
+    let rendered = frames(gpu, job, progress, |_, image| {
+        stdin.write_all(&image.rgba).map_err(|e| {
+            broken = true;
+            e.to_string()
+        })
+    });
+    drop(stdin);
+    if rendered.is_err() && !broken {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let log = log.join().unwrap_or_default();
+    if broken || (rendered.is_ok() && !status.success()) {
+        return Err(format!("ffmpeg failed: {}", log.lines().last().unwrap_or("no details given")));
+    }
+    rendered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_name;
+
+    #[test]
+    fn sequence_names() {
+        assert_eq!(frame_name("frame_{frame:04d}.png", 7), "frame_0007.png");
+        assert_eq!(frame_name("a{frame}", 12), "a12.png");
+        assert_eq!(frame_name("shot.png", 3), "shot_0003.png");
+        assert_eq!(frame_name("../x/{frame:02d}.png", 3), ".._x_03.png");
+    }
+}

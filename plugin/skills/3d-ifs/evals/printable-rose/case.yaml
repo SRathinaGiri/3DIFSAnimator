@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: printable-rose
+expected_outcome: |
+  An STL of a rose with a mechanical element, made of overlapping solid parts.

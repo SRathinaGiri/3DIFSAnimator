@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: julia-flower
+expected_outcome: |
+  A looping animation of a many-petalled flower built from Julia sets in purple and pink.

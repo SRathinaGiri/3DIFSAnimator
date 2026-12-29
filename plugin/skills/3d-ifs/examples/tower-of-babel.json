@@ -1,0 +1,17 @@
+{
+  "about": "Drums stacked into a tapering tower, ringed with arches and crowned with turrets",
+  "shape": { "type": "Cylinder", "size": [5, 5, 0.9], "faces": 48 },
+  "transform": { "copies": 13, "scale": 0.88, "rotate": [0, 0, 9], "move": [0, 0, 0.92] },
+  "material": "Matte Solid",
+  "palette": "Parchment",
+  "background": ["#c98f5a", "#31476b"],
+  "objects": [
+    { "sides": "Around", "side_count": 22, "size": 0.16, "distance": 1.02,
+      "shape": { "type": "Arch", "size": [3.6, 2, 5] } },
+    { "sides": "Around", "side_count": 5, "every": 3, "size": 0.2, "distance": 1.0,
+      "shape": { "type": "Turret", "size": [2.2, 2.2, 7] }, "palette": "Verdigris" }
+  ],
+  "camera": { "elevation": 12, "fov": 45 },
+  "loop": true,
+  "moves": [{ "seconds": 10, "camera": { "orbit": 360 } }]
+}

@@ -1,0 +1,16 @@
+{
+  "about": "A flight through ring after ring of crystals",
+  "hide_main": true,
+  "material": { "preset": "Porcelain", "glow": 0.25, "gradient_cycles": 1 },
+  "palette": "Neon",
+  "background": "#05030f",
+  "view": { "fog": 0.7 },
+  "objects": [
+    { "parent": null, "turn": [0, 90, 0], "shape": { "type": "Ring", "size": [6, 6, 0.5], "faces": 200 },
+      "transform": { "copies": 80, "rotate": [0, 0, 10], "move": [0, 0, 1.5] } },
+    { "parent": 1, "sides": "Around", "side_count": 9, "size": 0.12, "distance": 0.82, "turn": [0, 90, 0],
+      "palette": "Ice", "shape": { "type": "Gem", "size": [1.6, 1.6, 6], "smooth": false } }
+  ],
+  "camera": { "look_at": [12, 0, 0], "distance": 4, "azimuth": 180, "elevation": 0, "fov": 85 },
+  "moves": [{ "seconds": 10, "camera": { "travel": [54, 0, 0] } }]
+}

@@ -1,0 +1,7 @@
+{
+  "name": "ifs-animator",
+  "owner": { "name": "S Rathinagiri" },
+  "plugins": [
+    { "name": "ifs-animator", "source": "./plugin", "description": "3D fractal worlds from plain English" }
+  ]
+}

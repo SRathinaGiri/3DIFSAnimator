@@ -1,0 +1,12 @@
+{ "about": "An ice castle on a floating island in the snow",
+  "shape": { "type": "Cylinder", "size": [5, 5, 0.4], "faces": 200 },
+  "material": "Porcelain",
+  "palette": "Mono", "background": ["#7fa6d6", "#1b2550"],
+  "objects": [
+    { "sides": "Top", "stand": true, "size": 1, "palette": ["#e6f6ff", "#bfe2ff", "#8fc4f5"], "shape": { "type": "Turret", "size": [1.5, 1.5, 5] } },
+    { "sides": "Top", "stand": true, "size": 1, "palette": ["#a9d6ff", "#a9d6ff", "#a9d6ff"], "shape": { "type": "Turret", "size": [4.2, 4.2, 15], "structure": "Field", "structure_depth": 1 } },
+    { "parent": null, "position": [0, 0, -2.4], "turn": [180, 0, 0], "palette": ["#6b5a7e", "#6b5a7e", "#6b5a7e"], "shape": { "type": "Cone", "size": [5, 5, 4.6], "faces": 40, "smooth": false } },
+    { "sides": "Everywhere", "side_count": 32, "size": 0.05, "distance": 1.9, "palette": ["#ffffff", "#ffffff", "#dcecff"], "shape": { "type": "Gem", "size": 2.4 }, "transform": { "copies": 4, "rotate": [20, 40, 60], "move": [16, 9, 12] } }
+  ],
+  "camera": { "elevation": 14, "fov": 40 }, "loop": true,
+  "moves": [{ "seconds": 10, "camera": { "orbit": 360 } }] }

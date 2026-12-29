@@ -1,0 +1,10 @@
+{
+  "about": "Linked circles from the fourth dimension, rolling through each other",
+  "shape": { "type": "Sphere", "size": 3, "faces": 80, "structure": "Hopf Rings", "structure_depth": 6 },
+  "material": { "preset": "Porcelain", "gradient_source": "Branch" },
+  "palette": "Carnival",
+  "background": ["#07060f", "#231a45"],
+  "camera": { "elevation": 30, "fov": 40 },
+  "loop": true,
+  "moves": [{ "seconds": 8, "transform": { "morph": 360 }, "camera": { "orbit": 90 } }]
+}

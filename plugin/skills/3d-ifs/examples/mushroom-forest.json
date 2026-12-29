@@ -1,0 +1,17 @@
+{
+  "about": "A forest of mushrooms on a hill, with small ones growing on the caps",
+  "shape": { "type": "Mushroom", "size": [16, 16, 24], "faces": 400, "structure": "Field", "structure_depth": 4 },
+  "material": { "preset": "Matte Solid", "gradient_source": "Branch" },
+  "palette": "Candy",
+  "background": ["#0d1f2b", "#35596b"],
+  "objects": [
+    { "sides": "Top", "stand": true, "every": 3, "size": 0.35, "palette": "Tropic", "shape": { "type": "Mushroom", "size": [16, 16, 26], "faces": 300 } },
+    { "parent": null, "position": [0, 0, -1.6], "palette": "Forest", "shape": { "type": "Sphere", "size": [19, 19, 1.4], "faces": 1200 } }
+  ],
+  "camera": { "elevation": 20, "fov": 45, "fit": 0.9 },
+  "loop": true,
+  "moves": [
+    { "seconds": 5, "easing": "Smooth", "camera": { "orbit": 60, "zoom": -5 } },
+    { "seconds": 5, "easing": "Smooth", "camera": { "orbit": 60, "zoom": 5 } }
+  ]
+}
