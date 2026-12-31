@@ -1,6 +1,6 @@
 {
   "about": "A whole city of towers dragged round by a whirlpool",
-  "shape": { "type": "Turret", "size": [16, 16, 60], "structure": "Field", "structure_depth": 7, "warp": "Swirl", "warp_radius": 6 },
+  "shape": { "type": "Turret", "size": [16, 16, 50], "structure": "Field", "structure_depth": 7, "warp": "Swirl", "warp_radius": 6 },
   "transform": { "warp": 0 },
   "material": { "preset": "Matte Solid", "gradient_source": "Distance from centre" },
   "palette": "Ocean",

@@ -1621,6 +1621,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn buffers_never_outgrow_what_can_be_bound() {
+        let limit = 128 << 20;
+        assert_eq!(room_for(1000, limit), Some(1280));
+        assert_eq!(room_for(limit, limit), Some(limit));
+        // Two models of 750 000 triangles, which are fine one by one.
+        let model = 750_000 * 3 * size_of::<mesh::Vertex>() as u64;
+        assert!(room_for(model, limit).is_some_and(|r| (model..=limit).contains(&r)));
+        assert_eq!(room_for(2 * model, limit), None);
+        assert_eq!(room_for(limit + 1, limit), None);
+    }
+
+    #[test]
     fn tiles_suit_the_graphics_card() {
         // A GeForce GT 710 took 244 ms for a tile of 128, a fast card next to nothing.
         assert_eq!(next_tile(128, 244.0 / 128f32.powi(2), TILE), 128);

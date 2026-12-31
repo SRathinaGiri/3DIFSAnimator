@@ -636,6 +636,8 @@ pub fn build(shape: &Shape, quality: f32) -> Result<Mesh, String> {
 }
 
 const MAX_IMPORT_TRIANGLES: usize = 1_000_000;
+/// As many as that many triangles can use.
+const MAX_IMPORT_POINTS: usize = 3 * MAX_IMPORT_TRIANGLES;
 const MAX_IMPORT_BYTES: u64 = 512 << 20;
 
 /// Stop as soon as a mesh has too many triangles, before they take up memory.
@@ -678,6 +680,9 @@ fn parse_obj(text: &str) -> Result<RawMesh, String> {
         let mut words = line.split_whitespace();
         match words.next() {
             Some("v") => {
+                if m.points.len() == MAX_IMPORT_POINTS {
+                    return Err(format!("the mesh has more than {MAX_IMPORT_POINTS} points, which is the limit"));
+                }
                 // Colours may follow.
                 m.points.push(point(words).ok_or_else(|| format!("bad vertex on line {}", n + 1))?);
             }
@@ -802,5 +807,9 @@ mod tests {
             let face = "v 0 0 0\nf".to_owned() + &" 1".repeat(corners);
             assert_eq!(parse_obj(&face).is_ok(), fine);
         }
+        // Points nothing is made of take memory all the same.
+        let dots = "v 0 0 0\n".repeat(MAX_IMPORT_POINTS);
+        assert!(parse_obj(&dots).is_ok());
+        assert!(parse_obj(&(dots + "v 0 0 0\n")).unwrap_err().contains("points"));
     }
 }

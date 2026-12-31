@@ -464,6 +464,19 @@ mod tests {
         assert_eq!(song.level(MusicPart::Bass, 99.0, 0.2) + song.level(MusicPart::Bass, -1.0, 0.2), 0.0);
     }
 
+    #[test]
+    fn a_song_stays_while_an_export_needs_it() {
+        let hold = Hold::new("held");
+        put("held", State::Failed("this one".into()));
+        let others = |from: usize| (from..from + 6).for_each(|i| put(&format!("other {i}"), State::Listening));
+        others(0);
+        assert!(matches!(state("held"), Some(State::Failed(e)) if e == "this one"));
+        assert!(state("other 0").is_none() && state("other 5").is_some());
+        drop(hold);
+        others(6);
+        assert!(state("held").is_none());
+    }
+
     /// Listens to the files named in IFS_SONGS, when asked to.
     #[test]
     fn songs_from_outside() {

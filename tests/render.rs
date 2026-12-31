@@ -1,5 +1,6 @@
 //! Renders on the real GPU and checks pixels. Skipped where there is none.
 
+use ifs_animator::export::{self, Format, Job, Progress};
 use ifs_animator::project::*;
 use ifs_animator::render::{Gpu, Image, Options, Renderer, output_size};
 use ifs_animator::timeline::pose_at;
@@ -494,4 +495,75 @@ fn words_can_be_read_and_change() {
     let solid = shot(&mut r, &end, OPTS);
     let (a, b) = (ink(&written, 0..320, 0..180), ink(&solid, 0..320, 0..180));
     assert!(a * 10 > b * 6 && a < b * 12 / 10, "{a} of {b}");
+}
+
+/// A new folder for one test.
+fn folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ifs-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    all.sort();
+    all
+}
+
+/// One second of a turning cube, small enough to be quick.
+fn second() -> Project {
+    let mut p = plain();
+    (p.view.render_width, p.view.render_height) = (64.0, 64.0);
+    p.animation.fps = 12.0;
+    p.keyframes.items.truncate(1);
+    p.keyframes.items[0].duration = 1.0;
+    p.keyframes.items[0].config.transform.rotate_z = 90.0;
+    p
+}
+
+#[test]
+fn everything_can_be_exported() {
+    let Some(mut r) = renderer() else { return };
+    let (dir, p) = (folder("exports"), second());
+    let job = |format, name: &str| Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 11 };
+    let progress = Progress::default();
+    export::run(r.gpu.clone(), &job(Format::Gif, "a.gif"), &progress).unwrap();
+    assert_eq!((progress.done.into_inner(), progress.total.into_inner()), (12, 12));
+    assert!(std::fs::read(dir.join("a.gif")).unwrap().ends_with(&[0x3b]), "the GIF has no end");
+    export::run(r.gpu.clone(), &job(Format::Sequence, "frames"), &Progress::default()).unwrap();
+    assert_eq!(names(&dir.join("frames")).len(), 12);
+    export::write_png(&dir.join("a.png"), &shot(&mut r, &p, OPTS)).unwrap();
+    // One cube: 80 bytes, a number, and 12 triangles of 50 bytes.
+    ifs_animator::mesh_export::save(&dir.join("a.stl"), &r.parts()).unwrap();
+    assert_eq!(std::fs::metadata(dir.join("a.stl")).unwrap().len(), 84 + 12 * 50);
+    assert_eq!(names(&dir), ["a.gif", "a.png", "a.stl", "frames"], "something was left behind");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn exports_that_fail_leave_everything_as_it_was() {
+    let Some(r) = renderer() else { return };
+    let dir = folder("cancelled");
+    std::fs::create_dir(dir.join("frames")).unwrap();
+    for name in ["a.gif", "a.mp4", "a.partial.gif", "frames/frame_0000.png"] {
+        std::fs::write(dir.join(name), "mine").unwrap();
+    }
+    let run = |p: Project, format, name: &str, cancel: bool| {
+        let progress = Progress::default();
+        progress.cancel.store(cancel, std::sync::atomic::Ordering::Relaxed);
+        export::run(r.gpu.clone(), &Job { project: p, format, path: dir.join(name), start: 0, end: 11 }, &progress).unwrap_err()
+    };
+    assert_eq!(run(second(), Format::Gif, "a.gif", true), "cancelled");
+    assert_eq!(run(second(), Format::Sequence, "frames", true), "cancelled");
+    // Fails for want of the song, or of ffmpeg where there is none.
+    let mut p = second();
+    p.view.audio_file = "no such song.mp3".into();
+    run(p, Format::H264, "a.mp4", false);
+    assert_eq!(names(&dir), ["a.gif", "a.mp4", "a.partial.gif", "frames"]);
+    assert_eq!(names(&dir.join("frames")), ["frame_0000.png"]);
+    for name in ["a.gif", "a.mp4", "a.partial.gif", "frames/frame_0000.png"] {
+        assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), "mine", "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

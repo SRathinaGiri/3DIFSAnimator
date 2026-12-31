@@ -115,6 +115,9 @@ pub fn options(p: &Project) -> Options {
     }
 }
 
+// Otherwise one failed export would end the whole program, with all unsaved work.
+const _: () = assert!(cfg!(panic = "unwind"), "build without panic = \"abort\"");
+
 pub fn start(gpu: Arc<Gpu>, job: Job) -> Arc<Progress> {
     let progress = Arc::new(Progress::default());
     let shared = progress.clone();
