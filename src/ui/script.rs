@@ -16,6 +16,8 @@ enum Step {
     Shot(String),
     Close,
     Crash,
+    Lose,
+    Hang,
     Quit,
 }
 
@@ -87,6 +89,9 @@ impl Script {
                 Some("shot") => steps.push_back(Step::Shot(w[1..].join(" "))),
                 Some("close") => steps.push_back(Step::Close),
                 Some("quit") => steps.push_back(Step::Quit),
+                // As if the graphics card were reset, or the program hung.
+                Some("lose") => steps.push_back(Step::Lose),
+                Some("hang") => steps.push_back(Step::Hang),
                 // Like a graphics driver does.
                 Some("crash") => steps.push_back(Step::Crash),
                 _ => {}
@@ -113,7 +118,7 @@ impl Script {
     }
 
     /// True when the script asks to quit.
-    pub fn after_frame(&mut self, ctx: &Context) -> bool {
+    pub fn after_frame(&mut self, ctx: &Context, device: &eframe::wgpu::Device) -> bool {
         if !self.active {
             return false;
         }
@@ -140,6 +145,11 @@ impl Script {
                 self.steps.pop_front();
             }
             Some(Step::Crash) => crate::graphics::crash(),
+            Some(Step::Lose) => {
+                crate::graphics::lose(device);
+                self.steps.pop_front();
+            }
+            Some(Step::Hang) => std::thread::sleep(std::time::Duration::from_secs(600)),
             Some(Step::Quit) => {
                 self.steps.pop_front();
                 return true;

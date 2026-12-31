@@ -6,7 +6,8 @@ use crate::store;
 use eframe::wgpu;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -173,13 +174,17 @@ pub fn settle(program: &Path, wanted: Option<System>) -> (Option<System>, Option
     }
     watch_for_crashes(false);
     let news = crashed.first().zip(found).filter(|(c, f)| *c != f).map(|(c, f)| {
-        format!("The graphics driver stopped the program last time while using {}. It now uses {}. You can change this in Settings.", c.label(), f.label())
+        format!("The graphics card had trouble with {}, so the program now uses {}. You can change this in Settings.", c.label(), f.label())
     });
     (found, news)
 }
 
 /// Try a system in a process of its own.
 fn check(program: &Path, system: System) -> bool {
+    wait(quiet(program, system)).is_some_and(|s| s.success())
+}
+
+fn quiet(program: &Path, system: System) -> Command {
     let mut cmd = Command::new(program);
     cmd.args([CHECK, system.code()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -187,35 +192,95 @@ fn check(program: &Path, system: System) -> bool {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let Ok(mut child) = cmd.spawn() else { return false };
+    cmd
+}
+
+/// None if it could not be started or did not end in time.
+fn wait(mut cmd: Command) -> Option<std::process::ExitStatus> {
+    let mut child = cmd.spawn().ok()?;
     let began = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if began.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_millis(15)),
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if began.elapsed() < Duration::from_secs(60) => std::thread::sleep(Duration::from_millis(15)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
 }
 
-/// The other side of [`check`]: draw a small scene and look at it.
+/// The other side of [`check`]: draw what the window draws, and look at it.
 pub fn run_check(system: &str) -> Result<(), String> {
+    use crate::render::{Gpu, Options, Renderer};
+    use crate::{presets::starter, timeline::pose_at};
     watch_for_crashes(true);
+    record(None);
     let system = System::parse(system).ok_or("unknown graphics system")?;
     #[cfg(debug_assertions)]
     if std::env::var("IFS_GRAPHICS_FAIL").is_ok_and(|v| v.split(',').any(|v| System::parse(v) == Some(system))) {
         crash();
     }
-    let mut r = crate::render::Renderer::new(crate::render::Gpu::headless(Some(system))?);
-    let p = crate::presets::starter("Golden Spiral").ok_or("no scene to draw")?;
-    let o = crate::render::Options { width: 64, height: 64, quality: 50.0, supersample: false, transparent: true, draft: true };
-    r.render(&p, &crate::timeline::pose_at(&p, 0), &o)?;
+    let step = |what: &str| note(&format!("trying: {what}"));
+    step("open");
+    let gpu = Gpu::headless(Some(system))?;
+    let draw = |r: &mut Renderer, scene: &str, width, height, supersample| {
+        let p = starter(scene).ok_or("no scene to draw")?;
+        r.render(&p, &pose_at(&p, 0), &Options { width, height, quality: 100.0, supersample, transparent: true, draft: true })?;
+        if lost() { Err("the graphics card was reset".to_owned()) } else { Ok(()) }
+    };
+    let mut r = Renderer::new(gpu.clone());
+    step("a small picture");
+    draw(&mut r, "Golden Spiral", 64, 64, false)?;
     let seen = r.read()?.rgba.chunks_exact(4).filter(|c| c[3] > 100).count();
-    if (40..4090).contains(&seen) { Ok(()) } else { Err("the picture is wrong".into()) }
+    if !(40..4090).contains(&seen) {
+        return Err("the picture is wrong".into());
+    }
+    if system != System::Software {
+        step("a picture as large as the window");
+        draw(&mut r, "Golden Spiral", 1280, 720, true)?;
+        r.read()?;
+        step("glowing lines");
+        draw(&mut r, "Symmetry Burst", 1280, 720, true)?;
+        r.read()?;
+        step("many pictures in a row");
+        let mut small = Renderer::new(gpu);
+        for scene in crate::presets::STARTERS.iter().take(12) {
+            draw(&mut small, scene.name, 176, 128, true)?;
+            draw(&mut r, "Default Cube", 1280, 720, true)?;
+        }
+        small.read()?;
+        r.read()?;
+    }
+    note("everything works");
+    Ok(())
+}
+
+/// Try every system and say in detail how it went, to find out what is wrong
+/// on a computer.
+pub fn report(program: &Path) -> String {
+    let mut text = format!("IFS Animator {}\n", env!("CARGO_PKG_VERSION"));
+    for s in ALL {
+        let began = Instant::now();
+        let mut cmd = quiet(program, *s);
+        // To a file, as a pipe that nobody empties can fill up.
+        let path = std::env::temp_dir().join(format!("ifs-report-{}-{}.txt", std::process::id(), s.code()));
+        let end = std::fs::File::create(&path).ok().and_then(|f| {
+            cmd.stderr(f.try_clone().ok()?).stdout(f);
+            wait(cmd)
+        });
+        let said = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        let end = match end {
+            Some(e) if e.success() => "works".to_owned(),
+            Some(e) => format!("FAILED, {e}"),
+            None => "FAILED, it never ended".into(),
+        };
+        text += &format!("\n== {}: {end}, {:.1} s\n{said}", s.label(), began.elapsed().as_secs_f32());
+    }
+    text
 }
 
 /// What a broken driver does.
@@ -226,7 +291,209 @@ pub fn crash() -> ! {
     std::process::abort()
 }
 
+#[cfg(debug_assertions)]
+pub fn lose(device: &wgpu::Device) {
+    use std::ffi::c_void;
+    type Ask = unsafe extern "system" fn(*mut c_void, *const [u32; 4], *mut *mut c_void) -> i32;
+    // SAFETY: ID3D12Device5::RemoveDevice, which is there for tests like this.
+    #[cfg(windows)]
+    unsafe {
+        let Some(d) = device.as_hal::<wgpu::hal::api::Dx12>() else { return };
+        let raw = std::ptr::from_ref(d.raw_device()).cast::<*mut c_void>().read();
+        let method = |object: *mut c_void, n: usize| object.cast::<*const *const c_void>().read().add(n).read();
+        let (id, mut five) = ([0x8b4f_173b_u32, 0x4b80_2fea, 0x0743_588f, 0x5db9_1a19], std::ptr::null_mut());
+        if std::mem::transmute::<*const c_void, Ask>(method(raw, 0))(raw, &id, &mut five) == 0 {
+            std::mem::transmute::<*const c_void, unsafe extern "system" fn(*mut c_void)>(method(five, 58))(five);
+        }
+    }
+}
+
+// ---- What the graphics card says ----
+
+/// Whether to write to the console where there is no file.
+static SPEAK: AtomicBool = AtomicBool::new(false);
+/// Where [`note`] writes.
+static BOOK: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+/// Write down one line for whoever wants to find out what went wrong.
+fn note(line: &str) {
+    use std::io::Write;
+    static LINES: AtomicU32 = AtomicU32::new(0);
+    // The same complaint may come with every picture.
+    if LINES.fetch_add(1, SeqCst) > 300 {
+        return;
+    }
+    match &mut *BOOK.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some(f) => drop(writeln!(f, "{line}")),
+        None if SPEAK.load(SeqCst) => println!("{line}"),
+        None => {}
+    }
+}
+
+/// Have warnings of the driver and the library around it written down.
+pub fn record(file: Option<&Path>) {
+    struct Listener;
+    impl log::Log for Listener {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.level() <= log::Level::Warn && ["wgpu", "naga", "egui_wgpu", "eframe"].iter().any(|w| m.target().starts_with(w))
+        }
+        fn log(&self, r: &log::Record) {
+            if self.enabled(r.metadata()) {
+                note(&format!("{} {}: {}", r.level(), r.target(), r.args()));
+            }
+        }
+        fn flush(&self) {}
+    }
+    if let Some(file) = file {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::rename(file, file.with_extension("old.log"));
+        *BOOK.lock().unwrap_or_else(|e| e.into_inner()) = std::fs::File::create(file).ok();
+        note(&format!("IFS Animator {}, {:?}", env!("CARGO_PKG_VERSION"), current()));
+    } else {
+        SPEAK.store(true, SeqCst);
+    }
+    if log::set_logger(&Listener).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
+static LOST: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether the graphics card was reset or ran out of memory. Nothing can be
+/// drawn from then on.
+pub fn lost() -> bool {
+    lost_for().is_some()
+}
+
+fn lost_for() -> Option<Duration> {
+    LOST.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed())
+}
+
+/// Listen for the loss of the graphics card, which is not reported otherwise,
+/// and do not stumble over what follows from it.
+pub fn listen(device: &wgpu::Device, about: &wgpu::AdapterInfo, wake: impl Fn() + Send + 'static) {
+    let l = device.limits();
+    note(&format!("{} ({:?}, {:?}), driver {} {}, textures {}, buffers {} MB", about.name, about.backend, about.device_type, about.driver, about.driver_info, l.max_texture_dimension_2d, l.max_buffer_size >> 20));
+    device.set_device_lost_callback(move |reason, message| {
+        if matches!(reason, wgpu::DeviceLostReason::Unknown) {
+            note(&format!("LOST the graphics card: {message}"));
+            LOST.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Instant::now);
+            wake();
+        }
+    });
+    device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| {
+        if !lost() {
+            note(&format!("ERROR {e}"));
+            panic!("{e}");
+        }
+    }));
+}
+
+/// Why Windows took the graphics card away, as a number.
+fn why(device: &wgpu::Device) {
+    #[cfg(windows)]
+    // SAFETY: the device is only asked for its state.
+    unsafe {
+        if let Some(d) = device.as_hal::<wgpu::hal::api::Dx12>()
+            && let Err(e) = d.raw_device().GetDeviceRemovedReason()
+        {
+            note(&format!("reason: {e}"));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = device;
+}
+
+const RESTARTS: &str = "IFS_RESTARTS";
+/// The argument with which the program goes on with the work it had.
+pub const CONTINUE: &str = "--continue";
+
+/// How often the program had to start itself again.
+pub fn restarts() -> u32 {
+    std::env::var(RESTARTS).ok().and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+/// Start the program again, with another graphics system unless this one has
+/// worked for long. `device` tells why, where that is safe to ask.
+pub fn restart(device: Option<&wgpu::Device>) -> ! {
+    static ONCE: Mutex<()> = Mutex::new(());
+    let _only = ONCE.lock();
+    if let Some(d) = device {
+        why(d);
+    }
+    let starting = SINCE.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    let early = BEGAN.get().is_none_or(|b| b.elapsed() < Duration::from_secs(120));
+    if let Some(s) = current().filter(|_| starting || early || restarts() > 0) {
+        blame(s, "the graphics card stopped answering");
+    }
+    note("starting again");
+    if restarts() < 5
+        && let Ok(program) = std::env::current_exe()
+    {
+        let mut cmd = Command::new(program);
+        if starting {
+            // Nothing was done yet, so just the same once more.
+            let mut args = std::env::args_os().skip(1);
+            while let Some(a) = args.next() {
+                if a == "--graphics" {
+                    args.next();
+                } else {
+                    cmd.arg(a);
+                }
+            }
+        } else {
+            cmd.arg(CONTINUE);
+        }
+        let _ = cmd.env(RESTARTS, (restarts() + 1).to_string()).spawn();
+    }
+    end(1)
+}
+
+/// End at once. The ordinary way out unloads the graphics driver, which may
+/// hang or crash while its threads are busy.
+pub fn end(code: u32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+        }
+        // SAFETY: both take plain values, and nothing runs after the call.
+        unsafe { TerminateProcess(GetCurrentProcess(), code) };
+    }
+    std::process::exit(code as i32)
+}
+
+static BEGAN: OnceLock<Instant> = OnceLock::new();
+/// Since when the program is starting, while it is.
+static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Restart the program if it hangs while starting, or cannot go on by itself
+/// after the graphics card was lost.
+pub fn guard() {
+    let _ = BEGAN.set(Instant::now());
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let stuck = SINCE.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|s| s.elapsed() > Duration::from_secs(45));
+            if stuck {
+                note("the program hangs while starting");
+            }
+            if stuck || lost_for().is_some_and(|t| t > Duration::from_secs(8)) {
+                restart(None);
+            }
+        }
+    });
+}
+
 // ---- Knowing about crashes ----
+
+fn blame(s: System, what: &str) {
+    let _ = std::fs::write(store::data_dir().join(NOTE), format!("{}\nIFS Animator {}\n{what}\n", s.code(), env!("CARGO_PKG_VERSION")));
+}
 
 const NOTE: &str = "graphics-crash.txt";
 const STARTING: &str = "graphics-starting-";
@@ -237,6 +504,7 @@ pub struct Starting(Option<(std::fs::File, PathBuf)>);
 
 impl Starting {
     pub fn new() -> Self {
+        *SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         Self::within(&store::data_dir(), current())
     }
 
@@ -262,6 +530,7 @@ impl Default for Starting {
 
 impl Drop for Starting {
     fn drop(&mut self) {
+        *SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some((file, path)) = self.0.take() {
             drop(file);
             let _ = std::fs::remove_file(path);
@@ -330,7 +599,7 @@ fn watch_for_crashes(quiet: bool) {
         };
         if let Some(s) = current().filter(|_| code != 0xc000_00fd) {
             let file = module.rsplit('\\').next().unwrap_or_default();
-            let _ = std::fs::write(store::data_dir().join(NOTE), format!("{}\nIFS Animator {}\nerror {code:#010x} in {file}\n", s.code(), env!("CARGO_PKG_VERSION")));
+            blame(s, &format!("error {code:#010x} in {file}"));
         }
         0 // Go on as usual.
     }

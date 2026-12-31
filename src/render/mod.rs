@@ -153,6 +153,7 @@ impl Gpu {
         .map_err(|e| format!("no usable graphics adapter: {e}"))?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&device_descriptor(&adapter))).map_err(|e| e.to_string())?;
+        crate::graphics::listen(&device, &adapter.get_info(), || {});
         Ok(Self::new(device, queue))
     }
 

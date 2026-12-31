@@ -44,6 +44,7 @@ options:
   --frames A-B     range for animations (default: all)
   --size WxH       size per eye
   --graphics WHICH vulkan, dx12 or opengl (default: whatever works here)
+  --graphics-report  try them all and say what goes wrong
   --h265           use H.265 for .mp4
   --transparent    leave out the background where the format allows
   --list           list built-in scenes
@@ -55,26 +56,8 @@ fn main() {
     if let Err(e) = &result {
         eprintln!("error: {e}");
     }
-    finish(result.is_err() as u32);
-}
-
-/// End at once, now that every file is written. The ordinary way out unloads
-/// the graphics driver while its threads may still be busy, which now and then
-/// crashed and made a finished picture look like a failure.
-fn finish(code: u32) -> ! {
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetCurrentProcess() -> *mut std::ffi::c_void;
-            fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
-        }
-        // SAFETY: both take plain values, and nothing runs after the call.
-        unsafe { TerminateProcess(GetCurrentProcess(), code) };
-    }
-    std::process::exit(code as i32)
+    // Every file is written by now.
+    graphics::end(result.is_err() as u32);
 }
 
 /// Opened when first needed, and then used for all files.
@@ -112,6 +95,10 @@ fn run() -> Result<(), String> {
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
+            "--graphics-report" => {
+                eprintln!("Trying every graphics system. This may take a few minutes.");
+                return Ok(println!("{}", graphics::report(&std::env::current_exe().map_err(|e| e.to_string())?)));
+            }
             graphics::CHECK => return graphics::run_check(&value()?),
             "--graphics" => {
                 let which = value()?;

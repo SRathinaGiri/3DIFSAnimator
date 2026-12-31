@@ -292,12 +292,23 @@ pub struct App {
     script: script::Script,
 }
 
+/// The work as it is, for when the graphics card is lost in the middle of it.
+static LATEST: std::sync::Mutex<Option<(Project, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+
 /// There is no console, so say what went wrong instead of vanishing. In other
 /// threads the program goes on, and it is only written down.
 pub fn report_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         before(info);
+        if graphics::lost() {
+            if let Ok(latest) = LATEST.try_lock()
+                && let Some((project, path)) = &*latest
+            {
+                let _ = Recovery::save(&data_dir(), project, path.as_deref());
+            }
+            graphics::restart(None);
+        }
         let file = data_dir().join("error.log");
         let _ = std::fs::create_dir_all(data_dir());
         let _ = std::fs::write(&file, format!("IFS Animator {}, {:?}\n{info}\n", env!("CARGO_PKG_VERSION"), graphics::current()));
@@ -311,10 +322,12 @@ pub fn report_panics() {
     }));
 }
 
-pub fn run(open: Option<PathBuf>, wanted: Option<graphics::System>) -> eframe::Result {
+pub fn run(open: Option<PathBuf>, wanted: Option<graphics::System>, go_on: bool) -> eframe::Result {
     let program = std::env::current_exe().unwrap_or_default();
     let (system, news) = graphics::settle(&program, wanted);
+    graphics::record(Some(&data_dir().join("graphics.log")));
     let starting = graphics::Starting::new();
+    graphics::guard();
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     if let Some(s) = system {
         setup.instance_descriptor.backends = s.backends();
@@ -339,8 +352,13 @@ pub fn run(open: Option<PathBuf>, wanted: Option<graphics::System>) -> eframe::R
     eframe::run_native("IFS Animator", options, Box::new(|cc| Ok(Box::new({
         let mut app = App::new(cc, open)?;
         app.starting = Some((starting, 0));
+        if go_on {
+            app.continue_last();
+            app.start = false;
+            app.say("The graphics card was reset, so the program started again. Your work is still here.", true);
+        }
         if let Some(news) = news {
-            app.say(news, true);
+            app.say(if go_on { format!("{news} Your work is still here.") } else { news }, true);
         }
         app
     }))))
@@ -435,6 +453,8 @@ fn versions_in(dir: &Path) -> Vec<PathBuf> {
 impl App {
     fn new(cc: &eframe::CreationContext, open: Option<PathBuf>) -> Result<Self, String> {
         let state = cc.wgpu_render_state.clone().ok_or("this program needs a graphics driver with DirectX 12, Vulkan or Metal")?;
+        let ctx = cc.egui_ctx.clone();
+        graphics::listen(&state.device, &state.adapter.get_info(), move || ctx.request_repaint());
         let gpu = Gpu::new(state.device.clone(), state.queue.clone());
         let dir = data_dir();
         let theme = std::fs::read_to_string(dir.join("theme.txt")).unwrap_or_default();
@@ -975,6 +995,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if graphics::lost() {
+            self.autosave();
+            graphics::restart(Some(&self.state.device));
+        }
         if style::follow(&ctx) {
             self.thumbs.outdate("");
         }
@@ -1035,9 +1059,18 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
         }
+        if let Ok(mut latest) = LATEST.lock()
+            && latest.as_ref().is_none_or(|(p, f)| *f != self.path || *p != self.project)
+        {
+            *latest = Some((self.project.clone(), self.path.clone()));
+        }
+        if graphics::lost() {
+            self.autosave();
+            graphics::restart(Some(&self.state.device));
+        }
         #[cfg(debug_assertions)]
         {
-            self.leaving |= self.script.after_frame(&ctx);
+            self.leaving |= self.script.after_frame(&ctx, &self.state.device);
         }
     }
 
