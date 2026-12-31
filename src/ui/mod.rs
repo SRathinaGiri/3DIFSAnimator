@@ -307,7 +307,7 @@ pub fn report_panics() {
             {
                 let _ = Recovery::save(&data_dir(), project, path.as_deref());
             }
-            graphics::restart(None);
+            graphics::restart();
         }
         let file = data_dir().join("error.log");
         let _ = std::fs::create_dir_all(data_dir());
@@ -337,6 +337,9 @@ pub fn run(open: Option<PathBuf>, wanted: Option<graphics::System>, go_on: bool)
             all.iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu).cloned().ok_or_else(|| "Windows cannot draw without a graphics card here".to_owned())
         }));
     }
+    if graphics::leaves_out("wait") {
+        setup.instance_descriptor.backend_options.dx12.latency_waitable_object = wgpu::Dx12UseFrameLatencyWaitableObject::None;
+    }
     setup.power_preference = wgpu::PowerPreference::HighPerformance;
     setup.device_descriptor = Arc::new(crate::render::device_descriptor);
     let mut viewport = ViewportBuilder::default().with_title("IFS Animator").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 620.0]).with_maximized(true).with_fullscreen(Settings::load().is_some_and(|s| s.full_screen));
@@ -352,6 +355,13 @@ pub fn run(open: Option<PathBuf>, wanted: Option<graphics::System>, go_on: bool)
     eframe::run_native("IFS Animator", options, Box::new(|cc| Ok(Box::new({
         let mut app = App::new(cc, open)?;
         app.starting = Some((starting, 0));
+        if graphics::trial().is_some() {
+            app.start = false;
+            if graphics::leaves_out("nothing") {
+                app.project = presets::starter("Bubble World").unwrap_or_default();
+                app.project.material.shadows.on = true;
+            }
+        }
         if go_on {
             app.continue_last();
             app.start = false;
@@ -864,7 +874,11 @@ impl App {
     }
 
     /// Render the viewport picture, if anything it shows has changed.
-    fn draw_view(&mut self, pose: &Pose, o: Options) -> Result<Option<TextureId>, String> {
+    fn draw_view(&mut self, pose: &Pose, mut o: Options) -> Result<Option<TextureId>, String> {
+        if graphics::leaves_out("view") {
+            return Ok(None);
+        }
+        o.supersample &= !graphics::leaves_out("fine");
         // As many pictures as fit in a short wait, a shorter one while dragging.
         let patience = if self.playing || !self.soft_view || !self.project.view.blur.is_on() { 0.0 } else if self.busy { 60.0 } else { 300.0 };
         let cost = self.picture_time + self.stats.triangles as f32 / 500_000.0;
@@ -997,7 +1011,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if graphics::lost() {
             self.autosave();
-            graphics::restart(Some(&self.state.device));
+            graphics::restart();
         }
         if style::follow(&ctx) {
             self.thumbs.outdate("");
@@ -1066,7 +1080,11 @@ impl eframe::App for App {
         }
         if graphics::lost() {
             self.autosave();
-            graphics::restart(Some(&self.state.device));
+            graphics::restart();
+        }
+        if graphics::trial().is_some() {
+            graphics::trial_step();
+            ctx.request_repaint();
         }
         #[cfg(debug_assertions)]
         {

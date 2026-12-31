@@ -106,6 +106,9 @@ impl Thumbs {
         hovered: bool,
         make: impl FnOnce() -> (Project, Pose),
     ) -> Option<egui::TextureId> {
+        if crate::graphics::leaves_out("thumbs") {
+            return None;
+        }
         let current = self.entries.get(key);
         let stale = current.is_none_or(|e| e.outdated || (e.signature != signature && !self.frozen) || e.spinning != hovered);
         if (stale || hovered) && self.budget == 0 {

@@ -154,6 +154,10 @@ pub fn current() -> Option<System> {
 /// Settle which system to use. `program` is one that understands [`CHECK`].
 /// Also gives what to tell the user, if something went wrong last time.
 pub fn settle(program: &Path, wanted: Option<System>) -> (Option<System>, Option<String>) {
+    if trial().is_some() {
+        *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = wanted;
+        return (wanted, None);
+    }
     let dir = store::data_dir();
     let crashed = crashes(&dir);
     let wanted = wanted.or_else(|| ["IFS_GRAPHICS", "WGPU_BACKEND"].iter().find_map(|v| System::parse(&std::env::var(v).ok()?)));
@@ -280,6 +284,10 @@ pub fn report(program: &Path) -> String {
         };
         text += &format!("\n== {}: {end}, {:.1} s\n{said}", s.label(), began.elapsed().as_secs_f32());
     }
+    let editor = program.with_file_name("ifs-animator.exe");
+    if cfg!(windows) && editor.exists() {
+        text += &window_report(&editor);
+    }
     text
 }
 
@@ -374,6 +382,11 @@ fn lost_for() -> Option<Duration> {
 pub fn listen(device: &wgpu::Device, about: &wgpu::AdapterInfo, wake: impl Fn() + Send + 'static) {
     let l = device.limits();
     note(&format!("{} ({:?}, {:?}), driver {} {}, textures {}, buffers {} MB", about.name, about.backend, about.device_type, about.driver, about.driver_info, l.max_texture_dimension_2d, l.max_buffer_size >> 20));
+    #[cfg(windows)]
+    // SAFETY: only another reference to the device is taken.
+    if let Some(d) = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() } {
+        *RAW.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.raw_device().clone());
+    }
     device.set_device_lost_callback(move |reason, message| {
         if matches!(reason, wgpu::DeviceLostReason::Unknown) {
             note(&format!("LOST the graphics card: {message}"));
@@ -389,19 +402,128 @@ pub fn listen(device: &wgpu::Device, about: &wgpu::AdapterInfo, wake: impl Fn() 
     }));
 }
 
-/// Why Windows took the graphics card away, as a number.
-fn why(device: &wgpu::Device) {
+/// The device itself, to be asked without the library around it, which may be
+/// in the middle of something.
+#[cfg(windows)]
+static RAW: Mutex<Option<windows::Win32::Graphics::Direct3D12::ID3D12Device>> = Mutex::new(None);
+
+/// Have Windows keep track of what the graphics card is doing. It costs some
+/// speed, and has to be done before the card is opened.
+fn keep_track() {
     #[cfg(windows)]
-    // SAFETY: the device is only asked for its state.
-    unsafe {
-        if let Some(d) = device.as_hal::<wgpu::hal::api::Dx12>()
-            && let Err(e) = d.raw_device().GetDeviceRemovedReason()
-        {
-            note(&format!("reason: {e}"));
+    {
+        use windows::Win32::Graphics::Direct3D12::*;
+        let mut found: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
+        // SAFETY: only settings for this program.
+        unsafe {
+            if D3D12GetDebugInterface(&mut found).is_ok() && let Some(s) = &found {
+                s.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                s.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            }
         }
     }
-    #[cfg(not(windows))]
-    let _ = device;
+}
+
+/// Why Windows took the graphics card away, and what it was doing.
+fn why() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::core::Interface;
+        const WORK: [&str; 20] = ["mark", "begin event", "end event", "draw", "draw indexed", "indirect", "compute", "copy buffer", "copy texture", "copy all", "copy tiles", "resolve", "clear colour", "clear access", "clear depth", "barrier", "bundle", "PRESENT", "query", "begin submission"];
+        let Some(d) = RAW.lock().ok().and_then(|d| d.clone()) else { return };
+        // SAFETY: the device is only asked, and what it lists stays while it lives.
+        unsafe {
+            if let Err(e) = d.GetDeviceRemovedReason() {
+                note(&format!("reason: {e}"));
+            }
+            let Ok(all) = d.cast::<ID3D12DeviceRemovedExtendedData>() else { return };
+            let Ok(found) = all.GetAutoBreadcrumbsOutput() else { return };
+            let mut next = found.pHeadAutoBreadcrumbNode;
+            let mut shown = 0;
+            while let Some(n) = next.as_ref()
+                && shown < 6
+            {
+                next = n.pNext;
+                let (count, done) = (n.BreadcrumbCount as usize, if n.pLastBreadcrumbValue.is_null() { 0 } else { *n.pLastBreadcrumbValue as usize });
+                if done >= count || n.pCommandHistory.is_null() {
+                    continue;
+                }
+                shown += 1;
+                let work = std::slice::from_raw_parts(n.pCommandHistory, count);
+                let name = if n.pCommandListDebugNameW.is_null() { String::new() } else { n.pCommandListDebugNameW.to_string().unwrap_or_default() };
+                let from = done.saturating_sub(12);
+                let list: Vec<String> = work[from..count.min(done + 6)]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| {
+                        let what = WORK.get(w.0 as usize).map_or_else(|| format!("#{}", w.0), |w| (*w).to_owned());
+                        if from + i == done { format!(">>> {what} <<<") } else { what }
+                    })
+                    .collect();
+                note(&format!("unfinished list {name:?}, {done} of {count} done: {}", list.join(", ")));
+            }
+            if let Ok(f) = all.GetPageFaultAllocationOutput() && f.PageFaultVA != 0 {
+                note(&format!("touched memory that is not there: {:#x}", f.PageFaultVA));
+                for (kind, mut next) in [("there", f.pHeadExistingAllocationNode), ("freed", f.pHeadRecentFreedAllocationNode)] {
+                    let mut left = 6;
+                    while let Some(n) = next.as_ref() && left > 0 {
+                        left -= 1;
+                        next = n.pNext;
+                        let name = if n.ObjectNameW.is_null() { String::new() } else { n.ObjectNameW.to_string().unwrap_or_default() };
+                        note(&format!("  {kind}: {name:?}, kind {}", n.AllocationType.0));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Parts of the window to leave out, to find out which one a graphics card
+/// cannot cope with. None unless this is such a trial.
+pub fn trial() -> Option<&'static str> {
+    static LEFT_OUT: OnceLock<Option<String>> = OnceLock::new();
+    LEFT_OUT.get_or_init(|| std::env::var("IFS_TRIAL").ok()).as_deref()
+}
+
+pub fn leaves_out(part: &str) -> bool {
+    trial().is_some_and(|t| t.split(',').any(|t| t == part))
+}
+
+/// Called with every picture of the window during a trial.
+pub fn trial_step() {
+    static FRAMES: AtomicU32 = AtomicU32::new(0);
+    let n = FRAMES.fetch_add(1, SeqCst);
+    if n < 4 || n.is_power_of_two() {
+        note(&format!("window picture {n}"));
+    }
+    let long = if leaves_out("nothing") { 40 } else { 5 };
+    if BEGAN.get().is_some_and(|b| b.elapsed() > Duration::from_secs(long)) {
+        note("everything works");
+        end(0);
+    }
+}
+
+/// Open the window itself for some seconds, with one part after another left out.
+fn window_report(editor: &Path) -> String {
+    let mut text = String::new();
+    let folder = std::env::temp_dir().join(format!("ifs-trial-{}", std::process::id()));
+    for (left_out, about) in [("-", "as it is"), ("thumbs", "no small pictures"), ("view", "no large picture"), ("thumbs,view", "no pictures at all"), ("fine", "coarse large picture"), ("wait", "simple way to show pictures"), ("nothing", "with shadows, up to 40 seconds")] {
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut cmd = Command::new(editor);
+        cmd.args(["--graphics", System::DirectX.code()]).env("IFS_TRIAL", left_out).env("IFS_ANIMATOR_DATA", &folder);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let end = match wait(cmd) {
+            Some(e) if e.success() => "works".to_owned(),
+            Some(e) => format!("FAILED, {e}"),
+            None => "FAILED, it never ended".into(),
+        };
+        let said = std::fs::read_to_string(folder.join("graphics.log")).unwrap_or_default();
+        let said: String = said.lines().skip(2).map(|l| format!("{l}\n")).collect();
+        text += &format!("\n== window, {about}: {end}\n{said}");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+    text
 }
 
 const RESTARTS: &str = "IFS_RESTARTS";
@@ -414,12 +536,13 @@ pub fn restarts() -> u32 {
 }
 
 /// Start the program again, with another graphics system unless this one has
-/// worked for long. `device` tells why, where that is safe to ask.
-pub fn restart(device: Option<&wgpu::Device>) -> ! {
+/// worked for long.
+pub fn restart() -> ! {
     static ONCE: Mutex<()> = Mutex::new(());
     let _only = ONCE.lock();
-    if let Some(d) = device {
-        why(d);
+    why();
+    if trial().is_some() {
+        end(1);
     }
     let starting = SINCE.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     let early = BEGAN.get().is_none_or(|b| b.elapsed() < Duration::from_secs(120));
@@ -474,6 +597,9 @@ static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 /// Restart the program if it hangs while starting, or cannot go on by itself
 /// after the graphics card was lost.
 pub fn guard() {
+    if trial().is_some() {
+        keep_track();
+    }
     let _ = BEGAN.set(Instant::now());
     std::thread::spawn(|| {
         loop {
@@ -483,7 +609,7 @@ pub fn guard() {
                 note("the program hangs while starting");
             }
             if stuck || lost_for().is_some_and(|t| t > Duration::from_secs(8)) {
-                restart(None);
+                restart();
             }
         }
     });
