@@ -1,6 +1,6 @@
 ---
 name: 3d-ifs
-description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, random or blooming flower, kaleidoscope, solar system or planetarium, spirograph, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, tiny planet or clockwork, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .ifs or .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
+description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, random or blooming flower, kaleidoscope, solar system or planetarium, spirograph, 3D text, letters, numbers, names or greetings such as Happy New Year, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, tiny planet or clockwork, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .ifs or .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
 ---
 
 # 3D fractal scenes from plain English
@@ -29,6 +29,7 @@ ifs-render --kaleidoscope new --sheet -o k.png -o k.ifs      pieces falling betw
 ifs-render --planets new --sheet -o p.png -o p.ifs           suns, planets, moons, trails
 ifs-render --song song.mp3                                   length, tempo and loud parts of a song
 ifs-render --names                                           every name you can use
+ifs-render --fonts                                           fonts of this computer, for text
 ```
 
 **Flowers.** `--flower new` grows a random flower with real petals that opens from its
@@ -82,6 +83,7 @@ shrinks and travels with its parent; `takes_turn`, `takes_size` and `takes_moves
 and `lets_go` makes it happen slowly during one move. Any form can draw a glowing `tail`
 as it moves: comet tails, whole paths, string art or echoes. With `glow`, a dark
 background and a turning parent this turns a plain scene into light painting.
+`text` makes words of solid letters, each a copy of its own, and `says` in a move changes them.
 `becomes` in a move melts copies into another shape. `scatter` bursts them
 into dust that a later move gathers, also as another form. A `path` with `travel` in the
 moves makes a form fly along a curve, grow along it like a vine, or crawl like a snake.
@@ -127,6 +129,8 @@ X and Y lie flat and Z points up. The camera frames itself unless you give a `di
 | julia-flower | Folded, blooming petals from an equation |
 | julia-tower | Julia sets stacked in layers, animated constant |
 | bubble-world, hopf-fibration, lorenz-butterfly | Famous equations as structures |
+| new-year-2027 | Text: echoes in depth, a year that changes, a ring of words, fireworks |
+| words-of-words | A word written with small copies of itself, dust that gathers, new words |
 | mandelbulb-garden | An equation solid that grows on itself |
 
 The app's built-in scenes (`--list`) also work as a base: `"scene": "Fractal Tree"`

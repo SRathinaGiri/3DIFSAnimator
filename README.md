@@ -1,250 +1,166 @@
-# IFS Animator
+<h1 align="center">IFS Animator</h1>
 
-Design and animate 3D iterated function systems: take a shape, repeat it with a
-turn, a shift and a change of size, branch it into a fractal, mirror it, light it
-and turn the result into a video, a GIF, a stereo picture or a printable model.
+<p align="center">
+  <a href="https://github.com/SRathinaGiri/3DIFSAnimator/releases/latest"><img src="docs/hero.webp" width="100%" alt="IFS Animator: words, flowers, castles, planets and fractals in motion"></a>
+</p>
+
+<p align="center">
+  Take a shape. Repeat it with a turn, a step and a change of size, and it becomes a shell,
+  a flower, a castle or a galaxy.<br>Make it move, and save it as a video, a picture or a 3D print.
+</p>
 
 <p align="center">
   <a href="https://github.com/SRathinaGiri/3DIFSAnimator/releases/latest"><img src="docs/cards/download.png" width="32%" alt="Download for Windows"></a>
-  <a href="#describe-it-in-plain-english"><img src="docs/cards/plain-english.png" width="32%" alt="Describe a scene in plain English"></a>
-  <a href="#find-your-way-around"><img src="docs/cards/features.png" width="32%" alt="What it can do"></a>
-  <a href="#recipes"><img src="docs/cards/recipes.png" width="32%" alt="Recipes: a scene in a few lines of text"></a>
-  <a href="#build-it"><img src="docs/cards/build.png" width="32%" alt="Build it from source"></a>
-  <a href="https://github.com/SRathinaGiri/3DIFSAnimator/issues"><img src="docs/cards/ideas.png" width="32%" alt="Share an idea or report a problem"></a>
+  <a href="#features"><img src="docs/cards/features.png" width="32%" alt="Features"></a>
+  <a href="#first-steps"><img src="docs/cards/first-steps.png" width="32%" alt="First steps"></a>
+  <a href="#words-in-3d"><img src="docs/cards/words.png" width="32%" alt="Words in 3D"></a>
+  <a href="#gallery"><img src="docs/cards/gallery.png" width="32%" alt="Gallery"></a>
+  <a href="#say-it-in-english"><img src="docs/cards/plain-english.png" width="32%" alt="Say it in English"></a>
+  <a href="https://github.com/SRathinaGiri/3DIFSAnimator/releases"><img src="docs/cards/whats-new.png" width="32%" alt="What's new"></a>
+  <a href="https://github.com/SRathinaGiri/3DIFSAnimator/issues"><img src="docs/cards/ideas.png" width="32%" alt="Share an idea"></a>
+  <a href="#for-developers"><img src="docs/cards/build.png" width="32%" alt="For developers"></a>
 </p>
-
-![Twenty of the built-in scenes](docs/worlds.png)
-
-![The editor](docs/editor.png)
 
 ## Get it
 
-Download the Windows version from
-[Releases](https://github.com/SRathinaGiri/3DIFSAnimator/releases/latest), unzip it
-and start `ifs-animator.exe`. There is nothing to install. You need Windows 10 or 11
-and a graphics card with DirectX 12 or Vulkan. The program is not code-signed, so
-Windows may ask you to confirm the first start.
+1. Download the **windows-x64.zip** from [Releases](https://github.com/SRathinaGiri/3DIFSAnimator/releases/latest) and unzip it.
+2. Start `ifs-animator.exe`. There is nothing to install.
+3. If Windows asks, choose *More info*, then *Run anyway*. The program is free and not code-signed.
 
-It is a Rust rewrite of the Python/Qt
-[IFSAnimator](https://github.com/SRathinaGiri/IFSAnimator) and opens its projects.
+You need Windows 10 or 11 and a graphics card with DirectX 12 or Vulkan.
+To save **MP4 videos**, also get [ffmpeg](https://ffmpeg.org) and put `ffmpeg.exe` next to the
+program. GIFs, pictures and 3D models work without it.
 
-## Build it
+![The editor](docs/editor.png)
 
-You need [Rust](https://rustup.rs) 1.95 or newer and a graphics card with Vulkan,
-DirectX 12 or Metal.
+## First steps
 
-```
-cargo run --release
-```
+1. **Pick a scene.** Open the *Scenes* tab and click a picture, or press *Surprise me*.
+2. **Press Play**, or the space bar.
+3. **Make it yours.** Go down the tabs on the left and click other shapes, patterns, materials
+   and colours. Every little picture shows your own scene with that change.
+4. **Make it move.** Press *+ Move*, then turn, shift or scale with the coloured handles. The
+   program fills in everything between the two poses.
+5. **Press Export** for a video, a GIF, a picture or a model to print.
 
-The finished program is `target/release/ifs-animator.exe`. It is a single file
-that needs no Python and no installer. MP4, WebM and MOV export uses
-[ffmpeg](https://ffmpeg.org), found on the PATH or next to the program. Everything
-else works without it.
+Made a mistake? Ctrl+Z takes back every step. Tabs, effects and keys are all explained in
+**[the full guide](docs/guide.md)**.
 
-## Find your way around
+## Features
 
-| Tab | What you pick, by picture |
-| --- | --- |
-| Scenes | 35 finished animations, and *Surprise me* for a random one |
-| Random | A new flower, kaleidoscope or planetarium at every press, already animated |
-| Objects | Forms that grow on other forms, or stand beside them, each with its own iterations |
-| Shape | 38 solids, from cubes and gems to a petal, a skull, a mushroom, a turret, a Mandelbulb and a gyroid, or your own OBJ or STL file |
-| Pattern | 16 ways for each copy to follow the last, and 5 rules for how the step changes |
-| Fractal | Sierpinski, Menger, Jerusalem cube, Cantor dust, trees, Julia sets, sphere packings, Hopf rings, the Lorenz and other attractors, scattered fields, falling pieces, orbits, or your own branches |
-| Symmetry | Mirrors, rotations and the symmetries of the cube, the tetrahedron and the twelve-pointed star, up to 120 copies |
-| Warp | Curved transformations: twist, bend, swirl, inversion through a sphere, power maps, ripple and flow, on the whole form or at every step |
-| Material | 12 finishes, from wire and copper rods to crystal and hologram |
-| Colour | Palettes, spread by step, branch, mirror copy, height or distance |
-| Light | Four lights to drag on a plan or in the 3D view, real shadows and a ground |
-| View | Flat, side by side, over/under, anaglyph or interlaced, plus backdrop and fog |
+### ✨ Create
 
-Every thumbnail is drawn live from the scene you are working on. Point at one to
-see it turn.
+- **37 finished scenes** to play with, and *Surprise me* for a random one
+- **39 solids**, from cubes and gems to a skull, a mushroom, a Mandelbulb and solid letters, or your own OBJ or STL file
+- **16 patterns**, such as nautilus, helix, sunflower and staircase
+- **Fractals and famous equations**: Sierpinski, Menger, trees, Julia sets, sphere packings, Hopf rings, the Lorenz butterfly
+- **Objects on objects**: a shell on every pearl of a shell, level after level, in a family tree
+- **Words, names and numbers** in any font of your computer
+- **Random** flowers, kaleidoscopes and planetariums, new at every press
+- **Symmetry** with up to 120 mirrored copies, and **warps** that twist, bend, swirl and ripple
 
-**In the 3D view.** Drag to turn the scene, right-drag to move it, pinch or scroll to
-zoom. The ball in the corner turns it too, and a click on X, Y or Z looks from that
-side. Choose *Object* under the ball and dragging turns the chosen object instead;
-with a move selected, it turns during that move. The coloured
-handles move, turn or scale the step from one copy to the next. With *Custom Maps*
-chosen under Fractal, click a numbered branch and drag it.
+### 🎬 Animate
 
-![Objects growing on objects](docs/objects.png)
+- **Moves on a timeline**: set the poses, the program does the rest
+- **Melt** one shape into another, or one word into the next
+- **Scatter** into dust and **gather** again as something else
+- **Paths** to fly, grow or parade along, ready-made or drawn by you
+- **Dance to music**: bass, beat and voices of your own song move the scene
+- **Magnets** that pull, push, swirl or swell what comes near
+- **Waves** that run through the copies, and **trails**: tails, strings, echoes and whole paths
 
-**Objects.** The list is a family tree: whatever grows on an object sits right under it,
-joined by a line, and folds away with the arrow. The **+** on a row grows something on
-that object only: itself again, one level deeper, or another shape. The chosen row also
-has **−** and **+** for how many levels it grows on itself: a Nautilus on every pearl of a
-Nautilus, and again on those. **Add object** stands a form on its own, untouched by what
-grows elsewhere. Deleting an object takes what grows on it along, and asks first.
+### 💡 Light and look
 
-Choose the sides an object sprouts from, its size, its distance and how many copies carry
-one. *Grows on* moves it, with all that grows on it, to another object. Click an object in
-the 3D view, in the list or its number in a panel to edit it. Each has its own shape,
-pattern, fractal, symmetry, colours and moves on the timeline. The material and lights are
-shared.
+- **12 materials**, from wire and copper to crystal and hologram, and **21 palettes**
+- **Mirrors and glass** with real reflections and rainbows
+- **Real shadows**, a stage, and trails that light up what is near them
+- **Motion blur and lens blur** like a real camera
 
-What changes a parent changes everything on it, never the other way round. Untick
-**Follows parent** and the changes of all objects above stop there: the object only keeps
-its place on every copy, and what grows on it follows it alone. Or stop just one of them.
-Without *Turn* it stays upright like the cabins of a Ferris wheel, without *Size* it is
-equally big along a shrinking spiral, and without *Moves* it stays behind while its parent
-travels on. Its line in the tree is dashed. It can also follow at first and **slowly let
-go during a move**, then take hold again in a later one.
+### 💾 Share
 
-Every object can leave a glowing **trail** wherever it moves: a *Tail* that thins out like
-a comet's, a *Path* that keeps the whole way, *Strings* between neighbouring copies, or
-*Echoes*, fading pictures of itself. Set the length, width and shine for each object, and
-let the colours run along it. Hide the object to see only what it draws.
-
-Trails can **light up what is near them**: raise *Lights up* and every trail becomes a lamp
-in its own colour, shining on the forms, on the stage and in mirrors. *Make it night* turns
-the other lamps down so that it shows, and with shadows on, forms stand in its way.
+- **Videos** (MP4, WebM, MOV), **GIFs** and **pictures**, also with a transparent background
+- **Stereo 3D** for 3D glasses and TVs: side by side, over/under, red-cyan
+- **3D printing**: STL, OBJ and PLY
+- **Dark and light theme**, undo, autosave and earlier versions of your work
 
 ![Melting, dust, paths, magnets, mirrors, shadows, light from trails and music](docs/effects.jpg)
 
-Copies can **melt into another shape** during a move: choose the move on the timeline, then
-*Shape* on the right. A cube can become a sphere in one move and a star in the next, each
-object on its own, and with a wave the change runs through the copies.
+## Words in 3D
 
-They can also **scatter into dust and gather again**: choose *Scatter* for one move and
-*Gather* for a later one. The dust bursts out, swirls, blows away in the wind or falls like
-sand, and drifts until it is called back. Change the shape or the pattern in between, and it
-comes together as something else. What grows on an object goes along with it.
+Open the *Text* tab, type a name, a number or a greeting, and press *Turn this object into text*.
+Every letter is a solid form of its own, so all effects work on it.
 
-A form can also **follow a path**. In the Objects tab pick a ready-made curve (circle, figure
-eight, spiral, wave, loop, heart, knot, rose) or press *Draw your own* and draw it in the 3D
-view, flat on the ground or facing you. Drag its dots to bend it. The form then *flies* along
-it, *grows* along it copy by copy like a vine, or its copies follow each other in a *parade*,
-like a snake. Every object can have a path of its own, and with a trail it draws the curve in
-the air.
+- Any font on your computer, in any script it knows
+- Letters, one block, a ring of words, or words *written with* small stars, balls or other words
+- *Words become*: select a move, type the next word, and one melts into the other
 
-And everything can **dance to music**. Open the Music tab, choose a song (MP3, WAV, M4A,
-FLAC, OGG) and pick a ready-made dance: Heartbeat, Ripple, Equaliser, Dancer, Breathe or
-Fireworks. Or decide what follows what: the bass can make an object swell, the beat make it
-jump, the voices curl it and the cymbals change its colours. With *Ripple* the music runs
-through the copies one after another. You hear the song while playing, and exported videos
-have it too. *Fill the song* makes the animation as long as the song, and *End moves on
-beats* lines the moves up with it.
+![2026 becomes 2027, with fireworks and a ring of words](docs/new-year.jpg)
 
-Any object can be a **magnet** for the others. In the Objects tab choose what it does to
-the copies near it: *Pull* gathers them on its surface, *Push* makes them give way, *Swirl*
-sweeps them around it, *Face* turns them towards it like flowers to the sun, and *Swell*
-makes them grow. Send it along a path and it leaves its mark wherever it passes; hide it,
-and an unseen hand does the work. A magnet leaves alone what it grows on, what grows on it
-and other magnets. Every move can switch it on or off.
+For a greeting of your own, open the scene *New Year 2027* and change the words.
 
-Any object can also be a **mirror** or made of **glass**. In the Material tab, under *What
-it is made of*, pick Mirror or Glass for the chosen object. Real rays of light are followed:
-mirrors show each other and what lies behind the camera, and glass turns the scene upside
-down like a crystal ball. *Tint* dyes the light, *Bending* goes from water to diamond, and
-*Rainbow* splits light into its colours like a cut gem. *Studio* sets lamps around the scene
-that only mirrors and glass can see.
+![The Text tab](docs/text.png)
 
-**Real shadows** are in the Light tab. Solid forms then keep the light from each other, soft
-or sharp, and *Corners* darkens narrow places, which brings out the depth of a fractal.
-Coloured glass casts coloured shadows. Under *Ground* you can lay a round stage below the
-scene, or only its shadow on any background. *One strong light* makes shadows clearest.
+## Gallery
 
-A **wave** lets the copies move one after another instead of all at once: from the first
-to the last, from the last to the first, from the middle, or scattered. A turn then runs
-along a spiral like through a whip, children let go of their parent one by one, and a
-flower opens petal by petal. All copies arrive by the end of each move, so the poses on
-the timeline stay as they are; tick *Flows on* for a wave that never stops, in a loop.
+![Twenty of the built-in scenes](docs/worlds.png)
 
-An object can be there from the start or **grow in during a move**. Select the move on
-the timeline first and add the object, or choose under *When*. Start with a sphere, let
-Move 1 wind it into a spiral, and let the spiral grow on itself only in Move 2. It can
-shrink away again in a later move.
-
-**Random.** One press makes something that has never existed. Each one has a code that
-makes it again, and is an ordinary project to edit, save and export.
+**Random flowers.** Each has a code that makes it again.
 
 ![Thirty random flowers](docs/flowers.jpg)
 
-**Flowers** roll everything afresh: how many layers and the
-symmetry of each, the petals' outline, length, width, thickness, curl and ruffles, the
-angle from one petal to the next, and the colours, as shades of one, a pair, or many.
-Each flower opens from its bud, and can close again for a seamless loop. *Raise* opens
-and closes a layer, and the Shape tab forms its petals.
-
-![Random kaleidoscopes](docs/kaleidoscopes.jpg)
-
-**Kaleidoscopes** hold beads, strings, bands and Mobius strips between mirrors: round
-one axis like the toy, or meeting in a point so that the pattern covers a ball. Every
-360° of *Morph* tips the chamber to a random side. The pieces fall, bump into each other,
-settle and make a new pattern, always the same way for the same project.
-
-![Random planetariums](docs/planets.jpg)
-
-**Planets** have one to three suns, moons and rings, and travel on random ellipses at
-random angles and speeds, fastest near the sun. They can leave tails, draw their whole
-paths until the moons have made a spirograph, or stretch threads between two neighbours.
-360° of *Morph* brings everything back to its start.
-
-**On the timeline.** *Start* is the first pose and every *Move* leads to a new one.
-Click a pose to edit it in the 3D view, drag its right edge to make it longer, and
-use *Reverse* to come back to where you were.
-
-| Key | Does |
+| Random kaleidoscopes | Random planetariums |
 | --- | --- |
-| Space | Play or pause |
-| W, E, R | Move, turn, scale handles |
-| F | Fit the form in view |
-| Left, Right, Home, End | Step through frames |
-| Delete | Remove the selected move |
-| Ctrl+Z, Ctrl+Y | Undo, redo |
-| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+W | New, open, save, close |
-| Ctrl+E, Ctrl+, | Export, settings |
-| F11 | Full screen |
+| ![Random kaleidoscopes](docs/kaleidoscopes.jpg) | ![Random planetariums](docs/planets.jpg) |
 
-The program starts with a new project. *File > Continue last work* brings back what was
-open before, even if it was never saved, and *File > Earlier versions* keeps older states.
-These live in `%APPDATA%\IFS Animator`.
+## Say it in English
 
-| Fractals and equations | Curved transformations |
-| --- | --- |
-| ![Fractal tab](docs/fractals.png) | ![Warp tab](docs/warp.png) |
-
-**Famous equations.** *Morph* on the timeline carries a Julia set, an attractor, the
-Hopf rings or a warp through its shapes. A Julia set can also be stacked in layers,
-each with a slightly different constant.
-
-## Describe it in plain English
-
-`plugin/` is a plugin for [Claude Code](https://claude.com/claude-code) that turns a
-sentence into a finished scene. In Claude Code:
+No clicking at all: tell [Claude Code](https://claude.com/claude-code) what you want to see. Add
+the plugin once,
 
 ```
 /plugin marketplace add SRathinaGiri/3DIFSAnimator
 /plugin install ifs-animator@ifs-animator
 ```
 
-and ask, for example, *"make a glowing coral reef that sways, as a video"*. Claude
-writes a recipe, looks at the result, improves it, and saves the video and a project
-to open here. It needs Windows and a graphics card. On other systems, build
-`ifs-render` and put it on the PATH. The same skill is a single file, `3d-ifs.skill`,
-under Releases. After changing the renderer, run `tools/pack-plugin.ps1`.
+then ask, for example:
 
-## Recipes
+> *Make a glowing coral reef that sways, as a video.*
+>
+> *Write "Happy Birthday Maya" in gold letters that burst into dust.*
 
-A recipe is a short project file with shortcuts, checked strictly so that a typo is
-an error with suggestions. The files in [`recipes/`](recipes/) are built-in scenes
-and make good starting points. The format is described in
-[`recipe.md`](plugin/skills/3d-ifs/references/recipe.md).
+You get the video and a project to open and change in the program. The same skill is one file,
+`3d-ifs.skill`, under [Releases](https://github.com/SRathinaGiri/3DIFSAnimator/releases/latest). It needs Windows and a graphics card.
+
+## Good to know
+
+- **Slow export?** Mirrors, glass, shadows and camera blur take the longest. Try a smaller picture first.
+- **Sharing a project with words?** The other computer needs the same font, or it uses a plain one.
+- **Projects** are `.ifs` files. Older `.json` projects, also from the earlier
+  [Qt version](https://github.com/SRathinaGiri/IFSAnimator), still open. The Qt version cannot
+  fully read files saved here, so keep a copy if you still use it.
+- **Found a problem or have an idea?** [Tell us here](https://github.com/SRathinaGiri/3DIFSAnimator/issues).
+
+## For developers
+
+<details>
+<summary><b>Build it, command line, recipes and code</b> (click to open)</summary>
+
+### Build it
+
+You need [Rust](https://rustup.rs) 1.95 or newer and a graphics card with Vulkan, DirectX 12 or
+Metal.
 
 ```
-ifs-render --recipe recipes/ice-castle.json --sheet -o sheet.png
-ifs-render --recipe recipes/ice-castle.json -o castle.mp4 -o castle.ifs
+cargo run --release
 ```
 
-## Export
+The finished program is `target/release/ifs-animator.exe`, a single file. MP4, WebM and MOV export
+uses ffmpeg, found on the PATH or next to the program. `cargo test` checks the maths, the file
+format and, on a machine with a GPU, the rendered pixels.
 
-PNG, PNG sequence, GIF, MP4 (H.264 or H.265), WebM and MOV (ProRes 4444), with
-optional music and, where the format allows, a transparent background. STL, OBJ and
-PLY save the geometry of the current frame.
+### Command line
 
-`ifs-render` does the same without a window:
+`ifs-render` saves the same files as the *Export* button, without a window:
 
 ```
 ifs-render --list
@@ -255,52 +171,23 @@ ifs-render --kaleidoscope new --mirrors ball -o kaleidoscope.mp4
 ifs-render --planets new --trails spirograph -o planets.mp4
 ```
 
-### Motion blur and lens blur
+### Recipes
 
-Under *View*, **Camera blur** gives exports the softness of a real camera. *Motion blur*
-smears whatever moves (0.5 is what films use). *Lens blur* softens what is nearer or
-farther than the *Focus* and turns bright points into glowing discs; a button focuses on
-the chosen object. Every frame is then blended from many pictures, 48 unless you change
-it, so exports take longer. The 3D view shows a quick version while you edit, and playing
-there stays sharp.
+A recipe is a short project file with shortcuts, checked strictly so that a typo is an error with
+suggestions. The files in [`recipes/`](recipes/) are built-in scenes and make good starting
+points. The format is described in [`recipe.md`](plugin/skills/3d-ifs/references/recipe.md).
 
-## Light or dark
+```
+ifs-render --recipe recipes/ice-castle.json --sheet -o sheet.png
+ifs-render --recipe recipes/ice-castle.json -o castle.mp4 -o castle.ifs
+```
 
-![The light theme](docs/light.png)
+### The plugin
 
-*Settings* has a dark look, a light look, and one that follows the system. The
-choice is remembered, and your pictures and videos stay the same. The window opens
-filling the screen; F11 switches full screen on and off.
+`plugin/` holds the Claude Code plugin with a copy of `ifs-render`. After changing the renderer, run
+`tools/pack-plugin.ps1`. On other systems than Windows, build `ifs-render` and put it on the PATH.
 
-## Settings
-
-*Settings* in the toolbar holds the folders for projects and exports, the export format,
-3D layout, picture size, frames per second and quality that new projects start with, the
-theme, and whether the program starts with a new project or the last one. Choices made
-while working are remembered as the new defaults; turn off *Remember what I choose while
-working* to keep them fixed. A saved project keeps its own.
-
-## Project files
-
-Projects are saved as `.ifs` files, which are plain JSON inside. Older `.json` projects
-open as before. In *Settings*, *Open .ifs files with this program* makes them open with a
-double-click in Windows, for your account only; the same button takes it back.
-
-## Projects from the Qt version
-
-Open them with *File > Open* or drop them on the window. Saving writes the new
-format, which the Qt version cannot fully read, so keep a copy if you still use it.
-One difference is deliberate: bright wire keeps the hue you picked, where the Qt
-version washed it out towards white.
-
-## Limits
-
-A scene draws at most 400,000 copies or 12 million triangles. Past that, depth or
-copies are reduced and the view says so. Large objects are trimmed first, losing
-their smallest copies. A scene holds up to 12 objects. Curved shapes get fewer facets when there
-are thousands of copies.
-
-## Code
+### Code
 
 | Path | Holds |
 | --- | --- |
@@ -308,6 +195,7 @@ are thousands of copies.
 | `src/ifs.rs` | Copies, fractal branches and symmetry |
 | `src/equations.rs` | Julia sets, attractors, packings, fields and warps |
 | `src/mesh.rs`, `src/figures.rs` | Shapes and mesh import |
+| `src/letters.rs` | Fonts, and words as solid letters |
 | `src/timeline.rs` | Easing and poses over time |
 | `src/render/` | GPU renderer and shaders |
 | `src/export.rs`, `src/mesh_export.rs` | Video, image and model files |
@@ -321,9 +209,10 @@ are thousands of copies.
 | `src/presets.rs` | Scenes, patterns, materials and palettes |
 | `src/ui/` | The editor |
 
-`cargo test` checks the maths, the file format and, on a machine with a GPU, the
-rendered pixels.
+</details>
 
-MIT licensed, see [LICENSE](LICENSE). The skull, ten palettes and the ideas for
-several worlds come from [Delirium](https://github.com/snicker02/Delirium) by Brad Stefanov (MIT), see
+## Licence
+
+Free under the [MIT licence](LICENSE). The skull, ten palettes and the ideas for several worlds come
+from [Delirium](https://github.com/snicker02/Delirium) by Brad Stefanov (MIT), see
 [THIRD-PARTY.md](THIRD-PARTY.md).

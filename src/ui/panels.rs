@@ -28,6 +28,7 @@ fn equation_note(kind: StructureKind) -> &'static str {
         StructureKind::Hopf => "Circles that are all linked, seen from the fourth dimension. Morph turns them through it.",
         StructureKind::Falling => "Pieces that tumble between the mirrors of the Symmetry tab. Every 360° of Morph tips them over once: they fall, settle and make a new pattern.",
         StructureKind::Orbits => "Suns, planets and moons on random orbits. Morph is their clock: after 360° everything is back where it began. Each object shows one part of them.",
+        StructureKind::Writing => "Copies that write words. The Text tab says which, and in what font.",
         StructureKind::Field => "Upright copies scattered over the ground, like seeds in a sunflower. For forests, cities and crowds.",
         _ => "One endless path that never repeats. Morph makes the copies flow along it.",
     }
@@ -96,6 +97,7 @@ impl App {
         if self.tab.edits_object() {
             self.object_chips(ui);
             self.focused(|app| app.tab_body(ui));
+            self.settle_text();
         } else {
             self.tab_body(ui);
         }
@@ -108,6 +110,7 @@ impl App {
             Tab::Random => self.random_tab(ui),
             Tab::Objects => self.objects_tab(ui),
             Tab::Shape => self.shape_tab(ui),
+            Tab::Text => self.text_tab(ui),
             Tab::Pattern => self.pattern_tab(ui),
             Tab::Fractal => self.fractal_tab(ui),
             Tab::Symmetry => self.symmetry_tab(ui),
@@ -164,6 +167,7 @@ impl App {
             let make = || {
                 let mut p = Project::default();
                 p.shape.kind = kind;
+                p.shape.text.says = "Abc".into();
                 // A petal lies flat, so tip it towards the viewer.
                 let raise = if kind == ShapeKind::Petal { -60.0 } else { 0.0 };
                 p.transform = Transform { iterations: 1.0, raise, ..Transform::default() };
@@ -179,6 +183,7 @@ impl App {
 
     fn shape_tab(&mut self, ui: &mut Ui) {
         if let Some(kind) = self.shape_tiles(ui, Some(self.project.shape.kind)) {
+            self.texted = kind == ShapeKind::Text && !self.project.writes(0);
             self.project.shape.kind = kind;
         }
         let custom = self.project.shape.kind == ShapeKind::Custom;
@@ -289,6 +294,7 @@ impl App {
             let selected = self.project.shape.structure == kind;
             if self.scene_tile(ui, size, &format!("fractal{i}"), kind.label().trim_end_matches(" Tetrahedron").trim_end_matches(" Attractor").trim_end_matches(" Spheres"), selected, sig, "", make) {
                 let first = self.project.shape.structure == StructureKind::None;
+                self.texted = kind == StructureKind::Writing && !self.project.writes(0);
                 self.project.shape.structure = kind;
                 self.project.join();
                 if kind == StructureKind::Custom && self.project.shape.maps.is_empty() {
@@ -309,7 +315,7 @@ impl App {
             return;
         }
         let mut depth = self.project.shape.structure_depth as f32;
-        if slider_with(ui, match self.project.shape.structure { StructureKind::Falling => "Pieces", StructureKind::Orbits => "Planets", _ => "Depth" }, &mut depth, 3.0, "Generations of branching, or how finely an equation is traced. For falling pieces, 8 to each step.", |v| Slider::new(v, 1.0..=12.0).integer()) {
+        if slider_with(ui, match self.project.shape.structure { StructureKind::Falling => "Pieces", StructureKind::Orbits => "Planets", StructureKind::Writing => "Pieces", _ => "Depth" }, &mut depth, 3.0, "Generations of branching, or how finely an equation is traced. For falling pieces, 8 to each step.", |v| Slider::new(v, 1.0..=12.0).integer()) {
             self.project.shape.structure_depth = depth as i32;
         }
         let t = &mut self.project.transform;

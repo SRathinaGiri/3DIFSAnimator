@@ -42,6 +42,8 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("by", labels!(PathWay)),
         ("face", labels!(PathFace)),
         ("curve", labels!(PathCurve)),
+        ("cut", labels!(LetterCut)),
+        ("align", labels!(LineUp)),
     ]
 }
 
@@ -248,6 +250,14 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
             _ => drop(patch.insert(key, value)),
         }
     }
+    if patch.get("shape").is_some_and(|s| s.get("text").is_some()) {
+        // Words are read from the front.
+        let c = patch.entry("camera").or_insert(json!({}));
+        if let Some(c) = c.as_object_mut() {
+            c.entry("azimuth").or_insert(json!(-72));
+            c.entry("elevation").or_insert(json!(10));
+        }
+    }
     let mut patch = Value::Object(patch);
     colors(&mut patch);
     let mut full = serde_json::to_value(&base).expect("project serialises");
@@ -402,6 +412,15 @@ fn shape(mut v: Value) -> Value {
         v = json!({ "type": v });
     }
     if let Some(o) = v.as_object_mut() {
+        if let Some(t) = o.get_mut("text") {
+            if t.is_string() {
+                *t = json!({ "says": t });
+            }
+            let written = o.get("structure").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("writing"));
+            if !written {
+                o.entry("type").or_insert(json!("Text"));
+            }
+        }
         if let Some(t) = o.get_mut("tail").filter(|t| t.is_string()) {
             *t = json!({ "style": t });
         }
@@ -624,6 +643,9 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 *f = json!(name);
             }
         }
+        (Value::String(_), Value::String(new)) if !new.is_empty() && at.ends_with(".says") && !at.ends_with(".text.says") && !at.starts_with("moves[") => {
+            notes.error(at, "belongs in the transform of a move; what it says at first is \"text\" in the shape");
+        }
         // "parent": null stands alone, a number grows on that object.
         (f, p) if at.ends_with(".parent") => {
             if p.is_null() || p.is_u64() { *f = p.clone() } else { notes.error(at, "needs 0 for the main form, 1 for the first object, or null to stand alone") }
@@ -720,6 +742,12 @@ fn idle(notes: &mut Notes, p: &Project) {
         }
         if s.warp == Warp::None && !crate::equations::morphs(s.structure) && ever(|t| t.morph) {
             notes.warnings.push(format!("{at}.morph does nothing without a warp or an equation structure"));
+        }
+        if moves().any(|t| !t.says.is_empty()) && !p.writes(n) {
+            notes.warnings.push(format!("{at}.says does nothing for a form that is no text; give it \"text\", or the structure Writing"));
+        }
+        if p.writes(n) && !s.text.font.is_empty() && !crate::letters::families().iter().any(|f| f.eq_ignore_ascii_case(&s.text.font)) {
+            notes.warnings.push(format!("this computer has no font named \"{}\", so another one is used; --fonts lists them", s.text.font));
         }
         let apart = |o: usize| {
             let r = p.shape_of(o);
@@ -829,8 +857,8 @@ mod tests {
         assert_eq!((soft.project.view.blur.motion, soft.project.view.blur.samples, soft.warnings.len()), (0.5, 48, 0));
         assert_eq!(cook(r#"{"blur": {"motion": 0.5}}"#).unwrap().warnings.len(), 1);
         let c = cook(r#"{"shape": "Cube", "objects": [{}], "moves": [{"transform": {"becomes": "sphere"}}, {}, {"transform": {"becomes": "star"}, "objects": [{"becomes": "gem"}]}]}"#).unwrap().project;
-        assert_eq!(c.forms_of(0), [ShapeKind::Cube, ShapeKind::Sphere, ShapeKind::Star]);
-        assert_eq!(c.forms_of(1)[1..], [ShapeKind::Gem]);
+        assert_eq!(c.forms_of(0).iter().map(|s| s.kind).collect::<Vec<_>>(), [ShapeKind::Cube, ShapeKind::Sphere, ShapeKind::Star]);
+        assert_eq!(c.forms_of(1)[1].kind, ShapeKind::Gem);
         assert!(cook(r#"{"transform": {"becomes": "Star"}}"#).unwrap_err().contains("a move"));
         assert!(cook(r#"{"moves": [{"transform": {"becomes": "Blob"}}]}"#).unwrap_err().contains("Blob"));
         let c = cook(r#"{"shape": {"type": "Cube", "scatter": "swirl"}, "objects": [{}, {"takes_moves": false}], "moves": [{"transform": {"scatter": 1}}, {"transform": {"scatter": -1}}]}"#).unwrap();
@@ -937,5 +965,22 @@ mod tests {
         // A whole project is also a recipe.
         let whole = crate::presets::starter("Flower Worlds").unwrap();
         assert_eq!(cook(&whole.to_json()).unwrap().project, whole);
+    }
+
+    #[test]
+    fn words_in_recipes() {
+        let c = cook(r#"{"shape": {"text": "2026", "size": 5}, "moves": [{"transform": {"says": "2027"}}, {"transform": {"becomes": "star"}}], "objects": [{"shape": {"type": "gem", "structure": "writing", "text": {"says": "Hi", "align": "left"}}}]}"#).unwrap();
+        let p = c.project;
+        assert_eq!((p.shape.kind, p.shape.text.says.as_str(), p.camera.azimuth), (ShapeKind::Text, "2026", -72.0));
+        let forms: Vec<_> = p.forms_of(0).iter().map(|s| (s.kind, s.says.text())).collect();
+        assert_eq!(forms, [(ShapeKind::Text, "2026"), (ShapeKind::Text, "2027"), (ShapeKind::Star, "2027")]);
+        let o = &p.objects[0].shape;
+        assert_eq!((o.kind, o.structure, o.text.align), (ShapeKind::Gem, StructureKind::Writing, LineUp::Left));
+        // Saved and opened again, it says the same.
+        let again: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(again == p);
+        assert!(cook(r#"{"transform": {"says": "x"}}"#).unwrap_err().contains("a move"));
+        assert!(cook(r#"{"moves": [{"transform": {"says": "x"}}]}"#).unwrap().warnings.iter().any(|w| w.contains("no text")));
+        assert!(cook(r#"{"shape": {"text": {"says": "x", "font": "No Such Font"}}}"#).unwrap().warnings.iter().any(|w| w.contains("No Such Font")));
     }
 }

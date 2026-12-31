@@ -4,6 +4,7 @@
 //! only the matrices are ever recomputed; the GPU repeats the mesh.
 
 use crate::equations;
+use crate::letters::{self, Crowd, Words};
 use crate::magnet;
 use crate::path::Track;
 use crate::project::*;
@@ -50,14 +51,155 @@ pub struct Group {
     pub end: usize,
 }
 
+/// A shape and, if that is a text, what it says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Face {
+    pub kind: ShapeKind,
+    pub says: Words,
+    /// A single letter, as large as in its line.
+    pub letter: bool,
+}
+
+impl Face {
+    fn plain(kind: ShapeKind) -> Self {
+        Self { kind, says: Words::NONE, letter: false }
+    }
+
+    /// The shape to build a mesh from.
+    pub fn shape(&self, of: &Shape) -> Shape {
+        let mut s = Shape { kind: self.kind, ..of.clone() };
+        if self.kind == ShapeKind::Text {
+            s.text.says = self.says.text().into();
+            s.text.cut = if self.letter { LetterCut::Letters } else { LetterCut::Whole };
+        }
+        s
+    }
+}
+
+/// One stage of an object, letter by letter.
+struct Scene {
+    /// Nothing for a blank.
+    faces: Vec<Option<Face>>,
+    /// Place and size of each letter, for a shape of size 1.
+    spots: Vec<(Vec3, f32)>,
+}
+
+/// Who plays the part of each copy, all through the animation. Shapes other
+/// than text have a single letter: themselves.
+struct Cast {
+    cut: LetterCut,
+    scenes: Vec<Scene>,
+}
+
+impl Cast {
+    fn of(p: &Project, n: usize) -> Self {
+        let l = &p.shape_of(n).text;
+        let mut cut = LetterCut::Whole;
+        let mut scenes: Vec<Scene> = vec![];
+        for stage in p.forms_of(n) {
+            let scene = match scenes.last() {
+                _ if stage.kind == ShapeKind::Text => {
+                    let set = letters::layout(l, stage.says);
+                    let face = |c: &letters::Letter| (!c.gap).then_some(Face { kind: stage.kind, says: c.text, letter: true });
+                    match l.cut {
+                        LetterCut::Whole => Scene { faces: vec![(!set.letters.is_empty()).then_some(Face { kind: stage.kind, says: stage.says, letter: false })], spots: vec![(Vec3::ZERO, 1.0)] },
+                        LetterCut::Letters => {
+                            cut = l.cut;
+                            let k = set.scale(l.thick);
+                            let (faces, spots) = set.letters.iter().filter(|c| !c.gap).map(|c| (face(c), (vec3(c.at.x - set.middle.x, 0.0, c.at.y - set.middle.y) * k, k))).unzip();
+                            Scene { faces, spots }
+                        }
+                        LetterCut::Turns => {
+                            cut = l.cut;
+                            let faces: Vec<_> = set.letters.iter().map(face).collect();
+                            Scene { spots: vec![(Vec3::ZERO, LETTER); faces.len()], faces }
+                        }
+                    }
+                }
+                // Every letter of a text turns into the shape that follows.
+                Some(last) => Scene { faces: last.faces.iter().map(|f| f.map(|_| Face::plain(stage.kind))).collect(), spots: last.spots.clone() },
+                None => Scene { faces: vec![Some(Face::plain(stage.kind))], spots: vec![(Vec3::ZERO, 1.0)] },
+            };
+            scenes.push(scene);
+        }
+        Self { cut, scenes }
+    }
+
+    /// How many letters stand side by side in every copy.
+    fn count(&self) -> usize {
+        if self.cut == LetterCut::Letters { self.scenes.iter().map(|s| s.faces.len()).max().unwrap_or(1).max(1) } else { 1 }
+    }
+
+    /// The scene before a place along the stages, the one after, and how far on.
+    fn between(&self, form: f32) -> (usize, usize, f32) {
+        let last = self.scenes.len() - 1;
+        let form = form.clamp(0.0, last as f32);
+        let k = (form as usize).min(last.saturating_sub(1));
+        (k, (k + 1).min(last), form - k as f32)
+    }
+
+    fn role(&self, scene: usize, letter: usize) -> Option<(Face, Vec3, f32)> {
+        let s = &self.scenes[scene];
+        let i = if self.cut == LetterCut::Turns { letter % s.faces.len().max(1) } else { letter };
+        let (at, size) = *s.spots.get(i)?;
+        Some(((*s.faces.get(i)?)?, at, size))
+    }
+
+    /// Place and size of a letter, if it is there.
+    fn spot(&self, form: f32, letter: usize) -> Option<(Vec3, f32)> {
+        let (a, b, t) = self.between(form);
+        let (p, r, q, s) = match (self.role(a, letter), self.role(b, letter)) {
+            (Some(a), Some(b)) => (a.1, a.2, b.1, b.2),
+            (Some(a), None) => (a.1, a.2, a.1, 0.0),
+            (None, Some(b)) => (b.1, 0.0, b.1, b.2),
+            (None, None) => return None,
+        };
+        let size = r + (s - r) * t;
+        (size > 1e-4).then_some((p.lerp(q, t), size))
+    }
+
+    /// Where in its line a letter is, from 0 to 1.
+    fn along(&self, form: f32, letter: usize) -> f32 {
+        let (a, b, t) = self.between(form);
+        let part = |s: usize| (letter as f32 / self.scenes[s].faces.len().saturating_sub(1).max(1) as f32).min(1.0);
+        part(a) + (part(b) - part(a)) * t
+    }
+
+    /// What a letter is before and after a change.
+    fn faces(&self, scene: usize, letter: usize) -> Option<(Face, Face)> {
+        let next = (scene + 1).min(self.scenes.len() - 1);
+        match (self.role(scene, letter), self.role(next, letter)) {
+            (Some(a), Some(b)) => Some((a.0, b.0)),
+            (Some(a), None) | (None, Some(a)) => Some((a.0, a.0)),
+            (None, None) => None,
+        }
+    }
+
+    /// The letters that differ from one another in a scene and the next one.
+    fn letters(&self, scene: usize) -> usize {
+        let long = |i: usize| self.scenes[i].faces.len().max(1);
+        let (a, b) = (long(scene), long((scene + 1).min(self.scenes.len() - 1)));
+        if self.cut != LetterCut::Turns || a == b {
+            return a.max(b);
+        }
+        (1..=b).map(|k| a * k).find(|n| n % b == 0).unwrap_or(a * b).min(MAX_ITERATIONS as usize)
+    }
+}
+
+/// The most meshes that may melt into one another.
+const MOST_LOOKS: usize = 160;
+
+/// Size of a letter that has a copy to itself, so that wide ones fit as well.
+const LETTER: f32 = 0.75;
+
 /// A mesh that copies may be drawn with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshLook {
     /// The object, or one past the last for the pieces of tails.
     pub object: usize,
-    pub kind: ShapeKind,
-    /// The shape it can melt half way into.
-    pub into: Option<ShapeKind>,
+    pub face: Face,
+    /// The one it can melt half way into.
+    pub into: Option<Face>,
     /// Made of small pieces that can fly apart.
     pub broken: bool,
 }
@@ -66,13 +208,21 @@ pub struct MeshLook {
 /// whatever the objects melt through.
 pub fn looks(p: &Project) -> Vec<MeshLook> {
     let objects = p.objects.len() + 1;
-    let mut all: Vec<MeshLook> = (0..objects).map(|n| MeshLook { object: n, kind: p.shape_of(n).kind, into: None, broken: false }).collect();
-    all.push(MeshLook { object: objects, kind: tails::thread().kind, into: None, broken: false });
-    for object in 0..objects {
-        for w in p.forms_of(object).windows(2).filter(|w| w[0] != w[1]) {
-            for look in [MeshLook { object, kind: w[1], into: None, broken: false }, MeshLook { object, kind: w[0], into: Some(w[1]), broken: false }, MeshLook { object, kind: w[1], into: Some(w[0]), broken: false }] {
-                if !all.contains(&look) {
-                    all.push(look);
+    let casts: Vec<Cast> = (0..objects).map(|n| Cast::of(p, n)).collect();
+    let still = |object: usize, face: Face| MeshLook { object, face, into: None, broken: false };
+    let first = |c: &Cast| c.scenes[0].faces.iter().flatten().next().copied().unwrap_or(Face::plain(ShapeKind::Cube));
+    let mut all: Vec<MeshLook> = casts.iter().enumerate().map(|(n, c)| still(n, first(c))).collect();
+    all.push(still(objects, Face::plain(tails::thread().kind)));
+    for (object, cast) in casts.iter().enumerate() {
+        for scene in 0..cast.scenes.len() {
+            for (a, b) in (0..cast.letters(scene)).filter_map(|i| cast.faces(scene, i)) {
+                let melting = [MeshLook { into: Some(b), ..still(object, a) }, MeshLook { into: Some(a), ..still(object, b) }];
+                // Beyond some hundred, letters are swapped rather than melted.
+                let melts = a != b && all.len() < MOST_LOOKS;
+                for look in [still(object, a), still(object, b)].into_iter().chain(melting.into_iter().filter(|_| melts)) {
+                    if !all.contains(&look) {
+                        all.push(look);
+                    }
                 }
             }
         }
@@ -84,15 +234,15 @@ pub fn looks(p: &Project) -> Vec<MeshLook> {
     all
 }
 
-/// The mesh for a place along the shapes of an object, and how far it melted.
-fn look_at(looks: &[MeshLook], object: usize, forms: &[ShapeKind], form: f32, scattered: bool) -> (usize, f32) {
-    let last = forms.len() - 1;
-    let form = form.clamp(0.0, last as f32);
-    let k = (form as usize).min(last.saturating_sub(1));
-    let (a, b, t) = (forms[k], forms[(k + 1).min(last)], form - k as f32);
-    let (kind, into, melted) = if t < 0.5 { (a, b, 2.0 * t) } else { (b, a, 2.0 - 2.0 * t) };
+/// The mesh for a letter at a place along the stages of an object, and how far
+/// it has melted.
+fn look_at(looks: &[MeshLook], object: usize, cast: &Cast, letter: usize, form: f32, scattered: bool) -> (usize, f32) {
+    let (k, _, t) = cast.between(form);
+    let Some((a, b)) = cast.faces(k, letter) else { return (object, 0.0) };
+    let (face, into, melted) = if t < 0.5 { (a, b, 2.0 * t) } else { (b, a, 2.0 - 2.0 * t) };
     let into = (a != b && melted > 1e-4).then_some(into);
-    let mesh = looks.iter().position(|l| *l == MeshLook { object, kind, into, broken: scattered && into.is_none() }).unwrap_or(object);
+    let find = |into: Option<Face>| looks.iter().position(|l| *l == MeshLook { object, face, into, broken: scattered && into.is_none() });
+    let Some(mesh) = find(into) else { return (find(None).unwrap_or(object), 0.0) };
     (mesh, if into.is_some() { melted } else { 0.0 })
 }
 
@@ -181,7 +331,8 @@ pub fn structure_maps(kind: StructureKind, custom: &[IfsMap]) -> Vec<IfsMap> {
         | StructureKind::Halvorsen
         | StructureKind::Field
         | StructureKind::Falling
-        | StructureKind::Orbits => vec![],
+        | StructureKind::Orbits
+        | StructureKind::Writing => vec![],
     }
 }
 
@@ -329,14 +480,48 @@ fn gradient(colors: [Rgb; 3], t: f32) -> Vec3 {
     if t <= 0.5 { l.lerp(c, t * 2.0) } else { c.lerp(r, t * 2.0 - 1.0) }
 }
 
-fn half_size(s: &Shape) -> Vec3 {
-    vec3(s.size_x, s.size_y, s.size_z) * 0.5
+/// Half the box of a whole shape, all letters of a text together.
+pub fn half_size(s: &Shape) -> Vec3 {
+    let half = vec3(s.size_x, s.size_y, s.size_z) * 0.5;
+    match s.text.cut {
+        _ if s.kind != ShapeKind::Text => half,
+        LetterCut::Turns => half_of_copy(s) * LETTER,
+        _ => half * letters::layout(&s.text, Words::new(&s.text.says)).proportions(s.text.thick),
+    }
+}
+
+/// Half the box around a mesh that is drawn.
+pub fn half_of_look(p: &Project, look: &MeshLook) -> Vec3 {
+    if look.object > p.objects.len() {
+        return Vec3::splat(0.5);
+    }
+    let s = p.shape_of(look.object);
+    let half = vec3(s.size_x, s.size_y, s.size_z) * 0.5;
+    if look.face.kind != ShapeKind::Text {
+        return half;
+    }
+    let set = letters::layout(&s.text, look.face.says);
+    if !look.face.letter {
+        return half * set.proportions(s.text.thick);
+    }
+    half * vec3(set.size.x, s.text.thick, set.size.y + 2.0 * (set.middle.y - 0.5).abs())
+}
+
+/// Half the box around the mesh of one copy, before it is placed.
+pub fn half_of_copy(s: &Shape) -> Vec3 {
+    if s.kind != ShapeKind::Text || s.text.cut == LetterCut::Whole {
+        return half_size(s);
+    }
+    vec3(s.size_x * 0.85, s.size_y * s.text.thick, s.size_z) * 0.5
 }
 
 /// Everything one object repeats, before it is placed in the scene.
 struct Form {
     /// Copies of an equation structure, instead of maps.
     cloud: Option<Arc<equations::Cloud>>,
+    /// Pieces that write a text, which `cloud` then shows at one moment.
+    crowd: Option<Arc<Crowd>>,
+    cast: Arc<Cast>,
     maps: Vec<Affine3A>,
     folds: Vec<Mat3A>,
     keep: bool,
@@ -345,23 +530,52 @@ struct Form {
 }
 
 impl Form {
-    fn new(shape: &Shape, tr: &Transform) -> Self {
+    fn new(p: &Project, n: usize, tr: &Transform) -> Self {
+        let shape = p.shape_of(n);
         let half = half_size(shape);
         let maps: Vec<Affine3A> =
             structure_maps(shape.structure, &shape.maps).iter().map(|m| map_affine(m, half, tr.twist, tr.spread)).collect();
-        Self {
+        let mut made = Self {
             folds: fold_matrices(shape.fold_mode, shape.fold_count),
             keep: keeps_levels(shape),
-            cloud: equations::is_equation(shape.structure).then(|| equations::cloud(shape, tr, shape.structure_depth, 0)),
+            cloud: None,
+            crowd: None,
+            cast: Arc::new(Cast::of(p, n)),
             depth: if maps.is_empty() && !equations::is_equation(shape.structure) { 0 } else { shape.structure_depth.max(1) as u32 },
             iterations: (tr.iterations.clamp(1.0, MAX_ITERATIONS as f32) - 1e-4).ceil().max(1.0) as usize,
             maps,
+        };
+        made.fill(p, n, tr);
+        made
+    }
+
+    /// Work out the copies of an equation or a text for the current depth.
+    fn fill(&mut self, p: &Project, n: usize, tr: &Transform) {
+        let shape = p.shape_of(n);
+        if shape.structure == StructureKind::Writing {
+            let mut texts: Vec<Words> = p.forms_of(n).iter().map(|s| s.says).collect();
+            if texts.iter().all(|t| *t == texts[0]) {
+                texts.truncate(1);
+            }
+            let half = half_size(shape) / vec3(shape.size_x, shape.size_y, shape.size_z);
+            let crowd = letters::crowd(&shape.text, &texts, self.depth as i32, half.z / half.x);
+            let place = |((at, size), along): ((Vec3, f32), &f32)| (Affine3A { matrix3: Mat3A::IDENTITY * size, translation: at.into() }, *along);
+            self.cloud = Some(Arc::new(crowd.at(tr.form).zip(&crowd.along).map(place).collect()));
+            self.crowd = Some(crowd);
+        } else if equations::is_equation(shape.structure) {
+            self.cloud = Some(equations::cloud(shape, tr, self.depth as i32, 0));
         }
+    }
+
+    /// What a letter does to the copy it stands in for.
+    fn letter(&self, half: Vec3, form: f32, letter: usize) -> Option<Affine3A> {
+        let (at, size) = self.cast.spot(form, letter)?;
+        Some(Affine3A { matrix3: Mat3A::IDENTITY * size, translation: (at * half * 2.0).into() })
     }
 
     fn per_iteration(&self) -> usize {
         let branches = self.cloud.as_ref().map_or_else(|| branch_count(self.maps.len(), self.depth, self.keep), |c| c.len());
-        branches.saturating_mul(self.folds.len())
+        branches.saturating_mul(self.folds.len()).saturating_mul(self.cast.count())
     }
 
     fn count(&self) -> usize {
@@ -369,13 +583,11 @@ impl Form {
     }
 
     /// Give up depth first, then iterations.
-    fn trim(&mut self, budget: usize, shape: &Shape, tr: &Transform) -> bool {
+    fn trim(&mut self, budget: usize, p: &Project, n: usize, tr: &Transform) -> bool {
         let before = self.iterations;
         while self.depth > 1 && self.count() > budget {
             self.depth -= 1;
-            if self.cloud.is_some() {
-                self.cloud = Some(equations::cloud(shape, tr, self.depth as i32, 0));
-            }
+            self.fill(p, n, tr);
         }
         if self.count() > budget {
             self.iterations = (budget / self.per_iteration()).max(1);
@@ -399,8 +611,11 @@ impl Form {
     /// The same for the copies whose place in the running order is wanted.
     fn copies_of(&self, shape: &Shape, tr: &Transform, source: ColorSource, run: &Run, wanted: &dyn Fn(f32) -> bool) -> Vec<Part> {
         let spread_out = |cloud: &equations::Cloud| -> Vec<(Affine3A, f32)> {
-            let half = half_size(shape);
-            let half = if equations::moves(shape.structure) { Vec3::splat(half.max_element()) } else { half };
+            let half = match shape.structure {
+                k if equations::moves(k) => Vec3::splat(half_size(shape).max_element()),
+                StructureKind::Writing => vec3(shape.size_x, shape.size_y, shape.size_z) * 0.5,
+                _ => half_size(shape),
+            };
             let half = Vec3A::from(half) * tr.spread;
             cloud.iter().map(|(a, t)| (Affine3A { matrix3: a.matrix3, translation: a.translation * half }, *t)).collect()
         };
@@ -421,6 +636,13 @@ impl Form {
         let iter_f = tr.iterations.clamp(1.0, MAX_ITERATIONS as f32);
         let mut out = Vec::with_capacity(self.count());
         let mut current = Affine3A::IDENTITY;
+        let all = vec3(shape.size_x, shape.size_y, shape.size_z) * 0.5;
+        let letters = self.cast.count();
+        // One letter after another, where they are all that repeats.
+        let spelt = run.through == Through::Letters || (letters > 1 && self.iterations == 1 && branch.len() == 1);
+        // The letters look the same in every copy, except when they take turns.
+        let turns = self.cast.cut == LetterCut::Turns;
+        let set: Vec<Option<Affine3A>> = if turns { vec![] } else { (0..letters).map(|l| self.letter(all, tr.form, l)).collect() };
         let strung = Track::of(&shape.path).filter(|_| shape.path.by != PathWay::Fly);
         for i in 0..self.iterations {
             let ride = strung.as_ref().map(|track| {
@@ -452,29 +674,42 @@ impl Form {
             }
             for (f, fold) in self.folds.iter().enumerate() {
                 for (b_i, ((b, tag), torn)) in branch.iter().zip(&torn).enumerate() {
-                    let order = match run.through {
-                        Through::Copies => i as f32,
-                        Through::Branches => tag * run.length,
-                        Through::Folds => f as f32,
-                    };
-                    if *torn || !wanted(order) {
+                    // A piece that no letter needs now.
+                    if *torn || (self.crowd.is_some() && b.matrix3.x_axis.x < 1e-5) {
                         continue;
                     }
                     // On a path the step only turns and sizes the copies.
                     let current = ride.map_or(current, |(r, _)| r * Affine3A::from_mat3(current.matrix3.into()));
-                    let a = if lift == 0.0 { current * *b } else { current * lifted * *b };
-                    let mut at = Affine3A { matrix3: *fold * a.matrix3 * (grown * (1.0 + tr.beat.pulse)), translation: *fold * a.translation };
-                    if whole {
-                        let Some(bent) = equations::warped(&at, shape, tr, 12.0) else { continue };
-                        at = bent;
+                    let whole_copy = if lift == 0.0 { current * *b } else { current * lifted * *b };
+                    for l in 0..letters {
+                        let far = self.cast.along(tr.form, l);
+                        let order = match run.through {
+                            Through::Copies => i as f32,
+                            Through::Branches => tag * run.length,
+                            Through::Folds => f as f32,
+                            Through::Letters => l as f32,
+                        };
+                        if !wanted(order) {
+                            continue;
+                        }
+                        let l = if turns { i + b_i } else { l };
+                        let Some(letter) = (if turns { self.letter(all, tr.form, l) } else { set[l] }) else { continue };
+                        let a = whole_copy * letter;
+                        let mut at = Affine3A { matrix3: *fold * a.matrix3 * (grown * (1.0 + tr.beat.pulse)), translation: *fold * a.translation };
+                        if whole {
+                            let Some(bent) = equations::warped(&at, shape, tr, 12.0) else { continue };
+                            at = bent;
+                        }
+                        let t = match source {
+                            ColorSource::Fold => f as f32 / (self.folds.len().max(2) - 1) as f32,
+                            _ if spelt => far,
+                            _ if self.crowd.is_some() && self.iterations == 1 => *tag,
+                            ColorSource::Depth => *tag,
+                            _ => i as f32 / (iter_f - 1.0).max(1e-3),
+                        };
+                        let id = (i as u64) << 40 | (f as u64) << 32 | (b_i as u64) << 9 | if turns { 0 } else { l as u64 };
+                        out.push(Part { at, t, grown, id, kin: 0, order, form: tr.form, scatter: tr.scatter, letter: l as u32 });
                     }
-                    let t = match source {
-                        ColorSource::Depth => *tag,
-                        ColorSource::Fold => f as f32 / (self.folds.len().max(2) - 1) as f32,
-                        _ => i as f32 / (iter_f - 1.0).max(1e-3),
-                    };
-                    let id = (i as u64) << 40 | (f as u64) << 28 | b_i as u64;
-                    out.push(Part { at, t, grown, id, kin: 0, order, form: tr.form, scatter: tr.scatter });
                 }
             }
             let step = step(tr, shape.rule, i);
@@ -508,6 +743,8 @@ pub(crate) struct Part {
     pub form: f32,
     /// See [`Transform::scatter`], or that of what carries it if more.
     pub scatter: f32,
+    /// Which letter of a text it is.
+    pub letter: u32,
 }
 
 /// A place an object grows from.
@@ -589,10 +826,10 @@ fn carried(p: &Project, pose: &Pose, n: usize) -> f32 {
 
 /// Size of the first copy of an object.
 fn first_size(p: &Project, pose: &Pose, n: usize) -> f32 {
-    let (shape, tr) = (p.shape_of(n), pose.of(n));
-    let mut form = Form::new(shape, tr);
+    let tr = pose.of(n);
+    let mut form = Form::new(p, n, tr);
     form.iterations = 1;
-    let own = form.copies(shape, tr, ColorSource::Iteration).first().map_or(1.0, |c| size_of(&c.at));
+    let own = form.copies(p.shape_of(n), tr, ColorSource::Iteration).first().map_or(1.0, |c| size_of(&c.at));
     let spot = n.checked_sub(1).map_or(1.0, |i| p.objects[i].size);
     own * spot * p.parent_of(n).map_or(1.0, |a| first_size(p, pose, a))
 }
@@ -624,6 +861,7 @@ enum Through {
     Copies,
     Branches,
     Folds,
+    Letters,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -640,7 +878,10 @@ impl Run {
         let s = p.shape_of(n);
         let maps = structure_maps(s.structure, &s.maps).len();
         let folds = fold_matrices(s.fold_mode, s.fold_count).len();
-        if most > 1.0 {
+        let letters = Cast::of(p, n).count();
+        if letters > 1 && most <= 1.0 && s.structure == StructureKind::None {
+            Self { through: Through::Letters, length: letters as f32 - 1.0 }
+        } else if most > 1.0 {
             Self { through: Through::Copies, length: most.ceil() - 1.0 }
         } else if equations::is_equation(s.structure) {
             Self { through: Through::Branches, length: 24.0 }
@@ -708,17 +949,17 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
             if presence < 1e-3 {
                 return vec![];
             }
-            if form.cloud.is_some() {
+            if form.cloud.is_some() && form.crowd.is_none() {
                 // Too costly to work out for every moment.
                 let now = *pose.of(n);
                 let t = then.of_mut(n);
                 (t.twist, t.morph) = (now.twist, now.morph);
             }
             let tr = *then.of(n);
-            let mut own = Form::new(shape, &tr);
+            let mut own = Form::new(p, n, &tr);
             if own.depth != form.depth {
                 own.depth = form.depth;
-                own.cloud.clone_from(&form.cloud);
+                if form.crowd.is_some() { own.fill(p, n, &tr) } else { own.cloud.clone_from(&form.cloud) }
             }
             own.iterations = own.iterations.min(form.iterations);
             let copies = own.copies_of(shape, &tr, source, &run, &|order| starts.iter().any(|s| bucket(s + order) == b));
@@ -739,7 +980,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
                 let k = places.get(k / sides).map_or(0, |i| i * sides) + k % sides;
                 let at = Affine3A { matrix3: s.at.matrix3 * presence, ..s.at };
                 for c in copies.iter().filter(|c| bucket(s.order + c.order) == b) {
-                    out.push((k, Part { at: at * c.at, t: c.t, grown: c.grown * s.grown, id: c.id, kin: s.id, order: s.order + c.order, form: c.form, scatter: c.scatter.max(s.scatter) }));
+                    out.push((k, Part { at: at * c.at, t: c.t, grown: c.grown * s.grown, id: c.id, kin: s.id, order: s.order + c.order, form: c.form, letter: c.letter, scatter: c.scatter.max(s.scatter) }));
                 }
             }
             out
@@ -790,7 +1031,7 @@ fn spots(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&P
         return vec![Spot { at, grown: 1.0, id: 0, order: 0.0, scatter: 0.0 }];
     };
     let o = &p.objects[n - 1];
-    let sides = placements(o, half_size(p.shape_of(above)), whole);
+    let sides = placements(o, half_of_copy(p.shape_of(above)), whole);
     let on = parent.iter();
     let along = |c: &Part| if o.takes_moves { c.scatter } else { 0.0 };
     let loose = 1.0 - tr.grip.clamp(0.0, 1.0);
@@ -825,15 +1066,15 @@ pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
     let mut spots = spots(p, pose, n, &above, None);
     spots.truncate(MAX_INSTANCES);
     let (shape, tr) = (p.shape_of(n), pose.of(n));
-    let mut form = Form::new(shape, tr);
-    let trimmed = form.trim((MAX_INSTANCES / spots.len().max(1)).max(1), shape, tr);
+    let mut form = Form::new(p, n, tr);
+    let trimmed = form.trim((MAX_INSTANCES / spots.len().max(1)).max(1), p, n, tr);
     if p.waves(n) {
         return waving(p, pose, n, &above, &form.at_most(trimmed), ColorSource::Iteration, None);
     }
     let copies = form.copies_of(shape, tr, ColorSource::Iteration, &Run::of(p, n), &|_| true);
     let one = |s: &Spot| {
         let (at, grown, id, from, apart) = (Affine3A { matrix3: s.at.matrix3 * presence, ..s.at }, s.grown, s.id, s.order, s.scatter);
-        copies.iter().map(move |c| Part { at: at * c.at, t: c.t, grown: c.grown * grown, id: number(id, c.id as usize), kin: id, order: from + c.order, form: c.form, scatter: c.scatter.max(apart) }).filter(|c| c.at.is_finite())
+        copies.iter().map(move |c| Part { at: at * c.at, t: c.t, grown: c.grown * grown, id: number(id, c.id as usize), kin: id, order: from + c.order, form: c.form, letter: c.letter, scatter: c.scatter.max(apart) }).filter(|c| c.at.is_finite())
     };
     spots.par_iter().flat_map_iter(one).collect()
 }
@@ -843,7 +1084,7 @@ pub(crate) fn copies_count(p: &Project, pose: &Pose, n: usize) -> usize {
     if presence(pose, n) < 1e-3 {
         return 0;
     }
-    let own = Form::new(p.shape_of(n), pose.of(n)).count();
+    let own = Form::new(p, n, pose.of(n)).count();
     let Some(above) = p.parent_of(n) else { return own };
     let o = &p.objects[n - 1];
     let on = copies_count(p, &seen(p, pose, n), above);
@@ -854,7 +1095,7 @@ pub(crate) fn copies_count(p: &Project, pose: &Pose, n: usize) -> usize {
 pub fn requested_copies(p: &Project, pose: &Pose) -> Vec<usize> {
     let mut asked: Vec<usize> = Vec::with_capacity(p.objects.len() + 1);
     for n in 0..=p.objects.len() {
-        let own = Form::new(p.shape_of(n), pose.of(n)).count();
+        let own = Form::new(p, n, pose.of(n)).count();
         let places = p.parent_of(n).map_or(1, |parent| {
             let o = &p.objects[n - 1];
             let on = if o.takes_moves { asked[parent] } else { copies_count(p, &seen(p, pose, n), parent) };
@@ -892,6 +1133,7 @@ struct Raw {
     grown: f32,
     /// First its place along the shapes, then how far it has melted.
     form: f32,
+    letter: u32,
     scatter: f32,
     seed: u32,
     /// Size of its pieces compared with the others.
@@ -911,8 +1153,8 @@ fn seed(id: u64) -> u32 {
 
 /// Put copies with the same mesh together, and turn the place along the shapes
 /// into how far each has melted.
-fn sort_out(raw: &mut Vec<Raw>, start: usize, object: usize, forms: &[ShapeKind], looks: &[MeshLook], hollow: bool, tail: bool) -> Vec<Group> {
-    if forms.len() < 2 && raw[start..].iter().all(|r| r.scatter <= 0.0) {
+fn sort_out(raw: &mut Vec<Raw>, start: usize, object: usize, cast: &Cast, looks: &[MeshLook], hollow: bool, tail: bool) -> Vec<Group> {
+    if cast.scenes.len() < 2 && cast.scenes[0].faces.len() < 2 && raw[start..].iter().all(|r| r.scatter <= 0.0) {
         raw[start..].iter_mut().for_each(|r| r.form = 0.0);
         return vec![Group { object, mesh: object, tail, start, end: raw.len() }];
     }
@@ -922,16 +1164,16 @@ fn sort_out(raw: &mut Vec<Raw>, start: usize, object: usize, forms: &[ShapeKind]
     };
     let mut made: Vec<(usize, Raw)> = Vec::with_capacity(raw.len());
     for r in raw.drain(start..) {
-        let (mesh, melted) = look_at(looks, object, forms, r.form, r.scatter > 0.0);
+        let (mesh, melted) = look_at(looks, object, cast, r.letter as usize, r.form, r.scatter > 0.0);
         // Among dust, the pieces of both shapes trade places by size.
         let trade = if r.scatter > 0.0 { ramp(0.6, melted) } else { 0.0 };
         made.push((mesh, Raw { form: melted, grain: 1.0 - 0.3 * trade, ..r }));
         // The other shape comes in before it takes over: lines fade in, and
         // what has gaps is filled from inside.
-        let MeshLook { kind, into: Some(into), .. } = looks[mesh] else { continue };
-        let (size, seen) = if hollow { (1.0, ramp(0.6, melted)) } else { (ramp(0.3, melted) * 0.99, (kind.has_gaps() || r.scatter > 0.0) as u32 as f32) };
+        let MeshLook { face, into: Some(into), .. } = looks[mesh] else { continue };
+        let (size, seen) = if hollow { (1.0, ramp(0.6, melted)) } else { (ramp(0.3, melted) * 0.99, (face.kind.has_gaps() || r.scatter > 0.0) as u32 as f32) };
         if size * seen > 0.01
-            && let Some(other) = looks.iter().position(|l| *l == MeshLook { object, kind: into, into: Some(kind), broken: false })
+            && let Some(other) = looks.iter().position(|l| *l == MeshLook { object, face: into, into: Some(face), broken: false })
         {
             let at = Affine3A { matrix3: r.at.matrix3 * size, translation: r.at.translation };
             made.push((other, Raw { at, grown: r.grown * seen, form: 1.0, grain: 0.7 * trade, ..r }));
@@ -973,8 +1215,8 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
     let mut along: Vec<std::ops::Range<usize>> = Vec::new();
     for n in 0..objects {
         let (shape, tr) = (p.shape_of(n), pose.of(n));
-        let forms = p.forms_of(n);
-        let mut form = Form::new(shape, tr);
+        let cast = Cast::of(p, n);
+        let mut form = Form::new(p, n, tr);
         let mut spots = match p.parent_of(n) {
             None => spots(p, pose, n, &[], None),
             Some(parent) if p.objects[n - 1].takes_moves => spots(p, pose, n, &used(p, n, &placed[parent]), None),
@@ -1004,7 +1246,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
                 spots.truncate(keep);
                 kept = Some(spots.iter().map(|s| s.id).collect::<HashSet<u64>>());
             }
-            trimmed = form.trim((share[n] / keep).max(1), shape, tr);
+            trimmed = form.trim((share[n] / keep).max(1), p, n, tr);
         }
         let sane = |at: &Affine3A| {
             let r = at.matrix3;
@@ -1023,7 +1265,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             .flat_map_iter(|spot| {
                 copies.iter().filter_map(move |c| {
                     let at = spot.at * c.at;
-                    sane(&at).then_some(Part { at, t: c.t, grown: c.grown * spot.grown, id: number(spot.id, c.id as usize), kin: spot.id, order: spot.order + c.order, form: c.form, scatter: c.scatter.max(spot.scatter) })
+                    sane(&at).then_some(Part { at, t: c.t, grown: c.grown * spot.grown, id: number(spot.id, c.id as usize), kin: spot.id, order: spot.order + c.order, form: c.form, letter: c.letter, scatter: c.scatter.max(spot.scatter) })
                 })
             })
             .collect()
@@ -1045,17 +1287,17 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         };
         if p.is_visible(n) {
             let start = raw.len();
-            raw.extend(all.iter().map(|c| Raw { at: c.at, t: colour(&c.at, c.t), grown: c.grown, form: c.form, scatter: c.scatter, seed: seed(c.id), grain: 1.0 }));
-            groups.extend(sort_out(&mut raw, start, n, &forms, &looks, m.hollow, false));
+            raw.extend(all.iter().map(|c| Raw { at: c.at, t: colour(&c.at, c.t), grown: c.grown, form: c.form, letter: c.letter, scatter: c.scatter, seed: seed(c.id), grain: 1.0 }));
+            groups.extend(sort_out(&mut raw, start, n, &cast, &looks, m.hollow, false));
         }
         if shape.tail.style != TailStyle::None && !(n == 0 && p.no_main) {
             let echo = shape.tail.style == TailStyle::Echoes;
             let room = if echo { MAX_INSTANCES.min(MAX_TRIANGLES / mesh_triangles[n].max(1)) } else { MAX_INSTANCES };
             let start = raw.len();
             let rainbow = shape.tail.rainbow;
-            raw.extend(tails::behind(p, pose, n, all, room).into_iter().map(|c| Raw { at: c.at, t: if rainbow { c.t } else { colour(&c.at, c.t) }, grown: c.grown, form: c.form, scatter: c.scatter, seed: seed(c.id), grain: 1.0 }));
+            raw.extend(tails::behind(p, pose, n, all, room).into_iter().map(|c| Raw { at: c.at, t: if rainbow { c.t } else { colour(&c.at, c.t) }, grown: c.grown, form: c.form, letter: c.letter, scatter: c.scatter, seed: seed(c.id), grain: 1.0 }));
             if echo {
-                groups.extend(sort_out(&mut raw, start, n, &forms, &looks, m.hollow, true));
+                groups.extend(sort_out(&mut raw, start, n, &cast, &looks, m.hollow, true));
             } else {
                 groups.push(Group { object: n, mesh: objects, tail: true, start, end: raw.len() });
             }
@@ -1063,7 +1305,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
                 along.push(start..raw.len());
             }
         }
-        spans.push(if p.scatters(n) { span(all, half_size(shape).max_element()) } else { (Vec3::ZERO, 1.0) });
+        spans.push(if p.scatters(n) { span(all, half_of_copy(shape).max_element()) } else { (Vec3::ZERO, 1.0) });
     }
 
     if matches!(m.gradient_source, ColorSource::Height | ColorSource::Radius) {

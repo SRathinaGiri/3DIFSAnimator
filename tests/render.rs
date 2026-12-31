@@ -447,3 +447,43 @@ fn trails_light_what_is_near_them() {
     let (dark, still) = look(&p);
     assert!(dark[0] < 3 && still[0].abs_diff(beside[0]) < 3, "{dark:?} {still:?}");
 }
+
+#[test]
+fn words_can_be_read_and_change() {
+    let Some(mut r) = renderer() else { return };
+    let mut p = plain();
+    p.shape = Shape { kind: ShapeKind::Text, size_x: 4.0, size_y: 4.0, size_z: 4.0, text: Lettering { says: "LI".into(), ..Lettering::default() }, ..Shape::default() };
+    // Straight at the front, where the word is read from left to right.
+    (p.camera.azimuth, p.camera.elevation) = (-90.0, 0.0);
+    let ink = |i: &Image, x: std::ops::Range<u32>, y: std::ops::Range<u32>| y.flat_map(|y| x.clone().map(move |x| (x, y))).filter(|(x, y)| px(i, *x, *y)[0] > 100).count();
+    let i = shot(&mut r, &p, OPTS);
+    let (left, right) = (ink(&i, 0..160, 0..180), ink(&i, 160..320, 0..180));
+    assert!(left > 100 && right > 100, "{left} and {right}");
+    // An L is heavier below than above.
+    assert!(ink(&i, 0..160, 90..180) * 2 > ink(&i, 0..160, 0..90) * 3);
+
+    // The first letter stays, the second one turns into another.
+    let mut step = Transform::default();
+    step.says = ifs_animator::letters::Words::new("LO");
+    p.keyframes.items = vec![Keyframe { duration: 1.0, config: KeyframeConfig { transform: step, ..KeyframeConfig::default() }, ..Keyframe::default() }];
+    let last = ifs_animator::timeline::total_frames(&p) - 1;
+    let mut end = p.clone();
+    end.keyframes = Keyframes::default();
+    end.shape.text.says = "LO".into();
+    for quality in [100.0, 20.0] {
+        let o = Options { quality, ..OPTS };
+        r.render(&p, &pose_at(&p, last), &o).unwrap();
+        let changed = r.read().unwrap();
+        let want = shot(&mut r, &end, o);
+        let off = (0..180).flat_map(|y| (0..320).map(move |x| (x, y))).filter(|(x, y)| px(&changed, *x, *y)[0].abs_diff(px(&want, *x, *y)[0]) > 60).count();
+        assert!(off < 400, "{off} pixels differ");
+    }
+
+    // The same word written with small balls covers about the same places.
+    end.shape = Shape { kind: ShapeKind::Sphere, structure: StructureKind::Writing, structure_depth: 8, ..end.shape };
+    let written = shot(&mut r, &end, OPTS);
+    end.shape = Shape { kind: ShapeKind::Text, structure: StructureKind::None, ..end.shape };
+    let solid = shot(&mut r, &end, OPTS);
+    let (a, b) = (ink(&written, 0..320, 0..180), ink(&solid, 0..320, 0..180));
+    assert!(a * 10 > b * 6 && a < b * 12 / 10, "{a} of {b}");
+}

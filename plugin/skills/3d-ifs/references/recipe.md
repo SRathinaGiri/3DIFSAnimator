@@ -27,7 +27,7 @@ Contents: top level, shape, transform, objects, camera, moves, material, view.
 
 | Key | Meaning |
 | --- | --- |
-| `type` | Cube, Sphere, Gem, Skull, Mushroom, Mandelbulb, Petal and 31 more |
+| `type` | Cube, Sphere, Gem, Skull, Mushroom, Mandelbulb, Petal, Text and 31 more |
 | `size` | A number or `[x, y, z]`. A hero shape is 2 to 5 |
 | `faces` | Smoothness, about 80 for many small copies up to 1500 for one big one. Mandelbulb, Julia Solid and Gyroid like 4000 to 14000 |
 | `smooth` | `false` gives flat, cut facets |
@@ -39,6 +39,37 @@ Contents: top level, shape, transform, objects, camera, moves, material, view.
 | `warp`, `warp_radius`, `warp_each` | Bend space. Strength is `transform.warp`. `warp_each` bends at every step |
 | `petal` | Outline and colouring of the Petal shape, see below |
 | `julia_c` | `[real, imaginary, third]` for Julia Set and Julia Solid |
+| `text` | Words as solid letters, see below |
+
+**Text.** `"shape": { "text": "2027", "size": 6 }` is a line of solid letters; `size` is how
+long it is. `\n` starts another line. Every script works for which the computer has a font.
+With settings, `"text": { "says": "Happy\nNew Year", ... }`:
+
+| Key | Meaning |
+| --- | --- |
+| `font` | Name of a font, `ifs-render --fonts` lists them. Without it a plain bold one, which is safest for projects that travel to other computers |
+| `bold`, `italic` | `true` or `false`; bold unless told |
+| `cut` | `Letters` (each letter is a copy in its place, so waves, scatter, magnets, dance, colours and things that grow run through the word), `Whole` (one solid block), `Turns` (every copy shows the next letter, for rings, spirals and paths) |
+| `thick`, `round` | Depth from 0.01 to 5, usually 0.3, and rounding of edges, 0 to 1 |
+| `gap`, `lines`, `align` | More room between letters, distance of lines, and Centre, Left or Right |
+
+Text runs along X and is read from -Y. If the main form is text the camera starts in front
+of it (`azimuth` -72; -90 is straight on). Text that grows Around something
+needs `"turn": [0, 0, 90]` to be read from outside; on Top give it `"stand": true` instead. Keep camera orbits within 40 degrees or so of
+the front, or swing there and back, as from behind it reads backwards.
+
+- *Echoes in depth:* `"transform": { "copies": 9, "scale": 0.84, "move": [0, 1.5, 0.6] }`.
+- *A ring of words:* `"text": { "says": "HAPPY NEW YEAR  ", "cut": "Turns" }, "size": 1, "path":
+  { "curve": "Circle", "size": 5, "by": "Grow" }` with `"copies": 32, "travel": 0.97` and
+  `turn` in the moves. Copies are a multiple of the letters, blanks included.
+- *Written with small things:* `"structure": "Writing"` with any `type`, for example
+  `{ "type": "Star", "structure": "Writing", "text": "2027", "structure_depth": 6, "size": 6 }`.
+  `structure_depth` 1 to 12 is how many pieces, 6 gives about 500. With `"type": "Text"` and
+  `"cut": "Whole"` the word is written with small copies of itself; use depth 3 to 5 and `"round": 0` there.
+- *Other words:* `"says": "2027"` in the transform of a move changes the text during it.
+  Letters melt one into the other, equal ones stay, and the pieces of a Writing fly to their
+  new places. It works with `becomes` too: `"becomes": "Star"` turns every letter into a star,
+  and `"becomes": "Text", "says": "2027"` brings letters back.
 
 **Petals.** `"type": "Petal"` is a thin curved leaf along X with its foot at one end;
 `size` is `[length, width, length]`. `"petal": { ... }` takes `tip` (-1 heart, 0 round,

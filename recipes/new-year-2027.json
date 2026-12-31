@@ -1,0 +1,35 @@
+{
+  "about": "Golden years stand behind one another; 2026 melts into 2027 from the front to the back, and the fireworks begin",
+  "shape": {
+    "text": { "says": "2026", "thick": 0.32, "round": 0.6 },
+    "size": 7,
+    "wave": { "order": "First to last", "spread": 0.55 }
+  },
+  "transform": { "copies": 9, "scale": 0.84, "move": [0, 1.5, 0.62] },
+  "material": { "preset": "Porcelain", "glow": 0.45, "gradient_source": "Iteration" },
+  "palette": ["#ffd76a", "#e8792b", "#7a2b8f"],
+  "background": ["#050714", "#1b1440"],
+  "objects": [
+    { "parent": null, "position": [0, 2.5, -1.9], "size": 1, "palette": ["#7fe9ff", "#ffffff", "#ff8ad8"], "arrives": 2,
+      "shape": { "text": { "says": "HAPPY NEW YEAR  ", "cut": "Turns", "thick": 0.25 }, "size": 0.95, "path": { "curve": "Circle", "size": 5.2, "by": "Grow", "face": "Forward" } },
+      "transform": { "copies": 32, "travel": 0.97 } },
+    { "parent": null, "position": [-3.8, 4, 3.6], "palette": ["#fff2b0", "#ff5e7a", "#ff2d55"], "arrives": 3, "leaves": 5,
+      "shape": { "type": "Sphere", "size": 0.16, "faces": 40, "shine": 1, "fold_mode": "Octahedral", "tail": { "style": "Tail", "seconds": 0.9, "width": 1.2, "shine": 1 } },
+      "transform": { "copies": 3, "scale": 0.95, "rotate": [15, 25, 10], "move": [1.1, 0.35, 0.5] } },
+    { "parent": null, "position": [4, 5, 3.8], "palette": ["#e6fff8", "#3df5c4", "#1f8fff"], "arrives": 4, "leaves": 6,
+      "shape": { "type": "Sphere", "size": 0.16, "faces": 40, "shine": 1, "fold_mode": "Octahedral", "tail": { "style": "Tail", "seconds": 0.9, "width": 1.2, "shine": 1 } },
+      "transform": { "copies": 3, "scale": 0.95, "rotate": [-20, 30, 25], "move": [1.2, 0.3, 0.45] } },
+    { "parent": null, "position": [0.3, 6, 5], "palette": ["#ffffff", "#ffc24a", "#c86bff"], "arrives": 5,
+      "shape": { "type": "Sphere", "size": 0.15, "faces": 40, "shine": 1, "fold_mode": "Octahedral", "tail": { "style": "Tail", "seconds": 1.2, "width": 1.2, "shine": 1 } },
+      "transform": { "copies": 4, "scale": 0.95, "rotate": [10, 20, 40], "move": [1.2, 0.4, 0.5] } }
+  ],
+  "camera": { "azimuth": -99, "elevation": 9, "fov": 42, "look_at": [0, 2, 0.9], "fit": 0.78 },
+  "moves": [
+    { "seconds": 1.5, "easing": "Smooth", "camera": { "orbit": 3 } },
+    { "seconds": 3, "easing": "Smooth", "camera": { "orbit": 6 }, "transform": { "says": "2027" }, "objects": [{ "turn": [0, 0, -65] }] },
+    { "seconds": 1.4, "easing": "Ease Out", "camera": { "orbit": 2 }, "objects": [{ "turn": [0, 0, -20] }] },
+    { "seconds": 1.4, "easing": "Ease Out", "camera": { "orbit": 2 }, "objects": [{ "turn": [0, 0, -20] }] },
+    { "seconds": 1.6, "easing": "Ease Out", "camera": { "orbit": 2 }, "objects": [{ "turn": [0, 0, -20] }] },
+    { "seconds": 1.5, "easing": "Linear", "camera": { "orbit": 3 }, "objects": [{ "turn": [0, 0, -15] }] }
+  ]
+}

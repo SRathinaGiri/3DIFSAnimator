@@ -168,7 +168,8 @@ impl App {
 
         let pose = timeline::state_before(&self.project, index.map_or(0, |i| i + 1));
         let q = &self.project;
-        let sig = super::thumbs::signature(&(&q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color, q.needs_history().then(|| (&q.keyframes, &q.transform, pose.frame))));
+        let forms: Vec<_> = (0..=q.objects.len()).flat_map(|n| q.forms_before(n, index.map_or(0, |i| i + 1)).pop()).map(|s| (s.kind, s.says)).collect();
+        let sig = super::thumbs::signature(&(forms, &q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color, q.needs_history().then(|| (&q.keyframes, &q.transform, pose.frame))));
         let picture_w = (rect.height() * 1.375).min(rect.width());
         let picture = Rect::from_min_size(rect.right_top() - vec2(picture_w, 0.0), vec2(picture_w, rect.height()));
         let project = &self.project;
@@ -222,7 +223,7 @@ impl App {
     fn becomes(&mut self, ui: &mut Ui, index: usize) {
         heading(ui, "Shape");
         let now = self.project.keyframes.items[index].config.transform.becomes;
-        let before = self.project.forms_before(0, index).pop().unwrap_or_default();
+        let before = self.project.forms_before(0, index).pop().map(|s| s.kind).unwrap_or_default();
         let title = now.map_or(format!("Stays {}", before.label()), |k| format!("{} becomes {}", before.label(), k.label()));
         let mut choice = now;
         let wide = ui.available_width();
@@ -241,6 +242,7 @@ impl App {
             });
         });
         self.project.keyframes.items[index].config.transform.becomes = choice;
+        self.words_become(ui, index);
     }
 
     /// Let the copies come apart and together again.
@@ -473,6 +475,7 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         rest: -t.rest,
         travel: -t.travel,
         becomes: None,
+        says: Default::default(),
         form: 0.0,
         beat: Beat::default(),
     };
@@ -485,7 +488,10 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         pan_z: -m.pan_z,
         fov_delta: -m.fov_delta,
     };
-    let undo = |n: usize, t: &Transform| Transform { becomes: t.becomes.and_then(|_| p.forms_before(n, index).pop()), ..undo(t) };
+    let undo = |n: usize, t: &Transform| {
+        let was = p.forms_before(n, index).pop().filter(|_| t.changes_form());
+        Transform { becomes: was.map(|w| w.kind).filter(|_| t.becomes.is_some()), says: was.map(|w| w.says).filter(|_| !t.says.is_empty()).unwrap_or_default(), ..undo(t) }
+    };
     let objects = k.config.objects.iter().enumerate().map(|(i, t)| undo(i + 1, t)).collect();
     Keyframe { config: KeyframeConfig { transform: undo(0, &k.config.transform), objects, camera_motion }, ..*k }
 }
@@ -501,7 +507,7 @@ mod tests {
         p.keyframes.items = vec![Keyframe::default()];
         p.keyframes.items[0].config.transform.becomes = Some(ShapeKind::Star);
         p.keyframes.items.push(reversed(&p, 0));
-        assert_eq!(p.forms_of(0), [ShapeKind::Cone, ShapeKind::Star, ShapeKind::Cone]);
+        assert_eq!(p.forms_of(0).iter().map(|s| s.kind).collect::<Vec<_>>(), [ShapeKind::Cone, ShapeKind::Star, ShapeKind::Cone]);
     }
 
     #[test]

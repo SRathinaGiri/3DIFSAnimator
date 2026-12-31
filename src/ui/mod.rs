@@ -11,6 +11,7 @@ mod panels;
 mod script;
 mod settings;
 mod style;
+mod text;
 mod thumbs;
 mod toolbar;
 mod viewport;
@@ -40,6 +41,7 @@ enum Tab {
     Random,
     Objects,
     Shape,
+    Text,
     Pattern,
     Fractal,
     Symmetry,
@@ -54,13 +56,13 @@ enum Tab {
 impl Tab {
     /// Tabs that change one object rather than the whole scene.
     fn edits_object(self) -> bool {
-        matches!(self, Tab::Shape | Tab::Pattern | Tab::Fractal | Tab::Symmetry | Tab::Warp)
+        matches!(self, Tab::Shape | Tab::Text | Tab::Pattern | Tab::Fractal | Tab::Symmetry | Tab::Warp)
     }
 
-    const ALL: [Tab; 13] = [Tab::Scenes, Tab::Random, Tab::Objects, Tab::Shape, Tab::Pattern, Tab::Fractal, Tab::Symmetry, Tab::Warp, Tab::Material, Tab::Colour, Tab::Light, Tab::Music, Tab::View];
+    const ALL: [Tab; 14] = [Tab::Scenes, Tab::Random, Tab::Objects, Tab::Shape, Tab::Text, Tab::Pattern, Tab::Fractal, Tab::Symmetry, Tab::Warp, Tab::Material, Tab::Colour, Tab::Light, Tab::Music, Tab::View];
 
     fn label(self) -> &'static str {
-        ["Scenes", "Random", "Objects", "Shape", "Pattern", "Fractal", "Symmetry", "Warp", "Material", "Colour", "Light", "Music", "View"][self as usize]
+        ["Scenes", "Random", "Objects", "Shape", "Text", "Pattern", "Fractal", "Symmetry", "Warp", "Material", "Colour", "Light", "Music", "View"][self as usize]
     }
 
     fn help(self) -> &'static str {
@@ -69,6 +71,7 @@ impl Tab {
             "New flowers, kaleidoscopes and planets, never seen before",
             "Grow forms on forms, level after level",
             "The form that gets repeated",
+            "Words and numbers as solid letters",
             "How each copy follows from the last",
             "Branch the shape into itself",
             "Repeat or reflect the whole thing",
@@ -111,6 +114,15 @@ impl Tab {
                     p.line_segment([c, hex[i]], s);
                 }
                 p.add(egui::Shape::closed_line(hex, s));
+            }
+            Tab::Text => {
+                let thick = Stroke::new(2.4, color);
+                p.line_segment([c + vec2(-8.0, -8.0), c + vec2(8.0, -8.0)], thick);
+                p.line_segment([c + vec2(0.0, -8.0), c + vec2(0.0, 9.0)], thick);
+                p.line_segment([c + vec2(-3.5, 9.0), c + vec2(3.5, 9.0)], s);
+                for x in [-8.0, 8.0] {
+                    p.line_segment([c + vec2(x, -8.0), c + vec2(x, -4.5)], s);
+                }
             }
             Tab::Pattern => {
                 let spiral = (0..50).map(|i| c + Vec2::angled(i as f32 * 0.28) * (i as f32 * 0.21)).collect();
@@ -216,6 +228,13 @@ pub struct App {
     folded: std::collections::BTreeSet<usize>,
     /// The object that waits for an answer before it goes with its family.
     deleting: Option<usize>,
+    /// Words typed before there is a text.
+    words: String,
+    font_search: String,
+    /// The chosen object just became a text.
+    texted: bool,
+    /// A new text was asked for.
+    wants_text: bool,
     /// Fit the view once the current edit is complete.
     refit: bool,
     grab: Option<viewport::Grab>,
@@ -348,6 +367,10 @@ impl App {
             object: 0,
             folded: Default::default(),
             deleting: None,
+            words: "2027".into(),
+            font_search: String::new(),
+            texted: false,
+            wants_text: false,
             refit: false,
             grab: None,
             drawing: None,

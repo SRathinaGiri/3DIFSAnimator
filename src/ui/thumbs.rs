@@ -59,7 +59,9 @@ pub fn miniature(mut p: Project) -> Project {
         render_height: HEIGHT as f32,
         ..View::default()
     };
-    p.camera = crate::presets::frame(&p, &Camera { elevation: 26.0, azimuth: 38.0, fov: 30.0, ..Camera::default() });
+    // Words are read from the front.
+    let (elevation, azimuth) = if p.writes(0) { (10.0, -72.0) } else { (26.0, 38.0) };
+    p.camera = crate::presets::frame(&p, &Camera { elevation, azimuth, fov: 30.0, ..Camera::default() });
     p
 }
 
@@ -70,6 +72,11 @@ pub fn studio(p: &mut Project) {
     p.material.lights[0].position = [9.0, 2.0, 6.0];
     p.material.lights[1].position = [2.0, 9.0, 3.0];
     p.material.lights[2].enabled = false;
+    if p.writes(0) {
+        // In front of the words.
+        p.material.lights[0].position = [-3.0, -9.0, 7.0];
+        p.material.lights[1].position = [8.0, -6.0, 3.0];
+    }
 }
 
 impl Thumbs {

@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn gaps_are_known() {
-        let wrong: Vec<_> = ShapeKind::ALL.iter().filter(|k| **k != ShapeKind::Custom && Seen::new(&mesh(**k)).closed == k.has_gaps()).collect();
+        let wrong: Vec<_> = ShapeKind::ALL.iter().filter(|k| !matches!(k, ShapeKind::Custom | ShapeKind::Text) && Seen::new(&mesh(**k)).closed == k.has_gaps()).collect();
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 

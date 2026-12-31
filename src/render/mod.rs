@@ -571,8 +571,8 @@ impl Slot {
             let cube = Shape { kind: ShapeKind::Cube, ..shape.clone() };
             mesh::build(&cube, 100.0).expect("the cube always builds")
         });
-        let look = MeshLook { object: 0, kind: shape.kind, into: None, broken: false };
-        Self { look, melting: 0, shape: shape.clone(), quality, meshes: vec![mesh], level: 0, error, first_vertex: 0, first_edge: 0 }
+        let face = ifs::Face { kind: shape.kind, says: Default::default(), letter: false };
+        Self { look: MeshLook { object: 0, face, into: None, broken: false }, melting: 0, shape: shape.clone(), quality, meshes: vec![mesh], level: 0, error, first_vertex: 0, first_edge: 0 }
     }
 
     fn fits(&self, shape: &Shape, quality: f32) -> bool {
@@ -582,6 +582,7 @@ impl Slot {
             && s.mesh_path == shape.mesh_path
             && (s.size_x, s.size_y, s.size_z) == (shape.size_x, shape.size_y, shape.size_z)
             && (s.vertices, s.faces, s.smooth) == (shape.vertices, shape.faces, shape.smooth)
+            && (s.kind != ShapeKind::Text || s.text == shape.text)
             && (s.kind != ShapeKind::JuliaSolid || s.julia_c == shape.julia_c)
             && (s.kind != ShapeKind::Petal || Petal { marking_color: [0; 3], ..s.petal } == Petal { marking_color: [0; 3], ..shape.petal })
     }
@@ -626,7 +627,7 @@ struct BuiltKey {
     /// Everything that moves, where the past matters.
     history: Option<(Transform, Keyframes, Animation)>,
     /// The shapes each object goes through.
-    forms: Vec<Vec<ShapeKind>>,
+    forms: Vec<Vec<Stage>>,
     pose: Pose,
 }
 
@@ -720,9 +721,9 @@ impl Renderer {
         let mut changed = self.slots.len() != looks.len();
         self.slots.truncate(looks.len());
         for n in 0..copies.len() {
-            let shape = if n < objects { p.shape_of(n) } else { &thread };
-            if self.slots.get(n).is_none_or(|s| !s.fits(shape, quality)) {
-                let slot = Slot::new(shape, quality);
+            let shape = if n < objects { &looks[n].face.shape(p.shape_of(n)) } else { &thread };
+            if self.slots.get(n).is_none_or(|s| s.look != looks[n] || !s.fits(shape, quality)) {
+                let slot = Slot { look: looks[n], ..Slot::new(shape, quality) };
                 if n < self.slots.len() { self.slots[n] = slot } else { self.slots.push(slot) }
                 changed = true;
             }
@@ -756,7 +757,7 @@ impl Renderer {
         old.resize_with(looks.len() - objects - 1, || None);
         for i in still {
             let look = looks[i];
-            let shape = Shape { kind: look.kind, ..p.shape_of(look.object).clone() };
+            let shape = look.face.shape(p.shape_of(look.object));
             let slot = &mut old[i - objects - 1];
             let mut slot = if extra(slot.as_ref(), &shape, look, 0) {
                 changed = true;
@@ -773,19 +774,21 @@ impl Renderer {
             made.push((i, slot));
         }
         let fresh = changed;
+        // Many letters that melt share what one buffer holds.
+        let most = (262_144 / between.len().max(1)).next_power_of_two() / 2;
         for i in between {
             let look = looks[i];
-            let shape = Shape { kind: look.kind, ..p.shape_of(look.object).clone() };
+            let shape = look.face.shape(p.shape_of(look.object));
             // In steps, or every new copy would make the meshes anew.
-            let detail = (target / copies[look.object].max(1)).clamp(256, if look.broken { 4096 } else { 16384 }).next_power_of_two();
+            let detail = (target / copies[look.object].max(1)).clamp(256, if look.broken { 4096 } else { 16384 }.min(most.max(256))).next_power_of_two();
             let slot = &mut old[i - objects - 1];
             let slot = if fresh || extra(slot.as_ref(), &shape, look, detail) {
                 changed = true;
-                let find = |kind: ShapeKind| {
+                let find = |face: ifs::Face| {
                     let own = &self.slots[look.object];
-                    if own.shape.kind == kind { own.mesh() } else { made.iter().find(|(k, _)| looks[*k] == MeshLook { kind, into: None, broken: false, ..look }).expect("both ends are there").1.mesh() }
+                    if own.look.face == face { own.mesh() } else { made.iter().find(|(k, _)| looks[*k] == MeshLook { face, into: None, broken: false, ..look }).expect("both ends are there").1.mesh() }
                 };
-                Slot::melting(look, &shape, quality, find(look.kind), look.into.map(find), detail)
+                Slot::melting(look, &shape, quality, find(look.face), look.into.map(find), detail)
             } else {
                 slot.take().expect("it was just looked at")
             };

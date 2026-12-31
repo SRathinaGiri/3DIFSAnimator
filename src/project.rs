@@ -4,6 +4,7 @@
 //! application (schema versions 1 and 2), so those files open directly. New
 //! fields that change how a scene looks default to "off" for old files.
 
+use crate::letters::Words;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -71,6 +72,7 @@ label_enum!(ShapeKind {
     Supershape = "Supershape",
     Harmonic = "Harmonic",
     Petal = "Petal",
+    Text = "Text",
     Custom = "Imported Mesh",
 });
 
@@ -78,8 +80,59 @@ impl ShapeKind {
     /// Whether one can look right through it from its middle.
     pub fn has_gaps(self) -> bool {
         use ShapeKind::*;
-        matches!(self, Torus | Frame | Ring | TorusKnot | Spring | Mobius | Arch | Petal | Custom)
+        matches!(self, Torus | Frame | Ring | TorusKnot | Spring | Mobius | Arch | Petal | Text | Custom)
     }
+}
+
+label_enum!(
+    /// What one copy of a text is.
+    LetterCut {
+        Letters = "Letters",
+        Whole = "Whole",
+        Turns = "Turns",
+    }
+);
+
+label_enum!(LineUp {
+    Centre = "Centre",
+    Left = "Left",
+    Right = "Right",
+});
+
+/// A text, for the Text shape and the Writing structure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lettering {
+    /// What it says at the beginning. Moves change it with [`Transform::says`].
+    pub says: String,
+    /// Name of a font of this computer; empty for a plain one.
+    pub font: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// Letters: each is a copy of its own, in its place. Whole: all are one form.
+    /// Turns: every copy shows the next letter.
+    pub cut: LetterCut,
+    pub align: LineUp,
+    /// From front to back, compared with the height of a capital.
+    pub thick: f32,
+    /// How round the edges are, from 0 to 1.
+    pub round: f32,
+    /// More room between letters, in heights of a capital.
+    pub gap: f32,
+    /// Distance of the lines, where 1 is usual.
+    pub lines: f32,
+}
+impl Default for Lettering {
+    fn default() -> Self {
+        Self { says: "Hello".into(), font: String::new(), bold: true, italic: false, cut: LetterCut::Letters, align: LineUp::Centre, thick: 0.3, round: 0.3, gap: 0.0, lines: 1.0 }
+    }
+}
+
+/// A shape an object has for a while, and what it says then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stage {
+    pub kind: ShapeKind,
+    pub says: Words,
 }
 
 label_enum!(MusicPart {
@@ -205,6 +258,7 @@ label_enum!(
         Field = "Field",
         Falling = "Falling Pieces",
         Orbits = "Orbits",
+        Writing = "Writing",
     }
 );
 
@@ -698,6 +752,7 @@ pub struct Shape {
     /// The constant of q² + c, for Julia structures and solids.
     pub julia_c: [f32; 3],
     pub petal: Petal,
+    pub text: Lettering,
     pub chance: Chance,
     /// Light of its own, for suns and lamps.
     pub shine: f32,
@@ -735,6 +790,7 @@ impl Default for Shape {
             maps: Vec::new(),
             julia_c: [-0.4, 0.6, 0.0],
             petal: Petal::default(),
+            text: Lettering::default(),
             chance: Chance::default(),
             shine: 0.0,
             tail: Tail::default(),
@@ -922,6 +978,8 @@ pub struct Transform {
     pub travel: f32,
     /// The shape every copy melts into during this move. Only for moves.
     pub becomes: Option<ShapeKind>,
+    /// The text it changes into during this move, if any. Only for moves.
+    pub says: Words,
     /// How far along [`Project::forms_of`] it has come.
     #[serde(skip)]
     pub form: f32,
@@ -957,6 +1015,7 @@ impl Default for Transform {
             rest: 0.0,
             travel: 0.0,
             becomes: None,
+            says: Words::NONE,
             form: 0.0,
             beat: Beat::default(),
         }
@@ -965,6 +1024,11 @@ impl Default for Transform {
 impl Transform {
     pub fn base_default() -> Self {
         Self { scale_x: 0.9, scale_y: 0.9, scale_z: 0.9, rotate_z: 1.0, iterations: 12.0, ..Self::default() }
+    }
+
+    /// Whether this move leads to another [`Stage`].
+    pub fn changes_form(&self) -> bool {
+        self.becomes.is_some() || !self.says.is_empty()
     }
 
     /// The state reached after applying `step` on top of `self`.
@@ -996,7 +1060,8 @@ impl Transform {
             rest: (self.rest + step.rest).clamp(0.0, 1.0),
             travel: self.travel + step.travel,
             becomes: None,
-            form: self.form + step.becomes.is_some() as u32 as f32,
+            says: Words::NONE,
+            form: self.form + step.changes_form() as u32 as f32,
             beat: self.beat,
         }
     }
@@ -1030,6 +1095,7 @@ impl Transform {
             rest: l(self.rest, o.rest),
             travel: l(self.travel, o.travel),
             becomes: None,
+            says: Words::NONE,
             // Swinging past the end would begin the next shape.
             form: self.form + (o.form - self.form) * t.clamp(0.0, 1.0),
             beat: self.beat,
@@ -1504,15 +1570,29 @@ impl Project {
         std::iter::once(start).chain(steps).map(|t| &mut t.travel)
     }
 
-    /// The shapes an object goes through, one for every move that melts it.
-    pub fn forms_of(&self, object: usize) -> Vec<ShapeKind> {
+    /// The shapes and texts an object goes through, one for every move that
+    /// changes them.
+    pub fn forms_of(&self, object: usize) -> Vec<Stage> {
         self.forms_before(object, self.keyframes.items.len())
     }
 
     /// The same up to where a move begins.
-    pub fn forms_before(&self, object: usize, index: usize) -> Vec<ShapeKind> {
-        let step = |k: &Keyframe| if object == 0 { k.config.transform.becomes } else { k.config.objects.get(object - 1).and_then(|t| t.becomes) };
-        std::iter::once(self.shape_of(object).kind).chain(self.keyframes.items[..index].iter().filter_map(step)).collect()
+    pub fn forms_before(&self, object: usize, index: usize) -> Vec<Stage> {
+        let shape = self.shape_of(object);
+        let mut all = vec![Stage { kind: shape.kind, says: Words::new(&shape.text.says) }];
+        for k in &self.keyframes.items[..index] {
+            let step = if object == 0 { Some(&k.config.transform) } else { k.config.objects.get(object - 1) };
+            if let Some(t) = step.filter(|t| t.changes_form()) {
+                let last = all[all.len() - 1];
+                all.push(Stage { kind: t.becomes.unwrap_or(last.kind), says: if t.says.is_empty() { last.says } else { t.says } });
+            }
+        }
+        all
+    }
+
+    /// Whether an object shows its text at any time.
+    pub fn writes(&self, object: usize) -> bool {
+        self.shape_of(object).structure == StructureKind::Writing || self.forms_of(object).iter().any(|s| s.kind == ShapeKind::Text)
     }
 
     /// Exchange an object's shape and motion with the main form's, so anything
@@ -1572,6 +1652,12 @@ impl Project {
     /// Freeze the scene at a pose, dropping the animation.
     pub fn hold(&mut self, pose: &crate::timeline::Pose) {
         self.held = (1..=self.objects.len()).map(|n| self.ties_of(n, pose.frame)).collect();
+        for n in 0..=self.objects.len() {
+            let now = self.forms_of(n);
+            let now = now[(pose.of(n).form.round().max(0.0) as usize).min(now.len() - 1)];
+            let shape = self.shape_mut(n);
+            (shape.kind, shape.text.says) = (now.kind, now.says.text().into());
+        }
         self.transform = pose.transform;
         for (o, t) in self.objects.iter_mut().zip(&pose.objects) {
             o.transform = *t;
@@ -1939,6 +2025,14 @@ impl Project {
             c(&mut p.waves, 1.0, 16.0);
             c(&mut p.thickness, 0.002, 0.3);
             c(&mut p.marking_size, 0.0, 1.0);
+            let l = &mut s.text;
+            if let Some((end, _)) = l.says.char_indices().nth(crate::letters::LONGEST) {
+                l.says.truncate(end);
+            }
+            c(&mut l.thick, 0.01, 5.0);
+            c(&mut l.round, 0.0, 1.0);
+            c(&mut l.gap, -1.0, 5.0);
+            c(&mut l.lines, 0.2, 5.0);
             let r = &mut s.chance;
             r.shares = r.shares.clamp(1, 24);
             r.share = r.share.clamp(0, r.shares - 1);
@@ -2031,7 +2125,9 @@ impl Project {
             c(&mut t.travel, -100.0, 100.0);
             t.form = 0.0;
             if !step {
-                t.becomes = None;
+                (t.becomes, t.says) = (None, Words::NONE);
+            } else if let Some((end, _)) = t.says.text().char_indices().nth(crate::letters::LONGEST) {
+                t.says = Words::new(&t.says.text()[..end]);
             }
         }
         transform(&mut self.transform, false);

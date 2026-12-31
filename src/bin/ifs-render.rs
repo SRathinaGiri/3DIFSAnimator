@@ -45,7 +45,8 @@ options:
   --h265           use H.265 for .mp4
   --transparent    leave out the background where the format allows
   --list           list built-in scenes
-  --names          list every shape, pattern, warp, palette and other name";
+  --names          list every shape, pattern, warp, palette and other name
+  --fonts          list the fonts of this computer, for text";
 
 fn main() {
     let result = run();
@@ -119,6 +120,10 @@ fn run() -> Result<(), String> {
                 order.trails = Trails::ALL.into_iter().find(|c| c.1.eq_ignore_ascii_case(&which)).ok_or("--trails is none, tails, spirograph or strings")?.0;
             }
             "--loop" => order.closes = true,
+            "--fonts" => {
+                ifs_animator::letters::families().iter().for_each(|f| println!("{f}"));
+                return Ok(());
+            }
             "--names" => {
                 recipe::names().iter().for_each(|(key, names)| println!("{key}: {}\n", names.join(", ")));
                 return Ok(());

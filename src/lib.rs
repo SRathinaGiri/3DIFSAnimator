@@ -11,6 +11,7 @@ pub mod flower;
 pub mod morph;
 pub mod motion;
 pub mod ifs;
+pub mod letters;
 pub mod magnet;
 pub mod mesh;
 pub mod mesh_export;

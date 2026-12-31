@@ -31,6 +31,7 @@ pub struct Piece {
     pub t: f32,
     pub grown: f32,
     pub form: f32,
+    pub letter: u32,
     pub scatter: f32,
     pub id: u64,
 }
@@ -110,6 +111,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
                         t: if tail.rainbow { 1.0 - left } else { c.t },
                         grown: c.grown * left,
                         form: c.form,
+                        letter: c.letter,
                         scatter: c.scatter,
                         id: c.id,
                     })
@@ -156,7 +158,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
                 let mut out = vec![];
                 let mut add = |a: Vec3A, b: Vec3A, wide: f32, i: usize| {
                     if a.distance(b) > wide {
-                        out.push(Piece { at: stick(a.into(), b.into(), wide, 1.0), t: if tail.rainbow { age(*t) } else { copies[i].t }, grown: 1.0, form: 0.0, scatter: copies[i].scatter, id: copies[i].id ^ t.to_bits() as u64 });
+                        out.push(Piece { at: stick(a.into(), b.into(), wide, 1.0), t: if tail.rainbow { age(*t) } else { copies[i].t }, grown: 1.0, letter: 0, form: 0.0, scatter: copies[i].scatter, id: copies[i].id ^ t.to_bits() as u64 });
                     }
                 };
                 if order.len() == 1 {
@@ -199,7 +201,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
                     continue;
                 }
                 let at = stick(a.at.translation.into(), b.at.translation.into(), wide, 1.0 + (wide / legs[k]).min(0.5));
-                out.push(Piece { at, t: if tail.rainbow { age(times[k + 1]) } else { c.t }, grown: c.grown, form: 0.0, scatter: c.scatter, id: c.id ^ times[k].to_bits() as u64 });
+                out.push(Piece { at, t: if tail.rainbow { age(times[k + 1]) } else { c.t }, grown: c.grown, form: 0.0, letter: c.letter, scatter: c.scatter, id: c.id ^ times[k].to_bits() as u64 });
             }
             out
         })

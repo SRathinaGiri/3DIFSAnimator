@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, *};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
 
 pub const AXES: [Color32; 3] = [Color32::from_rgb(244, 92, 92), Color32::from_rgb(108, 208, 108), Color32::from_rgb(98, 156, 255)];
 
@@ -80,6 +81,12 @@ pub fn follow(ctx: &Context) -> bool {
 }
 
 pub fn install(ctx: &Context, theme: ThemePreference) {
+    if let Some(signs) = crate::letters::more_signs() {
+        let mut fonts = FontDefinitions::default();
+        fonts.font_data.insert("signs".into(), Arc::new(FontData::from_owned(signs)));
+        fonts.families.values_mut().for_each(|f| f.push("signs".into()));
+        ctx.set_fonts(fonts);
+    }
     ctx.set_theme(theme);
     follow(ctx);
     for (theme, c) in [(Theme::Dark, &DARK), (Theme::Light, &LIGHT)] {

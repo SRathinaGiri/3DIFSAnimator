@@ -24,7 +24,13 @@ impl App {
     }
 
     pub(super) fn object_name(&self, n: usize) -> String {
-        format!("{} {}", self.object_number(n), self.project.shape_of(n).kind.label())
+        let s = self.project.shape_of(n);
+        if s.kind == ShapeKind::Text || s.structure == StructureKind::Writing {
+            let words: String = s.text.says.split_whitespace().collect::<Vec<_>>().join(" ");
+            let short: String = words.chars().take(12).collect();
+            return format!("{} \u{201c}{short}{}\u{201d}", self.object_number(n), if short == words { "" } else { "..." });
+        }
+        format!("{} {}", self.object_number(n), s.kind.label())
     }
 
     /// Which object the panel below edits. Hidden while there is only one.
@@ -48,7 +54,7 @@ impl App {
     }
 
     /// Settle a new object: list it behind the one it grows on and choose it.
-    fn choose_new(&mut self, n: usize) {
+    pub(super) fn choose_new(&mut self, n: usize) {
         // Colours of its own, so each level stands out.
         let palettes = presets::PALETTES.len();
         let taken = |i: &usize| self.project.objects[..n - 1].iter().any(|o| o.own_colors && o.colors == presets::PALETTES[*i].1);
@@ -82,6 +88,10 @@ impl App {
 
     fn grow_shape(&mut self, on: usize, kind: ShapeKind) {
         let n = self.project.add_object(Object { parent: Some(on), shape: Shape { kind, ..Shape::default() }, ..Object::default() });
+        if kind == ShapeKind::Text {
+            let o = &mut self.project.objects[n - 1];
+            (o.turn, o.shape.text.says) = ([0.0, 0.0, 90.0], self.words.clone());
+        }
         self.choose_new(n);
     }
 

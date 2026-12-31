@@ -26,6 +26,10 @@
 | inside out, bubble mirror | warp Inversion; Apollonian Spheres |
 | mathematical, equation | Mandelbulb, Julia, Hopf Rings, Lorenz, Gyroid, Supershape, Harmonic |
 | chaos, butterfly | Lorenz Attractor |
+| a name, a year, a greeting, a title, a logo in words | `"text"` on a shape: solid letters, echoes in depth, a ring of words. Give the words the front and centre of the picture |
+| words made of stars, balls, flowers, tiny words | structure Writing with that `type` and a `text` |
+| 2026 turns into 2027, one word becomes another | `"says"` in a move, with a wave |
+| fireworks | tiny shining Spheres with `fold_mode` Octahedral, 3 `copies` with `move` [1.1, 0.35, 0.5], a Tail, `arrives` with Ease Out; see new-year-2027 |
 | growing, blooming, being built | few `copies` at the start, a move adding many |
 | first this, then that sprouts or appears | `"arrives": 2` on the object: it grows in during move 2 |
 | breathing, pulsing | move `scale` 1.02 and then 0.98, both Smooth |

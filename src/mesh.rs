@@ -492,6 +492,7 @@ fn builtin(shape: &Shape, faces: f32, vertices: f32) -> RawMesh {
         | ShapeKind::Supershape
         | ShapeKind::Harmonic => crate::figures::build(kind, faces, julia_c),
         ShapeKind::Petal => petal(&shape.petal, faces),
+        ShapeKind::Text => crate::letters::solid(&shape.text, faces),
         ShapeKind::Star => {
             let outline: Vec<Vec2> = (0..10)
                 .map(|i| Vec2::from_angle(PI / 2.0 + PI * i as f32 / 5.0) * if i % 2 == 0 { 0.5 } else { 0.21 })

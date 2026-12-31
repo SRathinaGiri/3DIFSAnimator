@@ -1,0 +1,24 @@
+{
+  "about": "A word written with hundreds of small copies of itself, which fly into place and then write the next word",
+  "shape": {
+    "text": { "says": "HELLO", "cut": "Whole", "round": 0 },
+    "type": "Text",
+    "structure": "Writing",
+    "structure_depth": 5,
+    "size": 8,
+    "faces": 40,
+    "wave": { "order": "First to last", "spread": 0.6 },
+    "scatter": "Swirl"
+  },
+  "transform": { "scatter": 1 },
+  "material": { "preset": "Porcelain", "glow": 0.35 },
+  "palette": "Sunset",
+  "background": ["#070b1c", "#241236"],
+  "camera": { "azimuth": -105, "elevation": 8, "fov": 40, "fit": 1.08 },
+  "moves": [
+    { "seconds": 3, "easing": "Smooth", "camera": { "orbit": 15 }, "transform": { "scatter": -1 } },
+    { "seconds": 1, "camera": { "orbit": 4 } },
+    { "seconds": 3, "easing": "Smooth", "camera": { "orbit": 14 }, "transform": { "says": "WORLD" } },
+    { "seconds": 1, "camera": { "orbit": 4 } }
+  ]
+}

@@ -17,12 +17,12 @@ pub type Cloud = Vec<(Affine3A, f32)>;
 
 pub fn is_equation(kind: StructureKind) -> bool {
     use StructureKind::*;
-    matches!(kind, Julia | Apollonian | Hopf | Lorenz | Aizawa | Thomas | Halvorsen | Field | Falling | Orbits)
+    matches!(kind, Julia | Apollonian | Hopf | Lorenz | Aizawa | Thomas | Halvorsen | Field | Falling | Orbits | Writing)
 }
 
 /// Whether animating `morph` changes this structure.
 pub fn morphs(kind: StructureKind) -> bool {
-    is_equation(kind) && !matches!(kind, StructureKind::Apollonian | StructureKind::Field)
+    is_equation(kind) && !matches!(kind, StructureKind::Apollonian | StructureKind::Field | StructureKind::Writing)
 }
 
 /// Whether the copies of this structure move about in a ball, whatever the
@@ -33,7 +33,8 @@ pub fn moves(kind: StructureKind) -> bool {
 
 type Key = (StructureKind, i32, [u32; 4], Option<([u32; 7], FoldMode, i32)>);
 
-/// The copies of an equation structure. Recent results are remembered.
+/// The copies of an equation structure. Recent results are remembered. The
+/// Writing structure is not made here, as it depends on what the moves say.
 ///
 /// `layer` counts iterations: in a Julia set every layer turns the constant by
 /// `twist`, so stacked layers become slices of one solid.

@@ -437,7 +437,7 @@ impl App {
 
     fn map_handles(&mut self, ui: &Ui, s: &Screen, press: Option<Pos2>, clicked: bool) -> bool {
         let shape = &self.project.shape;
-        let half = Vec3::new(shape.size_x, shape.size_y, shape.size_z) * 0.5;
+        let half = crate::ifs::half_size(shape);
         // The chosen object stands in for the main form here.
         let place = half * timeline::state_before(&self.project, self.selected.map_or(0, |i| i + 1)).transform.spread;
         let at = |m: &IfsMap| Vec3::from(m.offset) * place;

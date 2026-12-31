@@ -439,6 +439,8 @@ pub const STARTERS: &[Preset<Project>] = presets![
     "Hopf Fibration", "Linked circles from the fourth dimension, rolling through each other", |p| *p = cooked(include_str!("../recipes/hopf-fibration.json"));
     "Lorenz Butterfly", "The butterfly of chaos theory, drawn in beads", |p| *p = cooked(include_str!("../recipes/lorenz-butterfly.json"));
     "Mandelbulb Garden", "A Mandelbulb with smaller bulbs budding on every side, twice over", |p| *p = cooked(include_str!("../recipes/mandelbulb-garden.json"));
+    "New Year 2027", "A row of golden years turns from 2026 to 2027, and the fireworks begin", |p| *p = cooked(include_str!("../recipes/new-year-2027.json"));
+    "Words of Words", "A word written with small copies of itself, which then write the next one", |p| *p = cooked(include_str!("../recipes/words-of-words.json"));
 ];
 
 /// A scene kept as a recipe file; these double as examples for writing others.
@@ -533,9 +535,13 @@ fn without_tails(p: &Project) -> Project {
 pub fn frame(p: &Project, camera: &Camera) -> Camera {
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     let p = &without_tails(p);
+    let looks = crate::ifs::looks(p);
     let built = crate::ifs::build(p, &crate::timeline::pose_at(p, 0), &vec![1; p.objects.len() + 1]);
-    for (object, i) in built.groups.iter().flat_map(|g| built.list[g.start..g.end].iter().map(|i| (g.object, i))) {
-        let (centre, axes) = axes(p.shape_of(object), &i.rows);
+    for (half, i) in built.groups.iter().flat_map(|g| {
+        let half = crate::ifs::half_of_look(p, &looks[g.mesh]);
+        built.list[g.start..g.end].iter().map(move |i| (half, i))
+    }) {
+        let (centre, axes) = axes(half, &i.rows);
         let reach = axes[0].abs() + axes[1].abs() + axes[2].abs();
         lo = lo.min(centre - reach);
         hi = hi.max(centre + reach);
@@ -556,16 +562,17 @@ pub fn lay_ground(p: &mut Project) {
     const FRAMES: u32 = 9;
     let last = crate::timeline::total_frames(p) - 1;
     let q = &without_tails(p);
+    let looks = crate::ifs::looks(q);
     let (mut low, mut wide) = (f32::INFINITY, 0.0f32);
     for n in 0..FRAMES {
         let pose = crate::timeline::pose_at(q, last * n / (FRAMES - 1));
         let built = crate::ifs::build(q, &pose, &vec![1; q.objects.len() + 1]);
         for g in &built.groups {
-            let shape = q.shape_of(g.object);
+            let (kind, half) = (looks[g.mesh].face.kind, crate::ifs::half_of_look(q, &looks[g.mesh]));
             for i in &built.list[g.start..g.end] {
-                let (centre, axes) = axes(shape, &i.rows);
+                let (centre, axes) = axes(half, &i.rows);
                 let down = Vec3::from(axes.map(|a| a.z));
-                low = low.min(centre.z - if is_boxy(shape.kind) { down.abs().element_sum() } else { down.length() });
+                low = low.min(centre.z - if is_boxy(kind) { down.abs().element_sum() } else { down.length() });
                 wide = wide.max(centre.truncate().length() + axes.iter().map(|a| a.length()).fold(0.0, f32::max));
             }
         }
@@ -593,13 +600,13 @@ pub fn night(m: &mut Material) {
 /// Whether a shape reaches into the corners of its box.
 fn is_boxy(kind: ShapeKind) -> bool {
     use ShapeKind::*;
-    matches!(kind, Cube | RoundedCube | Frame | Plane | Cylinder | Prism | Column | Arch | Gear | Pyramid | Turret)
+    matches!(kind, Cube | RoundedCube | Frame | Plane | Cylinder | Prism | Column | Arch | Gear | Pyramid | Turret | Text)
 }
 
 /// Centre and half axes of one copy.
-fn axes(s: &Shape, rows: &[[f32; 4]; 3]) -> (Vec3, [Vec3; 3]) {
+fn axes(half: Vec3, rows: &[[f32; 4]; 3]) -> (Vec3, [Vec3; 3]) {
     let column = |c: usize, by: f32| Vec3::new(rows[0][c], rows[1][c], rows[2][c]) * by;
-    (column(3, 1.0), [column(0, s.size_x * 0.5), column(1, s.size_y * 0.5), column(2, s.size_z * 0.5)])
+    (column(3, 1.0), [column(0, half.x), column(1, half.y), column(2, half.z)])
 }
 
 /// The closest camera that keeps the form in the picture from every angle the
@@ -608,6 +615,7 @@ pub fn frame_animation(p: &Project) -> Camera {
     const FRAMES: u32 = 7;
     const MOST: usize = 4000;
     let p = &without_tails(p);
+    let looks = crate::ifs::looks(p);
     let last = crate::timeline::total_frames(p) - 1;
     let directions: Vec<Vec3> = (0..90)
         .map(|i| {
@@ -623,11 +631,10 @@ pub fn frame_animation(p: &Project) -> Camera {
             let built = crate::ifs::build(p, &pose, &vec![1; p.objects.len() + 1]);
             let mut outer = vec![(f32::MIN, Vec3::ZERO); directions.len()];
             for g in &built.groups {
-                let shape = p.shape_of(g.object);
-                let boxy = is_boxy(shape.kind);
+                let (boxy, half) = (is_boxy(looks[g.mesh].face.kind), crate::ifs::half_of_look(p, &looks[g.mesh]));
                 let list = &built.list[g.start..g.end];
                 for i in list.iter().step_by(list.len().div_ceil(MOST).max(1)) {
-                    let (centre, axes) = axes(shape, &i.rows);
+                    let (centre, axes) = axes(half, &i.rows);
                     for (d, best) in directions.iter().zip(&mut outer) {
                         let along = Vec3::from(axes.map(|a| a.dot(*d)));
                         let pick = if boxy { along.signum() } else { along.normalize_or_zero() };
