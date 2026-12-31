@@ -1016,6 +1016,32 @@ impl Renderer {
         order.len() as u32
     }
 
+    /// Bytes on the graphics card for drawing pictures of this size, about.
+    pub fn picture_bytes(&self, o: &Options, blurred: bool, stereo: bool) -> u64 {
+        let sums = if !blurred { 0 } else if stereo { 2 } else { 1 };
+        self.bytes_for((o.width, o.height), if o.supersample { 2 } else { 1 }, sums)
+    }
+
+    /// The same for what is there now.
+    pub fn held_bytes(&self) -> u64 {
+        self.targets.as_ref().map_or(0, |t| self.bytes_for(t.eye, t.scale, t.sums.len() as u64))
+    }
+
+    fn bytes_for(&self, (w, h): (u32, u32), scale: u32, sums: u64) -> u64 {
+        let size = |f: wgpu::TextureFormat| f.block_copy_size(None).unwrap_or(4) as u64;
+        // As in `update_targets`: colour and depth, the smooth picture, and the sums.
+        let each = (size(HDR) + size(DEPTH)) * SAMPLES as u64 + size(HDR) + size(sum_format(&self.gpu.device)) * sums;
+        w as u64 * h as u64 * (scale as u64).pow(2) * each
+    }
+
+    /// Give the memory for pictures back to the graphics card, at once.
+    pub fn let_go(&mut self) {
+        if self.targets.take().is_some() {
+            // Should this fail, the memory comes back a little later.
+            let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+    }
+
     fn update_targets(&mut self, eye: (u32, u32), scale: u32, out: Option<(u32, u32)>, bloom: bool, sums: usize) {
         let out_size = out.unwrap_or(eye);
         if let Some(t) = &self.targets
@@ -1026,6 +1052,8 @@ impl Renderer {
         {
             return;
         }
+        // Old and new together may be too much for the graphics card.
+        self.let_go();
         let d = &self.gpu.device;
         let view = |t: wgpu::Texture| t.create_view(&Default::default());
         let (w, h) = (eye.0 * scale, eye.1 * scale);

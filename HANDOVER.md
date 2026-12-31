@@ -27,33 +27,39 @@ Seen on the computer with the fault (Windows 11, GT 710, NVIDIA driver 456.71 / 
 - **OpenGL works**, without and with the window.
 - On the development computer (Intel Iris Xe) nothing fails, with any system.
 
-Not known: which part of the window causes it, and whether it happens before or after a scene with
-shadows, mirrors or glass was opened. Ideas, none of them tested: the way pictures are shown
-(swap chain, latency waitable object), copying the thumbnails (`Thumbs::store`), sharing the
-picture texture with egui, two renderers on one device, ray shaders compiled in the background.
+## What was found on 31-12-2026, on the GT 710
 
-## First step
+**The loss of DirectX 12 comes from too much card memory in use**, and is fixed. The window drew its
+picture at double size for smooth edges, which takes about 1 GB on a 4K screen.
 
-1. Build and run the new report. It opens the real window seven times, each time without one part.
-   Leave mouse and keyboard alone until it ends. It writes to a temporary folder, not to your
-   settings.
+- The card has 2 GB. Up to 965 MB in use worked, from 1000 MB it was lost. The coarse picture was
+  lost too once other memory was held, so it is the memory and not the double size itself.
+- Windows first allows the program 1706 MB, then only 600 to 900 MB once the window shows. That is
+  why `graphics::spare` goes by the size of the card, and stays below 40 % of it.
+- Small pictures, shadows and the way pictures are shown are not needed for the loss.
 
-   ```
-   cargo build --release
-   target\release\ifs-render.exe --graphics-report
-   ```
+Changed: `App::fine_fits` decides about double size, `Renderer::let_go` frees old pictures before
+new ones are made and before an export, and resizing the window during an export no longer ends
+the program (`export::hold_back`). *Settings > Preview size* sets how large the preview is. Trials
+(`IFS_TRIAL`) still fill all the space, as that is the hardest case.
 
-   Both programs must lie in the same folder. Allow several minutes.
-2. Compare the `== window, ...` parts:
-   - fails only with small pictures: look at `src/ui/thumbs.rs`
-   - fails only with the large picture: `App::draw_view` in `src/ui/mod.rs`
-   - works only with "simple way to show pictures": set
-     `latency_waitable_object = None` for DirectX in `ui::run`
-   - fails even without any pictures: egui, wgpu or the driver; try a plain eframe window
-   - fails only with shadows: `src/render/rays.wgsl` and `Gpu::prepare`
-3. After a failure, `unfinished list` lines show the last work of the card (DRED). `>>> <<<` marks
-   where it stopped. **This part has never been seen working**: an artificial loss on the
-   development computer left no such lines.
+## Still open
+
+- **Shadows while the window changes its size**: the card stops answering (0x887A0006), seen 2 of 2
+  times with the large preview. The `unfinished list` lines work here: it stopped in a `draw` of
+  `scene`, so one drawing probably takes too long. Without resizing nothing was lost, neither with
+  the large preview nor with 640 or 1000 points.
+- An export with the large preview open used up to 934 MB, which is close to the limit.
+- **OpenGL**: `glass_that_does_not_bend_is_not_seen` can fail the first time with "Could not lock
+  adapter context". The version before this work does so too. A second run passes.
+- Vulkan still crashes, as before.
+
+To repeat the report, leave mouse and keyboard alone and run:
+
+```
+cargo build --release
+target\release\ifs-render.exe --graphics-report
+```
 
 A fix can be tried on the spot by choosing DirectX 12 in *Settings > Graphics*. If it fails, the
 editor switches again by itself. To make it forget what failed, delete `graphics.json` in
@@ -94,8 +100,8 @@ $env:IFS_NEED_GPU=1; $env:IFS_GRAPHICS="dx12"; cargo test --test render
 $env:IFS_GRAPHICS="gl"; cargo test --test render -- --test-threads=1
 ```
 
-At handover: 94 general tests pass, and 17 picture tests each with DirectX 12, Vulkan and OpenGL, on
-the development computer. OpenGL has crashed there with several test threads at once. Vulkan tests
+At handover: 97 general tests pass. The 17 picture tests pass with DirectX 12 and OpenGL on the
+GT 710. Before this fix they passed with Vulkan too, on the development computer. OpenGL has crashed there with several test threads at once. Vulkan tests
 are expected to crash on the GT 710.
 
 ## Left over from the audit

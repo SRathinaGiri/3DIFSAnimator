@@ -1,6 +1,6 @@
 //! The 3D view: orbiting, zooming, and handles that edit the scene in place.
 
-use super::{App, Show, Tab, Tool, Turning, style::*};
+use super::{App, Show, Tab, Tool, Turning, settings::PREVIEW, style::*};
 use crate::project::{Sides, *};
 use crate::render::{CameraFrame, Options, output_size};
 use crate::timeline;
@@ -178,6 +178,12 @@ fn gizmo(ui: &Ui, s: &Screen, origin: Vec3, tool: Tool, use_axis: [bool; 3], gra
     (delta, hot.is_some())
 }
 
+/// How large to show the whole picture `out`, so that the longer side of one eye
+/// measures `size`, as far as there is room.
+fn preview_scale(room: Vec2, out: Vec2, eye: f32, size: f32) -> f32 {
+    (room.x / out.x).min(room.y / out.y).min(size / eye).max(0.001)
+}
+
 impl App {
     pub(super) fn viewport(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
@@ -189,7 +195,9 @@ impl App {
         let (rw, rh) = (v.render_width.max(1.0), v.render_height.max(1.0));
         let (ow, oh) = output_size(v, rw as u32, rh as u32);
         let fit = area.shrink(10.0);
-        let scale = (fit.width() / ow as f32).min(fit.height() / oh as f32).max(0.001);
+        // How a graphics card copes is best seen with the largest picture.
+        let size = if crate::graphics::trial().is_some() { f32::INFINITY } else { self.settings.preview.clamp(*PREVIEW.start(), *PREVIEW.end()) };
+        let scale = preview_scale(fit.size(), vec2(ow as f32, oh as f32), rw.max(rh), size);
         let rect = Rect::from_center_size(area.center(), vec2(ow as f32, oh as f32) * scale);
         let px = scale * ui.ctx().pixels_per_point();
         let pose = self.current_pose();
@@ -792,5 +800,16 @@ mod tests {
             assert!((0..3).all(|i| (next[i] - now[i]).abs() <= 180.0));
             now = next;
         }
+    }
+
+    #[test]
+    fn the_preview_has_its_own_size() {
+        let (room, eye) = (vec2(1900.0, 1000.0), 1920.0);
+        let width = |room, out: Vec2, size| (preview_scale(room, out, eye, size) * out.x).round();
+        assert_eq!(width(room, vec2(1920.0, 1080.0), 640.0), 640.0);
+        // Both eyes side by side: each as large as before.
+        assert_eq!(width(room, vec2(3840.0, 1080.0), 640.0), 1280.0);
+        // Never larger than the room there is.
+        assert_eq!(width(room, vec2(3840.0, 1080.0), 1200.0), 1900.0);
     }
 }

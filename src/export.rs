@@ -11,7 +11,8 @@ use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -71,6 +72,35 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// Set once, when the job ends.
     pub result: Mutex<Option<Result<String, String>>>,
+}
+
+/// Held while an export sends work to the graphics card.
+static TURN: Mutex<()> = Mutex::new(());
+/// Until when exports have to wait.
+static HOLD: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Have exports send nothing to the graphics card for a moment, as the window
+/// can only change its size while the card is idle. Never for long, as a window
+/// that is out of sight may not come around to [`go_on`].
+pub fn hold_back() {
+    *HOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(1));
+    // The picture being sent now is let through.
+    drop(TURN.lock());
+}
+
+pub fn go_on() {
+    *HOLD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn turn() -> MutexGuard<'static, ()> {
+    loop {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if HOLD.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t <= Instant::now()) {
+            return turn;
+        }
+        drop(turn);
+        std::thread::sleep(Duration::from_millis(4));
+    }
 }
 
 pub fn options(p: &Project) -> Options {
@@ -194,11 +224,13 @@ fn frames(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, mu
         if progress.cancel.load(Relaxed) {
             return Err("cancelled".into());
         }
+        let turn = turn();
         let stats = renderer.render_blurred(&job.project, &timeline::pose_at(&job.project, frame), &opts, usize::MAX)?;
         if let Some(e) = stats.mesh_error {
             return Err(format!("imported mesh: {e}"));
         }
         pending.push_back(((frame, long), renderer.begin_read()));
+        drop(turn);
         if pending.len() > 1 {
             deliver(pending.pop_front().expect("just checked"))?;
         }
@@ -365,6 +397,21 @@ fn video(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exports_wait_while_the_window_changes_its_size() {
+        hold_back();
+        let began = Instant::now();
+        let waits = std::thread::spawn(move || drop(turn()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waits.is_finished());
+        go_on();
+        waits.join().unwrap();
+        assert!(began.elapsed() < Duration::from_millis(900));
+        // Not for ever, should nobody say when to go on.
+        hold_back();
+        drop(turn());
+    }
 
     #[test]
     fn a_gif_lasts_as_long_as_the_animation() {

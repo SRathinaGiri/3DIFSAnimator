@@ -255,12 +255,21 @@ impl App {
         {
             return;
         }
+        self.free_picture();
         self.job = Some(export::start(self.renderer.gpu.clone(), job));
         self.export.open = false;
     }
 
+    /// Leave the memory of the graphics card to an export. What was drawn last
+    /// stays on screen.
+    fn free_picture(&mut self) {
+        self.renderer.let_go();
+        self.fits = None;
+    }
+
     /// Stills are quick enough to do right away, with a renderer of their own.
     fn export_still(&mut self, path: &std::path::Path, picture: bool) -> Result<String, String> {
+        self.free_picture();
         let mut renderer = crate::render::Renderer::new(self.renderer.gpu.clone());
         let mut options = export::options(&self.project);
         if !picture {

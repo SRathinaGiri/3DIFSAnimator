@@ -224,6 +224,10 @@ theme, and whether the program starts with a new project or the last one. Choice
 while working are remembered as the new defaults; turn off *Remember what I choose while
 working* to keep them fixed. A saved project keeps its own.
 
+*Preview size* is the longer side of the picture in the middle of the window. With both
+eyes side by side the picture is twice as wide, so that each eye keeps its size. It only
+gets smaller if the window has no room for it. Exports are not affected.
+
 ## Project files
 
 Projects are saved as `.ifs` files, which are plain JSON inside. Older `.json` projects

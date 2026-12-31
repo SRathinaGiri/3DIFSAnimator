@@ -324,7 +324,7 @@ static SPEAK: AtomicBool = AtomicBool::new(false);
 static BOOK: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
 /// Write down one line for whoever wants to find out what went wrong.
-fn note(line: &str) {
+pub fn note(line: &str) {
     use std::io::Write;
     static LINES: AtomicU32 = AtomicU32::new(0);
     // The same complaint may come with every picture.
@@ -366,6 +366,12 @@ pub fn record(file: Option<&Path>) {
 }
 
 static LOST: Mutex<Option<Instant>> = Mutex::new(None);
+static RESIZE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window could not take on its new size since this was last asked.
+pub fn resize_failed() -> bool {
+    RESIZE.swap(false, SeqCst)
+}
 
 /// Whether the graphics card was reset or ran out of memory. Nothing can be
 /// drawn from then on.
@@ -379,7 +385,9 @@ fn lost_for() -> Option<Duration> {
 
 /// Listen for the loss of the graphics card, which is not reported otherwise,
 /// and do not stumble over what follows from it.
-pub fn listen(device: &wgpu::Device, about: &wgpu::AdapterInfo, wake: impl Fn() + Send + 'static) {
+pub fn listen(device: &wgpu::Device, about: &wgpu::AdapterInfo, wake: impl Fn() + Send + Sync + 'static) {
+    let wake = std::sync::Arc::new(wake);
+    let again = wake.clone();
     let l = device.limits();
     note(&format!("{} ({:?}, {:?}), driver {} {}, textures {}, buffers {} MB", about.name, about.backend, about.device_type, about.driver, about.driver_info, l.max_texture_dimension_2d, l.max_buffer_size >> 20));
     #[cfg(windows)]
@@ -394,8 +402,12 @@ pub fn listen(device: &wgpu::Device, about: &wgpu::AdapterInfo, wake: impl Fn() 
             wake();
         }
     });
-    device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| {
-        if !lost() {
+    device.on_uncaptured_error(std::sync::Arc::new(move |e: wgpu::Error| {
+        // An export kept the card busy just when the window changed its size.
+        if format!("{e:?} {e}").contains("reconfiguring the Surface") {
+            RESIZE.store(true, SeqCst);
+            again();
+        } else if !lost() {
             note(&format!("ERROR {e}"));
             panic!("{e}");
         }
@@ -406,6 +418,35 @@ pub fn listen(device: &wgpu::Device, about: &wgpu::AdapterInfo, wake: impl Fn() 
 /// in the middle of something.
 #[cfg(windows)]
 static RAW: Mutex<Option<windows::Win32::Graphics::Direct3D12::ID3D12Device>> = Mutex::new(None);
+
+/// How many bytes of memory the graphics card has, and how many this program
+/// uses. None where that is not known.
+pub fn memory() -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Dxgi::*;
+        let device = RAW.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: the card is only asked, and `info` lives through the call.
+        unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory1().ok()?;
+            let card: IDXGIAdapter3 = factory.EnumAdapterByLuid(device.GetAdapterLuid()).ok()?;
+            card.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok()?;
+            // What Windows allows shrinks once a window is open. But a card that
+            // shares the computer's memory has next to none of its own.
+            let size = (card.GetDesc().ok()?.DedicatedVideoMemory as u64).max(info.Budget);
+            (size > 0).then_some((size, info.CurrentUsage))
+        }
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Whether the window can take so many more bytes. A GeForce GT 710 with 2 GB was
+/// lost as soon as the program used about half of it, so stay well below.
+pub fn spare(size: u64, used: u64, more: u64) -> bool {
+    used + more <= size / 5 * 2
+}
 
 /// Have Windows keep track of what the graphics card is doing. It costs some
 /// speed, and has to be done before the card is opened.
@@ -768,6 +809,15 @@ mod tests {
         assert_eq!(k.choice, None);
         // Nothing works: left to chance, and tried again the next time.
         assert_eq!(Known::default().settle("1", &[], |_| false), None);
+    }
+
+    #[test]
+    fn large_pictures_stay_within_the_card() {
+        let mb = |n: u64| n << 20;
+        // Measured on a card with 2 GB: 728 MB in all worked, 1000 MB did not.
+        assert!(spare(mb(2048), mb(173), mb(555)));
+        assert!(!spare(mb(2048), mb(173), mb(827)));
+        assert!(spare(mb(8192), mb(173), mb(2000)));
     }
 
     #[test]

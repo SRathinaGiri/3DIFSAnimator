@@ -8,12 +8,17 @@ use crate::project::*;
 use eframe::egui::*;
 use std::path::{Path, PathBuf};
 
+/// How small and large the preview can be made.
+pub const PREVIEW: std::ops::RangeInclusive<f32> = 240.0..=2400.0;
+
 /// What new projects and exports start with, and how the program behaves.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub view: View,
     pub grid: bool,
+    /// Longer side of the preview on screen, in points and for one eye.
+    pub preview: f32,
     /// Name of the export format.
     pub export: String,
     pub fps: f32,
@@ -34,6 +39,7 @@ impl Default for Settings {
         Self {
             view: View::default(),
             grid: true,
+            preview: 640.0,
             export: String::new(),
             fps: 24.0,
             follow: true,
@@ -189,6 +195,7 @@ impl App {
 
                 heading(ui, "While working");
                 slider(ui, "Detail", &mut s.view.preview_quality, 5.0..=300.0, 100.0, "%", "Roundness of curved shapes in the 3D view. Lower is faster.");
+                slider_with(ui, "Preview size", &mut s.preview, 640.0, "The longer side of the picture in the middle of the window. With both eyes side by side it is twice as wide.", |v| Slider::new(v, PREVIEW).integer().step_by(10.0));
                 ui.checkbox(&mut s.grid, "Show the grid in new projects");
                 ui.checkbox(&mut s.follow, "Remember what I choose while working")
                     .on_hover_text("The 3D layout, picture size, quality and format chosen last become the settings above. Turn this off to keep them fixed.");

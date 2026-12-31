@@ -260,6 +260,8 @@ pub struct App {
     renderer: Renderer,
     view_texture: Option<(TextureId, wgpu::Texture)>,
     drawn: Option<(Project, Pose, (u32, u32, bool, usize))>,
+    /// Whether the card has the memory for a fine picture of this size, and since when.
+    fits: Option<((u32, u32, bool, bool), bool, Instant)>,
     /// Show the camera's blur while editing, where that is quick enough.
     soft_view: bool,
     /// Something is being dragged.
@@ -534,6 +536,7 @@ impl App {
             },
             view_texture: None,
             drawn: None,
+            fits: None,
             soft_view: true,
             busy: false,
             picture_time: 10.0,
@@ -873,6 +876,29 @@ impl App {
         self.follow_sound();
     }
 
+    /// Whether the graphics card has the memory to draw at double size.
+    fn fine_fits(&mut self, o: &Options, blurred: bool) -> bool {
+        let key = (o.width, o.height, blurred, self.job.is_some());
+        // Yes stays yes, so that the picture does not flicker. After a no, there
+        // may be more memory later, such as when an export is over.
+        if let Some((k, fits, since)) = self.fits
+            && k == key
+            && (fits || since.elapsed().as_secs() < 1)
+        {
+            return fits;
+        }
+        let fits = graphics::memory().is_none_or(|(size, used)| {
+            let mut more = self.renderer.picture_bytes(o, blurred, self.project.view.mode.is_stereo());
+            if self.job.is_some() {
+                let p = &self.project;
+                more += self.renderer.picture_bytes(&crate::export::options(p), p.view.blur.is_on(), p.view.mode.is_stereo());
+            }
+            graphics::spare(size, used.saturating_sub(self.renderer.held_bytes()), more)
+        });
+        self.fits = Some((key, fits, Instant::now()));
+        fits
+    }
+
     /// Render the viewport picture, if anything it shows has changed.
     fn draw_view(&mut self, pose: &Pose, mut o: Options) -> Result<Option<TextureId>, String> {
         if graphics::leaves_out("view") {
@@ -884,9 +910,13 @@ impl App {
         let cost = self.picture_time + self.stats.triangles as f32 / 500_000.0;
         let most = ((patience / cost) as usize).min(32);
         let most = if most < 6 { 1 } else { most.next_power_of_two().min(32) };
+        o.supersample = o.supersample && self.fine_fits(&o, most > 1);
         let key = (o.width, o.height, o.supersample, most);
         let same = self.drawn.as_ref().is_some_and(|(p, q, k)| *k == key && q == pose && *p == self.project);
         if !same {
+            if graphics::trial().is_some() {
+                graphics::note(&format!("large picture {}x{}, fine {}, memory {:?} MB", o.width, o.height, o.supersample, graphics::memory().map(|(all, used)| (all >> 20, used >> 20))));
+            }
             let began = Instant::now();
             self.stats = if most > 1 { self.renderer.render_blurred(&self.project, pose, &o, most)? } else { self.renderer.render(&self.project, pose, &o)? };
             // Averaged, so that one slow picture does not make it flicker.
@@ -1007,8 +1037,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::export::go_on();
         if graphics::lost() {
             self.autosave();
             graphics::restart();
@@ -1081,6 +1112,15 @@ impl eframe::App for App {
         if graphics::lost() {
             self.autosave();
             graphics::restart();
+        }
+        if graphics::resize_failed()
+            && let Some(mut c) = frame.wgpu_surface_config()
+        {
+            // The window is painted right after this, and sized anew before that if
+            // anything about it has changed. Zero and one mean the same here.
+            crate::export::hold_back();
+            c.desired_maximum_frame_latency = Some(if c.desired_maximum_frame_latency == Some(1) { 0 } else { 1 });
+            frame.set_wgpu_surface_config(c);
         }
         if graphics::trial().is_some() {
             graphics::trial_step();
