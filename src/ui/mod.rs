@@ -259,7 +259,9 @@ pub struct App {
     state: egui_wgpu::RenderState,
     renderer: Renderer,
     view_texture: Option<(TextureId, wgpu::Texture)>,
-    drawn: Option<(Project, Pose, (u32, u32, bool, usize))>,
+    drawn: Option<(Project, Pose, (u32, u32, bool, usize, bool))>,
+    /// When the picture was last seen to change.
+    changed: Instant,
     /// Whether the card has the memory for a fine picture of this size, and since when.
     fits: Option<((u32, u32, bool, bool), bool, Instant)>,
     /// Show the camera's blur while editing, where that is quick enough.
@@ -462,6 +464,11 @@ fn versions_in(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Milliseconds the editor may stand still for shadows, mirrors and glass.
+const PATIENCE: f32 = 2500.0;
+/// How long nothing may change before they are drawn, where they take long.
+const SETTLED: Duration = Duration::from_millis(400);
+
 impl App {
     fn new(cc: &eframe::CreationContext, open: Option<PathBuf>) -> Result<Self, String> {
         let state = cc.wgpu_render_state.clone().ok_or("this program needs a graphics driver with DirectX 12, Vulkan or Metal")?;
@@ -536,6 +543,7 @@ impl App {
             },
             view_texture: None,
             drawn: None,
+            changed: Instant::now(),
             fits: None,
             soft_view: true,
             busy: false,
@@ -899,8 +907,25 @@ impl App {
         fits
     }
 
+    /// The same picture, coarser if the light in it would take too long.
+    fn quick_enough(&self, mut o: Options) -> Options {
+        if self.renderer.plain {
+            return o;
+        }
+        if self.renderer.ray_time(&o) > PATIENCE {
+            o.supersample = false;
+        }
+        let time = self.renderer.ray_time(&o);
+        if time > PATIENCE {
+            // In steps, so that it does not take another size every time.
+            let part = (PATIENCE / time * 8.0).floor().max(2.0) / 8.0;
+            (o.width, o.height) = ((o.width as f32 * part) as u32, (o.height as f32 * part) as u32);
+        }
+        o
+    }
+
     /// Render the viewport picture, if anything it shows has changed.
-    fn draw_view(&mut self, pose: &Pose, mut o: Options) -> Result<Option<TextureId>, String> {
+    fn draw_view(&mut self, ctx: &Context, pose: &Pose, mut o: Options) -> Result<Option<TextureId>, String> {
         if graphics::leaves_out("view") {
             return Ok(None);
         }
@@ -910,15 +935,36 @@ impl App {
         let cost = self.picture_time + self.stats.triangles as f32 / 500_000.0;
         let most = ((patience / cost) as usize).min(32);
         let most = if most < 6 { 1 } else { most.next_power_of_two().min(32) };
+        let still = self.drawn.as_ref().is_some_and(|(p, q, _)| q == pose && *p == self.project);
+        let resized = self.drawn.as_ref().is_some_and(|d| (d.2.0, d.2.1) != (o.width, o.height));
+        if resized || (!still && self.drawn.is_some()) {
+            self.changed = Instant::now();
+        }
+        // Where shadows, mirrors and glass take long, they wait until all is still.
+        let slow = self.renderer.ray_time(&o) > 250.0;
+        let most = if slow { 1 } else { most };
+        let plain = slow && self.drawn.is_some() && (self.playing || self.busy || self.changed.elapsed() < SETTLED);
+        if plain {
+            ctx.request_repaint_after(SETTLED);
+        }
         o.supersample = o.supersample && self.fine_fits(&o, most > 1);
-        let key = (o.width, o.height, o.supersample, most);
-        let same = self.drawn.as_ref().is_some_and(|(p, q, k)| *k == key && q == pose && *p == self.project);
+        let key = (o.width, o.height, o.supersample, most, plain);
+        let same = still && self.drawn.as_ref().is_some_and(|d| d.2 == key);
         if !same {
             if graphics::trial().is_some() {
                 graphics::note(&format!("large picture {}x{}, fine {}, memory {:?} MB", o.width, o.height, o.supersample, graphics::memory().map(|(all, used)| (all >> 20, used >> 20))));
             }
             let began = Instant::now();
+            self.renderer.plain = plain;
+            self.renderer.patience = PATIENCE;
+            let full = o;
+            o = self.quick_enough(full);
             self.stats = if most > 1 { self.renderer.render_blurred(&self.project, pose, &o, most)? } else { self.renderer.render(&self.project, pose, &o)? };
+            if self.stats.too_slow {
+                // Now it is known how slow, so take what it can do.
+                self.renderer.patience = f32::INFINITY;
+                self.stats = self.renderer.render(&self.project, pose, &self.quick_enough(full))?;
+            }
             // Averaged, so that one slow picture does not make it flicker.
             self.picture_time += (began.elapsed().as_secs_f32() * 1000.0 / most as f32 - self.picture_time) * 0.3;
             self.drawn = (!self.stats.preparing).then(|| (self.project.clone(), pose.clone(), key));

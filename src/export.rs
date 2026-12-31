@@ -84,7 +84,7 @@ static HOLD: Mutex<Option<Instant>> = Mutex::new(None);
 /// that is out of sight may not come around to [`go_on`].
 pub fn hold_back() {
     *HOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(1));
-    // The picture being sent now is let through.
+    // What is being sent just now is let through.
     drop(TURN.lock());
 }
 
@@ -92,7 +92,8 @@ pub fn go_on() {
     *HOLD.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-fn turn() -> MutexGuard<'static, ()> {
+/// Waits if the window needs the graphics card for itself.
+pub fn turn() -> MutexGuard<'static, ()> {
     loop {
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         if HOLD.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t <= Instant::now()) {
@@ -224,13 +225,11 @@ fn frames(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, mu
         if progress.cancel.load(Relaxed) {
             return Err("cancelled".into());
         }
-        let turn = turn();
         let stats = renderer.render_blurred(&job.project, &timeline::pose_at(&job.project, frame), &opts, usize::MAX)?;
         if let Some(e) = stats.mesh_error {
             return Err(format!("imported mesh: {e}"));
         }
         pending.push_back(((frame, long), renderer.begin_read()));
-        drop(turn);
         if pending.len() > 1 {
             deliver(pending.pop_front().expect("just checked"))?;
         }

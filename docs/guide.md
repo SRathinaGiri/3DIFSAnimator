@@ -228,6 +228,9 @@ working* to keep them fixed. A saved project keeps its own.
 eyes side by side the picture is twice as wide, so that each eye keeps its size. It only
 gets smaller if the window has no room for it. Exports are not affected.
 
+On a slow graphics card, shadows, mirrors and glass are left out of the preview while
+something moves, and may look coarser once it stands still. Exports always show them in full.
+
 ## Project files
 
 Projects are saved as `.ifs` files, which are plain JSON inside. Older `.json` projects

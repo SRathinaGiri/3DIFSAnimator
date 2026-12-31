@@ -11,8 +11,10 @@ use crate::{scatter, tails};
 use eframe::wgpu;
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 use rayon::prelude::*;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -35,9 +37,16 @@ const DETAIL_LEVELS: usize = 5;
 const MAX_SORTED_TRIANGLES: usize = 1_500_000;
 /// Largest multisampled target, to keep exports within ordinary GPU memory.
 const MAX_SCENE_PIXELS: u64 = 40_000_000;
-/// Pixels of mirrors and glass worked out in one go. Windows stops a graphics
-/// card that is busy with one thing for too long.
+/// Pixels along the side of a tile, the most of shadows, mirrors and glass worked
+/// out in one go. Windows stops a graphics card that is busy with one thing for
+/// two seconds, which a GeForce GT 710 needs for one of these.
 const TILE: u32 = 512;
+/// The same as long as nobody knows how fast the card is, for a draft. The real
+/// picture takes about four times as long.
+const FIRST_TILE: u32 = 128;
+const LEAST_TILE: u32 = 32;
+/// Milliseconds one tile should take at most.
+const TILE_TIME: f32 = 300.0;
 /// The same where light has many mirrors or much glass to go through.
 const SMALL_TILE: u32 = 192;
 /// So many mirrors or glass bodies are many.
@@ -415,6 +424,8 @@ pub struct Stats {
     pub mesh_error: Option<String>,
     /// Shadows, mirrors and glass are still missing. See [`Renderer::hurried`].
     pub preparing: bool,
+    /// Given up, so there is no picture. See [`Renderer::patience`].
+    pub too_slow: bool,
 }
 
 pub struct Image {
@@ -708,6 +719,22 @@ pub struct Renderer {
     /// Rather leave out shadows, mirrors and glass than wait until the graphics
     /// card is ready for them.
     pub hurried: bool,
+    /// Leave them out in any case, for a picture that is about to change.
+    pub plain: bool,
+    /// Give up on them if they would take more milliseconds than this.
+    pub patience: f32,
+    /// Side of the next tile, and what scene that was found out with.
+    tile: Cell<u32>,
+    tile_for: Cell<(usize, [bool; 4], bool)>,
+    /// Milliseconds they took in the last picture, and how many pixels it had.
+    pace: Cell<(f32, f32)>,
+}
+
+/// Side of the tiles for the next picture, from the slowest pixels of this one.
+fn next_tile(now: u32, worst: f32, most: u32) -> u32 {
+    let fits = (TILE_TIME / worst.max(1e-9)).sqrt().min(TILE as f32) as u32;
+    let fits = if fits.is_power_of_two() { fits } else { fits.next_power_of_two() / 2 };
+    fits.min(now * 2).max(LEAST_TILE).min(most)
 }
 
 impl Renderer {
@@ -737,6 +764,11 @@ impl Renderer {
             built_key: None,
             is_stereo: false,
             hurried: false,
+            plain: false,
+            patience: f32::INFINITY,
+            tile: Cell::new(FIRST_TILE),
+            tile_for: Cell::default(),
+            pace: Cell::new((0.0, 1.0)),
             gpu,
         }
     }
@@ -923,6 +955,22 @@ impl Renderer {
     /// Whether a draft would be much quicker than the real picture.
     pub fn is_slow(&self) -> bool {
         self.shiny_copies() > MANY_SHINY || (self.casts && self.built.list.len() > 3000)
+    }
+
+    /// Milliseconds that shadows, mirrors and glass would take in such a picture,
+    /// going by the last one. Zero if there are none, or if nobody knows yet.
+    pub fn ray_time(&self, o: &Options) -> f32 {
+        let (time, pixels) = self.pace.get();
+        // Measured: a quarter of the pixels takes half as long, as small triangles
+        // cost much the same in any size.
+        time * (o.width as f32 * o.height as f32 * if o.supersample { 4.0 } else { 1.0 } / pixels).sqrt()
+    }
+
+    /// Have the graphics card do this. Exports leave it alone for a moment when the
+    /// window needs that.
+    fn send(&self, enc: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
+        let _turn = (!self.hurried).then(crate::export::turn);
+        self.gpu.queue.submit([enc.finish()])
     }
 
     /// Sort everything into boxes, for mirrors and glass to look at.
@@ -1186,9 +1234,10 @@ impl Renderer {
             let needed: Vec<_> = needed.into_iter().filter(|n| n.0).map(|n| (n.1, n.2)).collect();
             // Those who wait may as well have them made side by side.
             preparing = !gpu.prepare(&needed) && self.hurried;
-            let [shiny, cast, ground, shaded] = [shiny, cast, ground, shaded].map(|on| on && !preparing);
+            let without = preparing || self.plain;
+            let [shiny, cast, ground, shaded] = [shiny, cast, ground, shaded].map(|on| on && !without);
             if moved || sorted_for != Some(cam.forward) {
-                sorted = if !m.hollow && blend == Blend::Alpha && triangles <= MAX_SORTED_TRIANGLES { self.sort_triangles(&cam, preparing) } else { 0 };
+                sorted = if !m.hollow && blend == Blend::Alpha && triangles <= MAX_SORTED_TRIANGLES { self.sort_triangles(&cam, without) } else { 0 };
                 sorted_for = Some(cam.forward);
             }
 
@@ -1245,6 +1294,8 @@ impl Renderer {
 
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         let t = self.targets.as_ref().expect("targets were just created");
+        let (began, mut drawn, mut worst) = (Instant::now(), 0.0f32, 0.0f32);
+        let area = w as f32 * h as f32 * (scale * scale) as f32;
         for eye in 0..eyes {
             let buffers = [&self.scene[eye], &self.instances, &self.vertices, &self.edges, &self.order];
             let entries: Vec<wgpu::BindGroupEntry> = buffers
@@ -1274,7 +1325,7 @@ impl Renderer {
                 .forget_lifetime()
             };
             let copies = |pass: &mut wgpu::RenderPass, shiny: bool| {
-                for g in self.built.groups.iter().filter(|g| (!m.hollow && !preparing && self.shines(g)) == shiny) {
+                for g in self.built.groups.iter().filter(|g| (!m.hollow && !without && self.shines(g)) == shiny) {
                     let s = &self.slots[g.mesh];
                     pass.draw(s.first_vertex..s.first_vertex + s.mesh().vertices.len() as u32, g.start as u32..g.end as u32);
                 }
@@ -1303,10 +1354,51 @@ impl Renderer {
                 }
                 drop(pass);
                 let (wide, high) = (w * scale, h * scale);
-                let tile = if many || (shaded && self.built.list.len() > 20_000) { SMALL_TILE } else { TILE };
-                for (x, y) in (0..high).step_by(tile as usize).flat_map(|y| (0..wide).step_by(tile as usize).map(move |x| (x, y))) {
+                let most = if many || (shaded && self.built.list.len() > 20_000) { SMALL_TILE } else { TILE };
+                let scene = (triangles, [shiny, cast, ground, shaded], o.draft);
+                if self.tile_for.replace(scene) != scene {
+                    self.tile.set(self.tile.get().min(if o.draft { FIRST_TILE } else { FIRST_TILE / 2 }));
+                }
+                // Tiles still to do, the next one last. Too large ones are cut in four.
+                let mut left: Vec<[u32; 3]> = (0..high).step_by(most as usize).rev().flat_map(|y| (0..wide).step_by(most as usize).rev().map(move |x| [x, y, most])).collect();
+                let mut running = std::collections::VecDeque::new();
+                let mut clock = Instant::now();
+                let mut quick = 0;
+                // One is always under way while the next is put together.
+                let mut finish = |running: &mut std::collections::VecDeque<(wgpu::SubmissionIndex, f32)>, most: usize| {
+                    while running.len() > most
+                        && let Some((index, pixels)) = running.pop_front()
+                    {
+                        gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).map_err(|e| e.to_string())?;
+                        let took = clock.elapsed().as_secs_f32() * 1000.0;
+                        clock = Instant::now();
+                        drawn += pixels;
+                        // Narrow ones at the border say little.
+                        if pixels >= (LEAST_TILE * LEAST_TILE) as f32 {
+                            worst = worst.max(took / pixels);
+                        }
+                        let now = self.tile.get();
+                        quick = if took < 3.0 { quick + 1 } else { 0 };
+                        if took > TILE_TIME * 1.3 {
+                            self.tile.set((now / 2).max(LEAST_TILE));
+                        } else if quick >= 8 && now < FIRST_TILE {
+                            self.tile.set(now * 2);
+                        }
+                    }
+                    Ok::<_, String>((began.elapsed().as_secs_f32() * 1000.0, drawn, worst))
+                };
+                while let Some([x, y, tile]) = left.pop() {
+                    if x >= wide || y >= high {
+                        continue;
+                    }
+                    if tile > self.tile.get() && tile >= 2 * LEAST_TILE {
+                        let half = tile / 2;
+                        left.extend([[x + half, y + half, half], [x, y + half, half], [x + half, y, half], [x, y, half]]);
+                        continue;
+                    }
+                    let (across, down) = (tile.min(wide - x), tile.min(high - y));
                     let mut pass = start(&mut enc, false, false);
-                    pass.set_scissor_rect(x, y, tile.min(wide - x), tile.min(high - y));
+                    pass.set_scissor_rect(x, y, across, down);
                     pass.set_bind_group(0, &rays, &[]);
                     if shaded {
                         pass.set_pipeline(gpu.traces(Traces::Shaded, cast));
@@ -1321,7 +1413,20 @@ impl Renderer {
                         pass.draw(0..6, 0..1);
                     }
                     drop(pass);
-                    waiting.push_back(gpu.queue.submit([std::mem::replace(&mut enc, gpu.device.create_command_encoder(&Default::default())).finish()]));
+                    let index = self.send(std::mem::replace(&mut enc, gpu.device.create_command_encoder(&Default::default())));
+                    running.push_back((index, (across * down) as f32));
+                    let (so_far, done, _) = finish(&mut running, 1)?;
+                    let whole = so_far * area * eyes as f32 / done.max(1.0);
+                    if so_far > 200.0 && whole.max(so_far) > self.patience {
+                        finish(&mut running, 0)?;
+                        self.pace.set((whole.max(so_far), area));
+                        return Ok(Stats { too_slow: true, ..Stats::default() });
+                    }
+                }
+                let (so_far, _, worst) = finish(&mut running, 0)?;
+                if eye + 1 == eyes {
+                    self.pace.set((so_far, area));
+                    self.tile.set(next_tile(self.tile.get(), worst, most));
                 }
                 pass = start(&mut enc, false, true);
                 pass.set_bind_group(0, &group, &[]);
@@ -1364,8 +1469,11 @@ impl Renderer {
                 self.develop(&mut enc, p, glow, o, eye, &t.resolve);
             }
         }
-        waiting.push_back(gpu.queue.submit([enc.finish()]));
-        while waiting.len() > WAITING.max(if shiny || cast || self.glowing > 0 || ground { 24 } else { 0 }) {
+        if !(shiny || shaded || ground || without) {
+            self.pace.set((0.0, 1.0));
+        }
+        waiting.push_back(self.send(enc));
+        while waiting.len() > WAITING {
             // Or hundreds of pictures would pile up in memory.
             let index = waiting.pop_front();
             gpu.device.poll(wgpu::PollType::Wait { submission_index: index, timeout: None }).map_err(|e| e.to_string())?;
@@ -1381,7 +1489,7 @@ impl Renderer {
             let [l, r] = [0, 1].map(|i| t.eyes[i].create_view(&Default::default()));
             self.post_pass(&mut enc, &gpu.stereo, &l, &r, layout.params, &out.create_view(&Default::default()), false);
         }
-        gpu.queue.submit([enc.finish()]);
+        self.send(enc);
         self.is_stereo = stereo;
         Ok(Stats {
             instances: self.built.list.len(),
@@ -1389,6 +1497,7 @@ impl Renderer {
             limited: self.built.limited,
             mesh_error: self.slots.iter().find_map(|s| s.error.clone()),
             preparing,
+            too_slow: false,
         })
     }
 
@@ -1460,7 +1569,7 @@ impl Renderer {
             },
             tex.size(),
         );
-        let index = self.gpu.queue.submit([enc.finish()]);
+        let index = self.send(enc);
         let (tx, rx) = std::sync::mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |r| drop(tx.send(r)));
         PendingImage { gpu: self.gpu.clone(), buffer, index, rx, width, height, stride }
@@ -1504,5 +1613,20 @@ impl PendingImage {
             }
         }
         Ok(Image { width: self.width, height: self.height, rgba })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_suit_the_graphics_card() {
+        // A GeForce GT 710 took 244 ms for a tile of 128, a fast card next to nothing.
+        assert_eq!(next_tile(128, 244.0 / 128f32.powi(2), TILE), 128);
+        assert_eq!(next_tile(128, 0.0, TILE), 256);
+        assert_eq!(next_tile(512, 0.0, TILE), 512);
+        assert_eq!(next_tile(192, 0.0, SMALL_TILE), SMALL_TILE);
+        assert_eq!(next_tile(128, 1.0, TILE), LEAST_TILE);
     }
 }

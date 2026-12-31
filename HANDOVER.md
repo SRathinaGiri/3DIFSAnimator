@@ -43,12 +43,21 @@ new ones are made and before an export, and resizing the window during an export
 the program (`export::hold_back`). *Settings > Preview size* sets how large the preview is. Trials
 (`IFS_TRIAL`) still fill all the space, as that is the hardest case.
 
+**The hang with shadows had another cause**, and is fixed too. It was first seen while resizing, but
+any new picture could bring it on, also with the preview at 640. Shadows, mirrors and glass are
+drawn in tiles, and one tile of 512 took this card over two seconds, after which Windows resets it
+(0x887A0006). A tile of 128 took up to 0.3 s.
+
+- `next_tile` in `src/render/mod.rs` now picks the size of the tiles from the time they take.
+- Where the light takes long, the editor leaves it out while something moves, and draws it coarser
+  once all is still (`App::draw_view`, `App::quick_enough`). Exports and stills are not affected.
+- The time goes with the width of the picture rather than with its pixels, if triangles are tiny.
+
 ## Still open
 
-- **Shadows while the window changes its size**: the card stops answering (0x887A0006), seen 2 of 2
-  times with the large preview. The `unfinished list` lines work here: it stopped in a `draw` of
-  `scene`, so one drawing probably takes too long. Without resizing nothing was lost, neither with
-  the large preview nor with 640 or 1000 points.
+- A very heavy scene with shadows (435 000 triangles) still holds up the editor on this card: 2 to 4
+  seconds after each change at 640, about 6 at first with a preview that fills the window.
+
 - An export with the large preview open used up to 934 MB, which is close to the limit.
 - **OpenGL**: `glass_that_does_not_bend_is_not_seen` can fail the first time with "Could not lock
   adapter context". The version before this work does so too. A second run passes.
@@ -100,7 +109,7 @@ $env:IFS_NEED_GPU=1; $env:IFS_GRAPHICS="dx12"; cargo test --test render
 $env:IFS_GRAPHICS="gl"; cargo test --test render -- --test-threads=1
 ```
 
-At handover: 97 general tests pass. The 17 picture tests pass with DirectX 12 and OpenGL on the
+At handover: 98 general tests pass. The 17 picture tests pass with DirectX 12 and OpenGL on the
 GT 710. Before this fix they passed with Vulkan too, on the development computer. OpenGL has crashed there with several test threads at once. Vulkan tests
 are expected to crash on the GT 710.
 

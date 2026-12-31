@@ -209,7 +209,7 @@ impl App {
             transparent: false,
             draft: true,
         };
-        match self.draw_view(&pose, options) {
+        match self.draw_view(ui.ctx(), &pose, options) {
             Ok(Some(id)) => {
                 ui.painter().image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
