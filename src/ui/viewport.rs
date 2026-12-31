@@ -1,11 +1,11 @@
 //! The 3D view: orbiting, zooming, and handles that edit the scene in place.
 
-use super::{App, Show, Tab, Tool, style::*};
+use super::{App, Show, Tab, Tool, Turning, style::*};
 use crate::project::{Sides, *};
 use crate::render::{CameraFrame, Options, output_size};
 use crate::timeline;
 use eframe::egui::*;
-use glam::{Affine3A, Vec3};
+use glam::{Affine3A, EulerRot, Mat3, Quat, Vec3};
 
 /// A change in the handle's own space.
 pub enum Delta {
@@ -40,6 +40,11 @@ impl Screen {
         let depth = (p - self.cam.eye).dot(self.cam.forward).max(0.01);
         depth * self.cam.tan_half * 2.0 / self.rect.height()
     }
+    /// The line of sight through a place on the screen.
+    fn ray(&self, p: Pos2) -> Vec3 {
+        let d = (p - self.rect.center()) / (self.rect.height() * 0.5) * self.cam.tan_half;
+        (self.cam.forward + self.cam.right * d.x - self.cam.up * d.y).normalize()
+    }
     fn plane_move(&self, p: Vec3, d: Vec2) -> Vec3 {
         (self.cam.right * d.x - self.cam.up * d.y) * self.unit(p)
     }
@@ -53,6 +58,22 @@ fn distance_to_line(p: Pos2, line: &[Pos2]) -> f32 {
             p.distance(a + d * t)
         })
         .fold(f32::INFINITY, f32::min)
+}
+
+/// Degrees for each point dragged.
+const TURN_SPEED: f32 = 0.35;
+
+/// The angles after another turn on top, chosen close to those before so that a
+/// move between the two takes the short way.
+fn turned(now: [f32; 3], roll: Quat) -> [f32; 3] {
+    let [x, y, z] = now.map(f32::to_radians);
+    let q = (roll * Quat::from_euler(EulerRot::ZYX, z, y, x)).normalize();
+    let (z, y, x) = q.to_euler(EulerRot::ZYX);
+    let e = [x, y, z].map(f32::to_degrees);
+    let near = |e: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| now[i] + (e[i] - now[i] + 180.0).rem_euclid(360.0) - 180.0) };
+    let far = |e: &[f32; 3]| (0..3).map(|i| (e[i] - now[i]).powi(2)).sum::<f32>();
+    let (a, b) = (near(e), near([e[0] + 180.0, 180.0 - e[1], e[2] + 180.0]));
+    if far(&a) <= far(&b) { a } else { b }
 }
 
 const AXIS: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
@@ -176,8 +197,9 @@ impl App {
             width: ((rw * px).round() as u32).max(16),
             height: ((rh * px).round() as u32).max(16),
             quality: v.preview_quality,
-            supersample: self.stats.triangles < 2_000_000,
+            supersample: self.stats.triangles < 2_000_000 && !self.renderer.is_slow(),
             transparent: false,
+            draft: true,
         };
         match self.draw_view(&pose, options) {
             Ok(Some(id)) => {
@@ -195,7 +217,18 @@ impl App {
         let press = response.drag_started_by(PointerButton::Primary).then(|| ui.input(|i| i.pointer.press_origin())).flatten();
         let handles = !self.playing && self.project.view.mode == ViewMode::Mono && self.look.is_none();
         let mut busy = false;
-        if handles {
+        if self.tab != Tab::Objects {
+            self.drawing = None;
+        }
+        if handles && self.tab == Tab::Objects && self.show == Show::Selection {
+            self.magnet_ring(ui, &screen, frame);
+            busy = self.path_handles(ui, &screen, &pose, press, response.clicked());
+        } else {
+            self.bend.1 = None;
+        }
+        if busy {
+            self.grab = None;
+        } else if handles {
             busy = match self.tab {
                 Tab::Light => self.light_handles(ui, &screen, press),
                 Tab::Fractal if self.project.shape_of(self.object).structure == StructureKind::Custom => {
@@ -214,10 +247,114 @@ impl App {
         if !busy {
             self.orbit(ui, &response, &screen);
         }
+        self.ball(ui, area, &screen);
         if busy || self.grab.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
         self.view_overlay(ui, area);
+    }
+
+    /// How far the chosen magnet is felt.
+    fn magnet_ring(&self, ui: &Ui, s: &Screen, at: glam::Affine3A) {
+        let shape = self.project.shape_of(self.object);
+        if self.tab != Tab::Objects || shape.magnet.does == Force::None {
+            return;
+        }
+        let size = at.matrix3.determinant().abs().cbrt() * (shape.size_x + shape.size_y + shape.size_z) / 6.0;
+        let (middle, side) = (Vec3::from(at.translation), s.cam.forward.any_orthonormal_vector());
+        let up = s.cam.forward.cross(side);
+        let ring: Vec<Pos2> = (0..=72).filter_map(|i| {
+            let (y, x) = (i as f32 / 72.0 * std::f32::consts::TAU).sin_cos();
+            s.at(middle + (side * x + up * y) * (size + shape.magnet.reach))
+        }).collect();
+        let line = eframe::egui::Shape::dashed_line(&ring, Stroke::new(1.2, DARK.accent.gamma_multiply(0.6)), 5.0, 5.0);
+        ui.painter_at(s.rect).extend(line);
+    }
+
+    /// Draw a path by hand, or bend the one there is by its points.
+    fn path_handles(&mut self, ui: &Ui, s: &Screen, pose: &timeline::Pose, press: Option<Pos2>, clicked: bool) -> bool {
+        let n = self.object;
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        let down = ui.input(|i| i.pointer.primary_down());
+        let path = &self.project.shape_of(n).path;
+        if self.drawing.is_none() && path.points.is_empty() {
+            return false;
+        }
+        let space = crate::ifs::path_space(&self.project, pose, n);
+        let painter = ui.painter_at(s.rect);
+        let stroke = |points: &[Vec3], color: Color32| {
+            for w in points.windows(2) {
+                if let (Some(a), Some(b)) = (s.at(w[0]), s.at(w[1])) {
+                    painter.line_segment([a, b], Stroke::new(2.0, color));
+                }
+            }
+        };
+        if let Some(line) = &mut self.drawing {
+            if s.rect.contains(pointer.unwrap_or_default()) {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            }
+            let origin = Vec3::from(space.translation);
+            let normal = if self.draw_flat { Vec3::Z } else { s.cam.forward };
+            let touch = |p: Pos2| {
+                let ray = s.ray(p);
+                let far = (origin - s.cam.eye).dot(normal) / ray.dot(normal);
+                (far > 0.0 && far < 20.0 * s.cam.eye.distance(origin).max(1.0)).then(|| s.cam.eye + ray * far)
+            };
+            if let Some(p) = press {
+                line.clear();
+                line.extend(touch(p));
+            }
+            if down && !line.is_empty() {
+                line.extend(pointer.and_then(touch));
+            }
+            stroke(line, DARK.accent);
+            if !down && !line.is_empty() {
+                let back = space.inverse();
+                let local: Vec<Vec3> = line.iter().map(|p| back.transform_point3(*p)).collect();
+                match crate::path::drawn(&local) {
+                    Some((points, closed)) => {
+                        let had = path.points.len();
+                        let path = &mut self.project.shape_mut(n).path;
+                        (path.points, path.closed) = (points, closed);
+                        self.drawing = None;
+                        self.set_off(n, had);
+                    }
+                    None => line.clear(),
+                }
+            }
+            return true;
+        }
+
+        let line: Vec<Vec3> = crate::path::line(&path.points, path.closed).into_iter().map(|p| space.transform_point3(p)).collect();
+        stroke(&line, DARK.accent.gamma_multiply(0.7));
+        let dots: Vec<Option<Pos2>> = path.points.iter().map(|p| s.at(space.transform_point3(Vec3::from(*p)))).collect();
+        let near = |q: Pos2| dots.iter().enumerate().filter_map(|(i, d)| d.map(|d| (i, d.distance(q)))).filter(|d| d.1 < 10.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|d| d.0);
+        if !down {
+            self.bend.1 = None;
+        }
+        if let Some(i) = press.and_then(near) {
+            self.bend = (i, press);
+        } else if clicked && let Some(i) = pointer.and_then(near) {
+            self.bend = (i, None);
+        }
+        let hot = pointer.and_then(near);
+        for (i, d) in dots.iter().enumerate() {
+            let Some(d) = d else { continue };
+            let color = if hot == Some(i) { Color32::WHITE } else if i == 0 { AXES[1] } else { DARK.accent };
+            painter.circle(*d, if self.bend.0 == i { 6.5 } else { 4.5 }, color, Stroke::new(1.0, DARK.bg));
+        }
+        if let (i, Some(last)) = self.bend
+            && let Some(q) = pointer
+        {
+            let points = &mut self.project.shape_mut(n).path.points;
+            if let Some(p) = points.get_mut(i) {
+                let at = space.transform_point3(Vec3::from(*p));
+                *p = space.inverse().transform_point3(at + s.plane_move(at, q - last)).to_array();
+            }
+            self.bend.1 = Some(q);
+            return true;
+        }
+        hot.is_some()
     }
 
     fn step_handle(&mut self, ui: &Ui, s: &Screen, press: Option<Pos2>) -> bool {
@@ -280,7 +417,7 @@ impl App {
         let Some(pointer) = pointer else { return };
         let built = self.renderer.placed();
         let mut best: Option<(f32, usize)> = None;
-        for g in &built.groups {
+        for g in built.groups.iter().filter(|g| !g.tail) {
             let shape = self.project.shape_of(g.object);
             let radius = (shape.size_x + shape.size_y + shape.size_z) / 6.0;
             for i in &built.list[g.start..g.end] {
@@ -382,34 +519,45 @@ impl App {
         hot
     }
 
-    /// Orbit, pan and zoom. Edits the selected pose's camera, or a temporary
-    /// one while "Look around" is on.
+    /// Turn, move and zoom the view. Dragging turns the chosen object instead
+    /// while "Object" is picked under the ball.
     fn orbit(&mut self, ui: &Ui, r: &Response, s: &Screen) {
         let shift = ui.input(|i| i.modifiers.shift);
-        let d = r.drag_delta();
+        let d = if r.dragged() { r.drag_delta() } else { Vec2::ZERO };
         let pan = r.dragged_by(PointerButton::Secondary) || r.dragged_by(PointerButton::Middle) || (shift && r.dragged());
-        let zoom = if r.contains_pointer() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+        // A touchpad pinch arrives as a zoom, two fingers or a wheel as a scroll.
+        let (scroll, pinch) = if r.contains_pointer() { ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta())) } else { (0.0, 1.0) };
         if r.double_clicked() {
             self.frame_all();
         }
-        if (d == Vec2::ZERO || !r.dragged()) && zoom == 0.0 {
+        let zoom = (scroll * 0.0022).exp() * pinch;
+        if d == Vec2::ZERO && zoom == 1.0 {
             return;
         }
-        let before = self.current_pose().camera;
-        let mut c = before;
-        if d != Vec2::ZERO && r.dragged() {
-            if pan {
-                let target = Vec3::new(c.center_x, c.center_y, c.center_z);
-                let m = -s.plane_move(target, d);
-                c.center_x += m.x;
-                c.center_y += m.y;
-                c.center_z += m.z;
-            } else {
-                c.azimuth -= d.x * 0.35;
-                c.elevation += d.y * 0.35;
-            }
+        let mut c = self.current_pose().camera;
+        if pan {
+            let target = Vec3::new(c.center_x, c.center_y, c.center_z);
+            let m = -s.plane_move(target, d);
+            c.center_x += m.x;
+            c.center_y += m.y;
+            c.center_z += m.z;
+        } else if d != Vec2::ZERO && self.turning == Turning::Object {
+            self.turn_object(d, s);
+        } else {
+            c.azimuth -= d.x * TURN_SPEED;
+            c.elevation += d.y * TURN_SPEED;
         }
-        c.distance = (c.distance * (-zoom * 0.0022).exp()).clamp(0.1, 900.0);
+        c.distance = (c.distance / zoom).clamp(0.1, 900.0);
+        self.set_camera(c);
+    }
+
+    /// Give the selected pose this camera, or the temporary one while "Look
+    /// around" is on.
+    fn set_camera(&mut self, c: Camera) {
+        let before = self.current_pose().camera;
+        if c == before {
+            return;
+        }
         if let Some(look) = &mut self.look {
             *look = c;
             return;
@@ -431,6 +579,132 @@ impl App {
                 m.pan_z += c.center_z - before.center_z;
             }
         }
+    }
+
+    /// Roll the chosen object like a ball under the pointer.
+    fn turn_object(&mut self, d: Vec2, s: &Screen) {
+        if self.show != Show::Selection || self.playing {
+            self.show_selection();
+            return;
+        }
+        // A hidden main form with nothing growing on it has nothing to turn.
+        if self.object == 0 && self.project.hide_main && !self.project.objects.iter().any(|o| o.parent == Some(0)) && !self.project.objects.is_empty() {
+            self.object = 1;
+        }
+        let speed = TURN_SPEED.to_radians();
+        let roll = Quat::from_axis_angle(s.cam.up, d.x * speed) * Quat::from_axis_angle(s.cam.right, d.y * speed);
+        let t = *self.current_pose().of(self.object);
+        let now = [t.turn_x, t.turn_y, t.turn_z];
+        let n = self.object;
+        // An object on another one is turned in the space of the spot it grows on.
+        let spot = match n.checked_sub(1).map(|i| &self.project.objects[i]) {
+            Some(o) if o.parent.is_some() => {
+                let own = Mat3::from(crate::ifs::rotation(now.into()) * crate::ifs::rotation(o.turn.into()));
+                let m = Mat3::from(s.frame.matrix3) * own.transpose();
+                Quat::from_mat3(&Mat3::from_cols(m.x_axis.normalize_or(Vec3::X), m.y_axis.normalize_or(Vec3::Y), m.z_axis.normalize_or(Vec3::Z)))
+            }
+            _ => Quat::IDENTITY,
+        };
+        let roll = if spot.is_finite() { spot.inverse() * roll * spot } else { roll };
+        let next = turned(now, roll);
+        // Pieces that move as one are turned as one.
+        let shape = self.project.shape_of(n);
+        let (structure, seed) = (shape.structure, shape.chance.seed);
+        let together = crate::equations::moves(structure);
+        for i in 0..=self.project.objects.len() {
+            let other = self.project.shape_of(i);
+            if i == n || (together && other.structure == structure && other.chance.seed == seed) {
+                let t = self.transform_of(i);
+                t.turn_x += next[0] - now[0];
+                t.turn_y += next[1] - now[1];
+                t.turn_z += next[2] - now[2];
+            }
+        }
+    }
+
+    /// The ball in the corner: shows which way is which, turns the scene or the
+    /// object when dragged, and looks along an axis when its letter is clicked.
+    fn ball(&mut self, ui: &mut Ui, area: Rect, s: &Screen) {
+        const R: f32 = 46.0;
+        let centre = pos2(area.right() - R - 24.0, area.top() + 54.0 + R);
+        let r = ui.interact(Rect::from_center_size(centre, Vec2::splat(R * 2.0)), ui.scope_id().with("ball"), Sense::click_and_drag());
+        let object = self.turning == Turning::Object;
+        let p = ui.painter();
+        let lit = r.hovered() || r.dragged();
+        p.circle(centre, R, DARK.panel.gamma_multiply(if lit { 0.92 } else { 0.72 }), Stroke::new(if lit { 2.0 } else { 1.0 }, if lit { DARK.accent } else { DARK.line }));
+        let mut ends: Vec<(f32, Pos2, usize, bool)> = Vec::new();
+        for i in 0..3 {
+            let axis = if object { s.frame.transform_vector3(AXIS[i]).normalize_or(AXIS[i]) } else { AXIS[i] };
+            for (sign, front) in [(1.0, true), (-1.0, false)] {
+                let a = axis * sign;
+                ends.push((-a.dot(s.cam.forward), centre + vec2(a.dot(s.cam.right), -a.dot(s.cam.up)) * (R - 13.0), i, front));
+            }
+        }
+        // The nearest are drawn last.
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let pointer = r.hover_pos();
+        for (depth, at, i, front) in &ends {
+            let color = AXES[*i].gamma_multiply(0.62 + 0.38 * depth.clamp(-1.0, 1.0));
+            if *front {
+                p.line_segment([centre, *at], Stroke::new(2.0, color));
+                p.circle_filled(*at, 8.0, color);
+                p.text(*at, Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], FontId::proportional(10.5), DARK.bg);
+            } else {
+                p.circle(*at, 5.0, DARK.panel, Stroke::new(1.5, color));
+            }
+            if !object && !r.dragged() && pointer.is_some_and(|q| q.distance(*at) < 9.0) {
+                p.circle_stroke(*at, 10.0, Stroke::new(2.0, Color32::WHITE));
+            }
+        }
+        if r.clicked()
+            && !object
+            && let Some(q) = r.interact_pointer_pos()
+            && let Some((_, _, i, front)) = ends.iter().rev().find(|e| e.1.distance(q) < 9.0)
+        {
+            let mut c = self.current_pose().camera;
+            let around = match i {
+                0 => 0.0,
+                1 => 90.0,
+                _ => c.azimuth,
+            } + if *i < 2 && !front { 180.0 } else { 0.0 };
+            // The short way round.
+            c.azimuth += (around - c.azimuth + 180.0).rem_euclid(360.0) - 180.0;
+            c.elevation = if *i < 2 { 0.0 } else if *front { 90.0 } else { -90.0 };
+            self.set_camera(c);
+        }
+        let tip = if object { "Drag to turn the chosen object" } else { "Drag to turn the scene. Click a letter to look from that side." };
+        let r = r.on_hover_cursor(CursorIcon::Grab).on_hover_text(tip);
+        self.orbit(ui, &r, s);
+
+        let row = Rect::from_center_size(centre + vec2(0.0, R + 18.0), vec2(116.0, 24.0));
+        ui.scope_builder(UiBuilder::new().max_rect(row), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (what, name, help) in [
+                    (Turning::Scene, "Scene", "Dragging turns the whole scene, by moving the camera around it"),
+                    (Turning::Object, "Object", "Dragging turns the chosen object. With a move selected, it turns during that move."),
+                ] {
+                    // Filled, as the picture behind may be dark in the light theme.
+                    let fill = if self.turning == what { look().selection } else { look().card };
+                    if ui.add(Button::new(name).fill(fill).min_size(vec2(57.0, 24.0))).on_hover_text(help).clicked() {
+                        self.turning = what;
+                    }
+                }
+            });
+        });
+        let row = row.translate(vec2(0.0, 28.0));
+        ui.scope_builder(UiBuilder::new().max_rect(row), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (name, factor, help) in [("-", 1.0 / 1.2, "Farther away"), ("+", 1.2, "Closer")] {
+                    if ui.add(Button::new(RichText::new(name).size(16.0)).min_size(vec2(57.0, 24.0))).on_hover_text(format!("{help}. You can also pinch or scroll.")).clicked() {
+                        let mut c = self.current_pose().camera;
+                        c.distance = (c.distance / factor).clamp(0.1, 900.0);
+                        self.set_camera(c);
+                    }
+                }
+            });
+        });
     }
 
     fn view_overlay(&mut self, ui: &mut Ui, area: Rect) {
@@ -477,7 +751,11 @@ impl App {
                 None => "the starting pose".to_owned(),
                 Some(i) => format!("the end of move {}", i + 1),
             };
-            format!("Editing {what}.  Drag to orbit, right-drag to pan, scroll to zoom.")
+            let turns = match self.turning {
+                Turning::Scene => "Drag to turn the scene".to_owned(),
+                Turning::Object => format!("Drag to turn {}", self.object_name(self.object)),
+            };
+            format!("Editing {what}.  {turns}, right-drag to move the view, pinch or scroll to zoom.")
         };
         ui.painter().text(area.left_bottom() + vec2(16.0, -12.0), Align2::LEFT_BOTTOM, hint, FontId::proportional(11.5), look().dim);
     }
@@ -493,4 +771,23 @@ pub fn thousands(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rolling_reaches_every_direction_without_jumps() {
+        let mut now = [10.0, 80.0, -20.0];
+        for step in 0..400 {
+            let axis = Vec3::new((step as f32 * 0.31).sin(), (step as f32 * 0.17).cos(), 0.4).normalize();
+            let roll = Quat::from_axis_angle(axis, 0.05);
+            let next = turned(now, roll);
+            let want = Mat3::from_quat(roll) * Mat3::from(crate::ifs::rotation(now.into()));
+            assert!(want.abs_diff_eq(Mat3::from(crate::ifs::rotation(next.into())), 1e-3), "step {step}: {now:?} to {next:?}");
+            assert!((0..3).all(|i| (next[i] - now[i]).abs() <= 180.0));
+            now = next;
+        }
+    }
 }

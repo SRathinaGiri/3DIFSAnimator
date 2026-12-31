@@ -2,7 +2,9 @@
 //! saves window captures, so the interface can be checked automatically.
 //!
 //! Commands: `click X Y`, `move X Y`, `drag X0 Y0 X1 Y1`, `scroll X Y AMOUNT`,
-//! `key NAME`, `text WORDS`, `wait FRAMES`, `shot FILE`, `quit`.
+//! `pinch X Y FACTOR` (a touchpad pinch as Windows sends it),
+//! `key NAME`, `text WORDS`, `wait FRAMES`, `shot FILE`,
+//! `close` (as the window's own button does), `quit` (without questions).
 
 use eframe::egui::*;
 use std::collections::VecDeque;
@@ -12,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 enum Step {
     Events(Vec<Event>),
     Shot(String),
+    Close,
     Quit,
 }
 
@@ -50,9 +53,24 @@ impl Script {
                     }
                     push(vec![button(b, false)]);
                 }
+                // A drag through any number of places.
+                Some("draw") => {
+                    let at: Vec<Pos2> = (1..w.len() - 1).step_by(2).map(|i| pos2(n(i), n(i + 1))).collect();
+                    push(vec![Event::PointerMoved(at[0])]);
+                    push(vec![button(at[0], true)]);
+                    at.iter().for_each(|p| push(vec![Event::PointerMoved(*p)]));
+                    push(vec![button(at[at.len() - 1], false)]);
+                }
                 Some("scroll") => {
                     push(vec![Event::PointerMoved(pos2(n(1), n(2)))]);
                     push(vec![Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, n(3)), phase: TouchPhase::Move, source: MouseWheelSource::Wheel, modifiers: Modifiers::NONE }]);
+                }
+                Some("pinch") => {
+                    push(vec![Event::PointerMoved(pos2(n(1), n(2)))]);
+                    // Ten small Ctrl+wheel steps; egui turns 200 points into a factor of e.
+                    for _ in 0..10 {
+                        push(vec![Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, n(3).ln() * 20.0), phase: TouchPhase::Move, source: MouseWheelSource::Wheel, modifiers: Modifiers::CTRL | Modifiers::COMMAND }]);
+                    }
                 }
                 Some("key") => {
                     let mut modifiers = Modifiers::NONE;
@@ -66,6 +84,7 @@ impl Script {
                 Some("text") => push(vec![Event::Text(w[1..].join(" "))]),
                 Some("wait") => (0..n(1) as u32).for_each(|_| push(vec![])),
                 Some("shot") => steps.push_back(Step::Shot(w[1..].join(" "))),
+                Some("close") => steps.push_back(Step::Close),
                 Some("quit") => steps.push_back(Step::Quit),
                 _ => {}
             }
@@ -84,19 +103,20 @@ impl Script {
             && let Some(Step::Events(_)) = self.steps.front()
             && let Some(Step::Events(e)) = self.steps.pop_front()
         {
-            let modifiers = e.iter().find_map(|e| if let Event::Key { modifiers, .. } = e { Some(*modifiers) } else { None });
+            let modifiers = e.iter().find_map(|e| if let Event::Key { modifiers, .. } | Event::MouseWheel { modifiers, .. } = e { Some(*modifiers) } else { None });
             input.events.push(Event::ModifiersChanged(modifiers.unwrap_or_default()));
             input.events.extend(e);
         }
     }
 
-    pub fn after_frame(&mut self, ctx: &Context) {
+    /// True when the script asks to quit.
+    pub fn after_frame(&mut self, ctx: &Context) -> bool {
         if !self.active {
-            return;
+            return false;
         }
         ctx.request_repaint();
         if self.saving.load(SeqCst) {
-            return;
+            return false;
         }
         match self.steps.front() {
             Some(Step::Shot(name)) => {
@@ -112,11 +132,16 @@ impl Script {
                 })));
                 self.steps.pop_front();
             }
-            Some(Step::Quit) => {
+            Some(Step::Close) => {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 self.steps.pop_front();
             }
+            Some(Step::Quit) => {
+                self.steps.pop_front();
+                return true;
+            }
             _ => {}
         }
+        false
     }
 }

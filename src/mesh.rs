@@ -27,6 +27,9 @@ pub struct Vertex {
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub edges: Vec<[[f32; 4]; 2]>,
+    /// Where all of these are when fully melted; empty if the shape stays.
+    pub target: Vec<Vertex>,
+    pub edge_target: Vec<[[f32; 4]; 2]>,
 }
 
 impl Mesh {

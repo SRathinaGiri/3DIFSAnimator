@@ -4,10 +4,14 @@
 //! only the matrices are ever recomputed; the GPU repeats the mesh.
 
 use crate::equations;
+use crate::magnet;
+use crate::path::Track;
 use crate::project::*;
-use crate::timeline::Pose;
+use crate::tails;
+use crate::timeline::{Clock, Pose, state_before};
 use glam::{Affine3A, EulerRot, Mat3, Mat3A, Quat, Vec3, Vec3A, vec3};
 use rayon::prelude::*;
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 #[repr(C)]
@@ -16,8 +20,17 @@ pub struct Instance {
     /// Rows of the 3x4 object-to-world matrix.
     pub rows: [[f32; 4]; 3],
     pub color: [f32; 4],
-    /// Colour of the markings, for shapes that have them.
+    /// Colour of the markings, for shapes that have them, and how far the shape
+    /// has melted towards the target of its mesh.
     pub accent: [f32; 4],
+    /// How far it is scattered, its seed and [`ScatterWay`], the reach, and the
+    /// rounds of drifting so far. All zero for a whole copy.
+    pub burst: [f32; 4],
+    /// The middle of the whole form, and the size of its pieces.
+    pub middle: [f32; 4],
+    /// Twice the number of its [`crate::project::Look`] plus how clear it is, then
+    /// tint, rainbow and bend. Below 0 for trails that give light.
+    pub surface: [f32; 4],
 }
 
 pub const MAX_INSTANCES: usize = 400_000;
@@ -29,8 +42,58 @@ const MIN_LAYERED: usize = 150_000;
 pub struct Group {
     /// 0 is the main form, n is `Project::objects[n - 1]`.
     pub object: usize,
+    /// The mesh its copies are drawn with, one of [`looks`].
+    pub mesh: usize,
+    /// Trails rather than the copies themselves.
+    pub tail: bool,
     pub start: usize,
     pub end: usize,
+}
+
+/// A mesh that copies may be drawn with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshLook {
+    /// The object, or one past the last for the pieces of tails.
+    pub object: usize,
+    pub kind: ShapeKind,
+    /// The shape it can melt half way into.
+    pub into: Option<ShapeKind>,
+    /// Made of small pieces that can fly apart.
+    pub broken: bool,
+}
+
+/// Every mesh a project needs: one for each object, the pieces of tails, then
+/// whatever the objects melt through.
+pub fn looks(p: &Project) -> Vec<MeshLook> {
+    let objects = p.objects.len() + 1;
+    let mut all: Vec<MeshLook> = (0..objects).map(|n| MeshLook { object: n, kind: p.shape_of(n).kind, into: None, broken: false }).collect();
+    all.push(MeshLook { object: objects, kind: tails::thread().kind, into: None, broken: false });
+    for object in 0..objects {
+        for w in p.forms_of(object).windows(2).filter(|w| w[0] != w[1]) {
+            for look in [MeshLook { object, kind: w[1], into: None, broken: false }, MeshLook { object, kind: w[0], into: Some(w[1]), broken: false }, MeshLook { object, kind: w[1], into: Some(w[0]), broken: false }] {
+                if !all.contains(&look) {
+                    all.push(look);
+                }
+            }
+        }
+        if p.scattered_by(object).is_some() {
+            let own: Vec<MeshLook> = all.iter().filter(|l| l.object == object && l.into.is_none()).map(|l| MeshLook { broken: true, ..*l }).collect();
+            all.extend(own);
+        }
+    }
+    all
+}
+
+/// The mesh for a place along the shapes of an object, and how far it melted.
+fn look_at(looks: &[MeshLook], object: usize, forms: &[ShapeKind], form: f32, scattered: bool) -> (usize, f32) {
+    let last = forms.len() - 1;
+    let form = form.clamp(0.0, last as f32);
+    let k = (form as usize).min(last.saturating_sub(1));
+    let (a, b, t) = (forms[k], forms[(k + 1).min(last)], form - k as f32);
+    let (kind, into, melted) = if t < 0.5 { (a, b, 2.0 * t) } else { (b, a, 2.0 - 2.0 * t) };
+    let into = (a != b && melted > 1e-4).then_some(into);
+    let mesh = looks.iter().position(|l| *l == MeshLook { object, kind, into, broken: scattered && into.is_none() }).unwrap_or(object);
+    (mesh, if into.is_some() { melted } else { 0.0 })
 }
 
 #[derive(Default)]
@@ -45,7 +108,7 @@ pub struct Instances {
 }
 
 /// Rz * Ry * Rx, matching the Qt version.
-fn rotation(deg: Vec3) -> Mat3A {
+pub fn rotation(deg: Vec3) -> Mat3A {
     Mat3A::from_quat(Quat::from_euler(EulerRot::ZYX, deg.z.to_radians(), deg.y.to_radians(), deg.x.to_radians()))
 }
 
@@ -306,7 +369,8 @@ impl Form {
     }
 
     /// Give up depth first, then iterations.
-    fn trim(&mut self, budget: usize, shape: &Shape, tr: &Transform) {
+    fn trim(&mut self, budget: usize, shape: &Shape, tr: &Transform) -> bool {
+        let before = self.iterations;
         while self.depth > 1 && self.count() > budget {
             self.depth -= 1;
             if self.cloud.is_some() {
@@ -316,10 +380,24 @@ impl Form {
         if self.count() > budget {
             self.iterations = (budget / self.per_iteration()).max(1);
         }
+        self.iterations != before
+    }
+
+    /// As a limit for other moments: only a trimmed number of copies counts.
+    fn at_most(mut self, trimmed: bool) -> Self {
+        if !trimmed {
+            self.iterations = MAX_ITERATIONS as usize;
+        }
+        self
     }
 
     /// Transform, colour position and growth of every copy, iteration by iteration.
     fn copies(&self, shape: &Shape, tr: &Transform, source: ColorSource) -> Vec<Part> {
+        self.copies_of(shape, tr, source, &Run::default(), &|_| true)
+    }
+
+    /// The same for the copies whose place in the running order is wanted.
+    fn copies_of(&self, shape: &Shape, tr: &Transform, source: ColorSource, run: &Run, wanted: &dyn Fn(f32) -> bool) -> Vec<Part> {
         let spread_out = |cloud: &equations::Cloud| -> Vec<(Affine3A, f32)> {
             let half = half_size(shape);
             let half = if equations::moves(shape.structure) { Vec3::splat(half.max_element()) } else { half };
@@ -343,7 +421,27 @@ impl Form {
         let iter_f = tr.iterations.clamp(1.0, MAX_ITERATIONS as f32);
         let mut out = Vec::with_capacity(self.count());
         let mut current = Affine3A::IDENTITY;
+        let strung = Track::of(&shape.path).filter(|_| shape.path.by != PathWay::Fly);
         for i in 0..self.iterations {
+            let ride = strung.as_ref().map(|track| {
+                let (i, last, gap) = (i as f32, iter_f - 1.0, shape.path.gap);
+                let (part, size) = if last <= 0.0 {
+                    (tr.travel, 1.0)
+                } else if shape.path.by == PathWay::Grow {
+                    // One after another, each where it stays.
+                    (i / last, (tr.travel * last - i + 1.0).clamp(0.0, 1.0))
+                } else {
+                    let part = tr.travel - i * gap;
+                    let edge = |from: f32| (1.0 + from / gap.max(1e-3)).clamp(0.0, 1.0);
+                    (part, if shape.path.closed { 1.0 } else { edge(part) * edge(1.0 - part) })
+                };
+                let (at, turn) = track.at(part);
+                (Affine3A::from_scale_rotation_translation(Vec3::splat(size), turn, at), size)
+            });
+            if ride.is_some_and(|r| r.1 < 1e-3) {
+                current = current * step(tr, shape.rule, i);
+                continue;
+            }
             let lift = (tr.raise + tr.raise_step * i as f32).clamp(-90.0, 90.0);
             let lifted = Affine3A::from_rotation_y(-lift.to_radians());
             // The newest iteration grows in while its count is fractional.
@@ -353,12 +451,19 @@ impl Form {
                 torn = vec![false; branch.len()];
             }
             for (f, fold) in self.folds.iter().enumerate() {
-                for ((b, tag), torn) in branch.iter().zip(&torn) {
-                    if *torn {
+                for (b_i, ((b, tag), torn)) in branch.iter().zip(&torn).enumerate() {
+                    let order = match run.through {
+                        Through::Copies => i as f32,
+                        Through::Branches => tag * run.length,
+                        Through::Folds => f as f32,
+                    };
+                    if *torn || !wanted(order) {
                         continue;
                     }
+                    // On a path the step only turns and sizes the copies.
+                    let current = ride.map_or(current, |(r, _)| r * Affine3A::from_mat3(current.matrix3.into()));
                     let a = if lift == 0.0 { current * *b } else { current * lifted * *b };
-                    let mut at = Affine3A { matrix3: *fold * a.matrix3 * grown, translation: *fold * a.translation };
+                    let mut at = Affine3A { matrix3: *fold * a.matrix3 * (grown * (1.0 + tr.beat.pulse)), translation: *fold * a.translation };
                     if whole {
                         let Some(bent) = equations::warped(&at, shape, tr, 12.0) else { continue };
                         at = bent;
@@ -368,7 +473,8 @@ impl Form {
                         ColorSource::Fold => f as f32 / (self.folds.len().max(2) - 1) as f32,
                         _ => i as f32 / (iter_f - 1.0).max(1e-3),
                     };
-                    out.push(Part { at, t, grown });
+                    let id = (i as u64) << 40 | (f as u64) << 28 | b_i as u64;
+                    out.push(Part { at, t, grown, id, kin: 0, order, form: tr.form, scatter: tr.scatter });
                 }
             }
             let step = step(tr, shape.rule, i);
@@ -388,14 +494,38 @@ impl Form {
 }
 
 #[derive(Clone, Copy)]
-struct Part {
+pub(crate) struct Part {
+    pub at: Affine3A,
+    pub t: f32,
+    pub grown: f32,
+    /// The same copy has the same number at every moment.
+    pub id: u64,
+    /// Shared by the copies that grow from one spot.
+    pub kin: u64,
+    /// Its place in the order in which a wave runs through the copies.
+    pub order: f32,
+    /// See [`Transform::form`].
+    pub form: f32,
+    /// See [`Transform::scatter`], or that of what carries it if more.
+    pub scatter: f32,
+}
+
+/// A place an object grows from.
+struct Spot {
     at: Affine3A,
-    t: f32,
     grown: f32,
+    id: u64,
+    order: f32,
+    scatter: f32,
+}
+
+pub(crate) fn number(of: u64, step: usize) -> u64 {
+    let x = (of ^ (step as u64 + 1)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^ x >> 29
 }
 
 /// Outward directions for each way of growing on a parent.
-fn directions(o: &Object) -> Vec<Vec3> {
+pub(crate) fn directions(o: &Object) -> Vec<Vec3> {
     let n = o.side_count.max(2);
     let ring = |i: i32| std::f32::consts::TAU * i as f32 / n as f32;
     match o.sides {
@@ -417,13 +547,13 @@ fn directions(o: &Object) -> Vec<Vec3> {
 }
 
 /// Where an object sits on one copy of its parent, in that copy's space.
-fn placements(o: &Object, parent_half: Vec3) -> Vec<Affine3A> {
-    let turn = rotation(Vec3::from(o.turn)) * o.size;
+fn placements(o: &Object, parent_half: Vec3, whole: Affine3A) -> Vec<Affine3A> {
+    let turn = whole.matrix3 * rotation(Vec3::from(o.turn)) * o.size;
     directions(o)
         .into_iter()
         .map(|d| {
             if d == Vec3::ZERO {
-                return Affine3A { matrix3: turn, translation: Vec3A::ZERO };
+                return Affine3A { matrix3: turn, translation: whole.translation };
             }
             // X points outward and Z stays as upright as it can.
             let up = if d.z.abs() > 0.99 { Vec3::NEG_X * d.z.signum() } else { Vec3::Z };
@@ -431,19 +561,293 @@ fn placements(o: &Object, parent_half: Vec3) -> Vec<Affine3A> {
             let out = Mat3A::from_cols(d.into(), y.into(), d.cross(y).into());
             // Distance to the surface of the ellipsoid inside the parent's box.
             let surface = 1.0 / (d / parent_half).length();
-            Affine3A { matrix3: out * turn, translation: (d * surface * o.distance).into() }
+            Affine3A { matrix3: out * turn, translation: Vec3A::from(d * surface * o.distance) + out * whole.translation }
         })
         .collect()
 }
 
-fn standing(o: &Object) -> Affine3A {
-    Affine3A { matrix3: rotation(Vec3::from(o.turn)) * o.size, translation: Vec3::from(o.position).into() }
+fn standing(o: &Object, whole: Affine3A) -> Affine3A {
+    Affine3A { matrix3: whole.matrix3 * rotation(Vec3::from(o.turn)) * o.size, translation: Vec3A::from(o.position) + whole.translation }
 }
 
 /// Size of an object while it grows in or shrinks away. The main form always
 /// stays, whatever object's motion it may be standing in for.
 fn presence(pose: &Pose, n: usize) -> f32 {
     if n == 0 { 1.0 } else { (1.0 - pose.of(n).absent).max(0.0) }
+}
+
+/// The copies of a parent an object grows on.
+fn used(p: &Project, n: usize, parent: &[Part]) -> Vec<Part> {
+    let every = if n == 0 { 1 } else { p.objects[n - 1].every.max(1) as usize };
+    parent.iter().step_by(every).copied().collect()
+}
+
+/// How much of an object and all it grows on is there.
+fn carried(p: &Project, pose: &Pose, n: usize) -> f32 {
+    presence(pose, n) * p.parent_of(n).map_or(1.0, |a| carried(p, &seen(p, pose, n), a))
+}
+
+/// Size of the first copy of an object.
+fn first_size(p: &Project, pose: &Pose, n: usize) -> f32 {
+    let (shape, tr) = (p.shape_of(n), pose.of(n));
+    let mut form = Form::new(shape, tr);
+    form.iterations = 1;
+    let own = form.copies(shape, tr, ColorSource::Iteration).first().map_or(1.0, |c| size_of(&c.at));
+    let spot = n.checked_sub(1).map_or(1.0, |i| p.objects[i].size);
+    own * spot * p.parent_of(n).map_or(1.0, |a| first_size(p, pose, a))
+}
+
+pub(crate) fn size_of(a: &Affine3A) -> f32 {
+    a.matrix3.determinant().abs().cbrt()
+}
+
+/// A matrix as a turn, a size, and whatever stretch or mirroring is left.
+fn taken_apart(m: Mat3A) -> (Quat, f32, Mat3A) {
+    let size = m.determinant().abs().cbrt();
+    let x = m.x_axis.normalize_or(Vec3A::X);
+    let y = (m.y_axis - x * m.y_axis.dot(x)).normalize_or(x.any_orthonormal_vector());
+    // A mirrored one is seen as turned, with its Y axis the other way.
+    let y = if m.determinant() < 0.0 { -y } else { y };
+    let turn = Mat3A::from_cols(x, y, x.cross(y));
+    (Quat::from_mat3a(&turn), size, turn.transpose() * m * (1.0 / size.max(1e-12)))
+}
+
+/// The pose in which an object sees the ones it grows on.
+fn seen(p: &Project, pose: &Pose, n: usize) -> Pose {
+    if n == 0 || p.objects[n - 1].takes_moves { pose.clone() } else { p.ties_of(n, pose.frame).seen }
+}
+
+/// What the running order of an object's own copies counts.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Through {
+    #[default]
+    Copies,
+    Branches,
+    Folds,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Run {
+    through: Through,
+    /// The place of the last one.
+    length: f32,
+}
+
+impl Run {
+    /// The same all through the animation, so that no copy changes its place.
+    fn of(p: &Project, n: usize) -> Self {
+        let most = (0..=p.keyframes.items.len()).map(|i| state_before(p, i).of(n).iterations).fold(1.0, f32::max).min(MAX_ITERATIONS as f32);
+        let s = p.shape_of(n);
+        let maps = structure_maps(s.structure, &s.maps).len();
+        let folds = fold_matrices(s.fold_mode, s.fold_count).len();
+        if most > 1.0 {
+            Self { through: Through::Copies, length: most.ceil() - 1.0 }
+        } else if equations::is_equation(s.structure) {
+            Self { through: Through::Branches, length: 24.0 }
+        } else if maps > 0 {
+            Self { through: Through::Branches, length: if keeps_levels(s) { s.structure_depth.max(1) as f32 } else { maps.max(2) as f32 - 1.0 } }
+        } else {
+            Self { through: Through::Folds, length: folds as f32 - 1.0 }
+        }
+    }
+
+    /// The place of the last copy when counting on from the parent's.
+    fn total(p: &Project, n: usize) -> f32 {
+        Self::of(p, n).length + p.parent_of(n).map_or(0.0, |a| Self::total(p, a))
+    }
+}
+
+/// Whether an object has copies that could move one after another.
+pub fn has_order(p: &Project, n: usize) -> bool {
+    Run::total(p, n) > 0.0
+}
+
+/// The copies of a wave, each in the state of its own time. A wave runs on
+/// from the copies of a parent into those of the child. `form` holds the limits
+/// on depth and copies, `kept` the spots there is room for.
+fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, source: ColorSource, kept: Option<&HashSet<u64>>) -> Vec<Part> {
+    /// Moments looked at; longer orders share them.
+    const MOMENTS: f32 = 256.0;
+    let shape = p.shape_of(n);
+    let wave = &shape.wave;
+    let run = Run::of(p, n);
+    let total = Run::total(p, n);
+    let last = total.ceil().clamp(1.0, MOMENTS);
+    let bucket = |order: f32| if total > 0.0 { (order / total * last).round().clamp(0.0, last) as usize } else { 0 };
+    let has_parent = p.parent_of(n).is_some();
+    let sides = if n == 0 { 1 } else { directions(&p.objects[n - 1]).len() };
+    let loose = n > 0 && !p.objects[n - 1].takes_moves;
+
+    // Which places on the parent lead to each moment.
+    let mut starts: Vec<f32> = if has_parent { parent.iter().map(|c| c.order).collect() } else { vec![0.0] };
+    starts.sort_by(f32::total_cmp);
+    starts.dedup();
+    let made: Vec<Vec<(usize, Part)>> = (0..=last as usize)
+        .into_par_iter()
+        .map(|b| {
+            let u = b as f32 / last;
+            let u = match wave.order {
+                WaveOrder::None => 0.0,
+                WaveOrder::Outward => u,
+                WaveOrder::Inward => 1.0 - u,
+                WaveOrder::Middle => (2.0 * u - 1.0).abs(),
+                WaveOrder::Scattered => (number(b as u64, 77) >> 40) as f32 / (1u64 << 24) as f32,
+            };
+            let mut clock = Clock::default();
+            match wave.order {
+                WaveOrder::None => {}
+                _ if wave.flows => clock.behind = u * wave.seconds * p.animation.fps,
+                _ => clock.wait = u * wave.spread,
+            }
+            if p.ripples(n) {
+                let u = if wave.order == WaveOrder::None { b as f32 / last } else { u };
+                clock.echo = u * shape.dance.ripple * p.animation.fps;
+            }
+            let mut then = clock.pose(p, pose.frame);
+            let presence = presence(&then, n);
+            if presence < 1e-3 {
+                return vec![];
+            }
+            if form.cloud.is_some() {
+                // Too costly to work out for every moment.
+                let now = *pose.of(n);
+                let t = then.of_mut(n);
+                (t.twist, t.morph) = (now.twist, now.morph);
+            }
+            let tr = *then.of(n);
+            let mut own = Form::new(shape, &tr);
+            if own.depth != form.depth {
+                own.depth = form.depth;
+                own.cloud.clone_from(&form.cloud);
+            }
+            own.iterations = own.iterations.min(form.iterations);
+            let copies = own.copies_of(shape, &tr, source, &run, &|order| starts.iter().any(|s| bucket(s + order) == b));
+            if copies.is_empty() {
+                return vec![];
+            }
+            let ties = loose.then(|| p.ties_by(n, pose.frame, &clock).seen);
+            let old = ties.as_ref().and_then(|seen| p.parent_of(n).map(|a| used(p, n, &copies_at(p, seen, a))));
+            let mut orders: Vec<f32> = copies.iter().map(|c| c.order).collect();
+            orders.dedup();
+            orders.sort_by(f32::total_cmp);
+            orders.dedup();
+            let now = old.as_deref().unwrap_or(parent).iter().enumerate().filter(|(_, c)| orders.iter().any(|o| bucket(c.order + o) == b));
+            let (places, on): (Vec<usize>, Vec<Part>) = now.map(|(i, c)| (i, *c)).unzip();
+            let spots = spots(p, &then, n, &on, ties.as_ref());
+            let mut out = vec![];
+            for (k, s) in spots.iter().enumerate().filter(|(_, s)| kept.is_none_or(|k| k.contains(&s.id))) {
+                let k = places.get(k / sides).map_or(0, |i| i * sides) + k % sides;
+                let at = Affine3A { matrix3: s.at.matrix3 * presence, ..s.at };
+                for c in copies.iter().filter(|c| bucket(s.order + c.order) == b) {
+                    out.push((k, Part { at: at * c.at, t: c.t, grown: c.grown * s.grown, id: c.id, kin: s.id, order: s.order + c.order, form: c.form, scatter: c.scatter.max(s.scatter) }));
+                }
+            }
+            out
+        })
+        .collect();
+    let mut all: Vec<(usize, Part)> = made.into_iter().flatten().filter(|c| c.1.at.is_finite()).collect();
+    // Back in the usual order, spot by spot.
+    all.par_sort_by_key(|(k, c)| (*k, c.id));
+    all.truncate(MAX_INSTANCES);
+    all.into_iter().map(|(_, c)| Part { id: number(c.kin, c.id as usize), ..c }).collect()
+}
+
+/// Where a flying form is on its path. It sets off the way it is turned.
+fn ridden(path: &Route, tr: &Transform) -> Affine3A {
+    let Some(track) = Track::of(path).filter(|_| path.by == PathWay::Fly) else { return Affine3A::IDENTITY };
+    let (at, turn) = track.at(tr.travel);
+    Affine3A::from_rotation_translation(turn * track.at(0.0).1.inverse(), at)
+}
+
+/// The space the path of an object is drawn in.
+pub fn path_space(p: &Project, pose: &Pose, n: usize) -> Affine3A {
+    let mut p = p.clone();
+    p.shape_mut(n).path.points.clear();
+    if n > 0 {
+        (p.objects[n - 1].turn, p.objects[n - 1].size) = ([0.0; 3], 1.0);
+    }
+    let mut pose = pose.clone();
+    let t = pose.of_mut(n);
+    (t.turn_x, t.turn_y, t.turn_z) = (0.0, 0.0, 0.0);
+    let on = p.parent_of(n).map_or(vec![], |a| copies_at(&p, &seen(&p, &pose, n), a));
+    spots(&p, &pose, n, &on, None).first().map_or(Affine3A::IDENTITY, |s| s.at)
+}
+
+/// Every spot an object grows from, given the copies of its parent it
+/// grows on and the state it sees them in, where that is not the usual.
+fn spots(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&Pose>) -> Vec<Spot> {
+    let tr = pose.of(n);
+    let whole = ridden(&p.shape_of(n).path, tr) * Affine3A::from_mat3(rotation(vec3(tr.turn_x, tr.turn_y, tr.turn_z)).into());
+    let whole = if tr.beat == Beat::default() {
+        whole
+    } else {
+        let centred = n == 0 || p.parent_of(n).is_none() || p.objects[n - 1].sides == Sides::Center;
+        let up = if centred { Vec3A::Z } else { Vec3A::X };
+        Affine3A { matrix3: whole.matrix3 * (1.0 + tr.beat.size), translation: whole.translation + up * tr.beat.jump * p.shape_of(n).size_z }
+    };
+    let Some(above) = p.parent_of(n) else {
+        let at = if n == 0 { whole } else { standing(&p.objects[n - 1], whole) };
+        return vec![Spot { at, grown: 1.0, id: 0, order: 0.0, scatter: 0.0 }];
+    };
+    let o = &p.objects[n - 1];
+    let sides = placements(o, half_size(p.shape_of(above)), whole);
+    let on = parent.iter();
+    let along = |c: &Part| if o.takes_moves { c.scatter } else { 0.0 };
+    let loose = 1.0 - tr.grip.clamp(0.0, 1.0);
+    if (o.takes_turn && o.takes_size) || loose == 0.0 {
+        return on.flat_map(|c| sides.iter().enumerate().map(move |(i, s)| Spot { at: c.at * *s, grown: c.grown, id: number(c.id, i), order: c.order, scatter: along(c) })).collect();
+    }
+    let fixed = (!o.takes_size).then(|| first_size(p, &p.ties_of(n, pose.frame).start, above) * carried(p, seen_in.unwrap_or(&seen(p, pose, n)), above));
+    on.flat_map(|c| {
+        let (mut turn, mut size, rest) = taken_apart(c.at.matrix3);
+        if let Some(f) = fixed {
+            // Sizes change in steps of equal proportion.
+            size = size.max(1e-9).powf(1.0 - loose) * (f * c.grown).max(1e-9).powf(loose);
+        }
+        if !o.takes_turn {
+            turn = turn.slerp(Quat::IDENTITY, loose);
+        }
+        // Evenly stretched the more it has let go.
+        let rest = rest * (1.0 - loose) + Mat3A::IDENTITY * loose;
+        let own = Mat3A::from_quat(turn) * rest * size;
+        sides.iter().enumerate().map(move |(i, s)| Spot { at: Affine3A { matrix3: own * s.matrix3, translation: (c.at * *s).translation }, grown: c.grown, id: number(c.id, i), order: c.order, scatter: along(c) })
+    })
+    .collect()
+}
+
+/// Every copy of one object, whatever else is in the scene.
+pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
+    let above = p.parent_of(n).map_or(vec![], |a| used(p, n, &copies_at(p, &seen(p, pose, n), a)));
+    let presence = presence(pose, n);
+    if presence < 1e-3 && !p.waves(n) {
+        return vec![];
+    }
+    let mut spots = spots(p, pose, n, &above, None);
+    spots.truncate(MAX_INSTANCES);
+    let (shape, tr) = (p.shape_of(n), pose.of(n));
+    let mut form = Form::new(shape, tr);
+    let trimmed = form.trim((MAX_INSTANCES / spots.len().max(1)).max(1), shape, tr);
+    if p.waves(n) {
+        return waving(p, pose, n, &above, &form.at_most(trimmed), ColorSource::Iteration, None);
+    }
+    let copies = form.copies_of(shape, tr, ColorSource::Iteration, &Run::of(p, n), &|_| true);
+    let one = |s: &Spot| {
+        let (at, grown, id, from, apart) = (Affine3A { matrix3: s.at.matrix3 * presence, ..s.at }, s.grown, s.id, s.order, s.scatter);
+        copies.iter().map(move |c| Part { at: at * c.at, t: c.t, grown: c.grown * grown, id: number(id, c.id as usize), kin: id, order: from + c.order, form: c.form, scatter: c.scatter.max(apart) }).filter(|c| c.at.is_finite())
+    };
+    spots.par_iter().flat_map_iter(one).collect()
+}
+
+/// How many copies [`copies_at`] would make.
+pub(crate) fn copies_count(p: &Project, pose: &Pose, n: usize) -> usize {
+    if presence(pose, n) < 1e-3 {
+        return 0;
+    }
+    let own = Form::new(p.shape_of(n), pose.of(n)).count();
+    let Some(above) = p.parent_of(n) else { return own };
+    let o = &p.objects[n - 1];
+    let on = copies_count(p, &seen(p, pose, n), above);
+    own.saturating_mul(on.div_ceil(o.every.max(1) as usize)).saturating_mul(directions(o).len()).min(MAX_INSTANCES)
 }
 
 /// How many copies of each object the scene asks for, before any limit.
@@ -453,7 +857,8 @@ pub fn requested_copies(p: &Project, pose: &Pose) -> Vec<usize> {
         let own = Form::new(p.shape_of(n), pose.of(n)).count();
         let places = p.parent_of(n).map_or(1, |parent| {
             let o = &p.objects[n - 1];
-            asked[parent].div_ceil(o.every.max(1) as usize).saturating_mul(directions(o).len())
+            let on = if o.takes_moves { asked[parent] } else { copies_count(p, &seen(p, pose, n), parent) };
+            on.div_ceil(o.every.max(1) as usize).saturating_mul(directions(o).len())
         });
         asked.push(if presence(pose, n) < 1e-3 { 0 } else { own.saturating_mul(places) });
     }
@@ -478,13 +883,79 @@ fn shares(asked: &[usize], budget: &[usize]) -> Vec<usize> {
     out
 }
 
+/// A copy on its way to the graphics card.
+#[derive(Clone, Copy)]
+struct Raw {
+    at: Affine3A,
+    /// Its place in the colours.
+    t: f32,
+    grown: f32,
+    /// First its place along the shapes, then how far it has melted.
+    form: f32,
+    scatter: f32,
+    seed: u32,
+    /// Size of its pieces compared with the others.
+    grain: f32,
+}
+
+/// The middle of a form and how far it reaches from there.
+fn span(all: &[Part], half: f32) -> (Vec3, f32) {
+    let middle = all.iter().map(|c| c.at.translation).sum::<Vec3A>() / all.len().max(1) as f32;
+    let far = all.iter().map(|c| c.at.translation.distance(middle) + size_of(&c.at) * half).fold(0.0, f32::max);
+    (middle.into(), far.max(1e-3))
+}
+
+fn seed(id: u64) -> u32 {
+    (number(id, 5) >> 44) as u32
+}
+
+/// Put copies with the same mesh together, and turn the place along the shapes
+/// into how far each has melted.
+fn sort_out(raw: &mut Vec<Raw>, start: usize, object: usize, forms: &[ShapeKind], looks: &[MeshLook], hollow: bool, tail: bool) -> Vec<Group> {
+    if forms.len() < 2 && raw[start..].iter().all(|r| r.scatter <= 0.0) {
+        raw[start..].iter_mut().for_each(|r| r.form = 0.0);
+        return vec![Group { object, mesh: object, tail, start, end: raw.len() }];
+    }
+    let ramp = |from: f32, x: f32| {
+        let t = ((x - from) / (1.0 - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let mut made: Vec<(usize, Raw)> = Vec::with_capacity(raw.len());
+    for r in raw.drain(start..) {
+        let (mesh, melted) = look_at(looks, object, forms, r.form, r.scatter > 0.0);
+        // Among dust, the pieces of both shapes trade places by size.
+        let trade = if r.scatter > 0.0 { ramp(0.6, melted) } else { 0.0 };
+        made.push((mesh, Raw { form: melted, grain: 1.0 - 0.3 * trade, ..r }));
+        // The other shape comes in before it takes over: lines fade in, and
+        // what has gaps is filled from inside.
+        let MeshLook { kind, into: Some(into), .. } = looks[mesh] else { continue };
+        let (size, seen) = if hollow { (1.0, ramp(0.6, melted)) } else { (ramp(0.3, melted) * 0.99, (kind.has_gaps() || r.scatter > 0.0) as u32 as f32) };
+        if size * seen > 0.01
+            && let Some(other) = looks.iter().position(|l| *l == MeshLook { object, kind: into, into: Some(kind), broken: false })
+        {
+            let at = Affine3A { matrix3: r.at.matrix3 * size, translation: r.at.translation };
+            made.push((other, Raw { at, grown: r.grown * seen, form: 1.0, grain: 0.7 * trade, ..r }));
+        }
+    }
+    made.sort_by_key(|m| m.0);
+    raw.extend(made.iter().map(|m| m.1));
+    let mut at = start;
+    made.chunk_by(|a, b| a.0 == b.0)
+        .map(|c| {
+            let g = Group { object, mesh: c[0].0, tail, start: at, end: at + c.len() };
+            at = g.end;
+            g
+        })
+        .collect()
+}
+
 /// Place every copy of every object. `mesh_triangles` holds the triangle count
 /// of each object's mesh, which decides how many copies are affordable.
 pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
     let objects = p.objects.len() + 1;
     let m = &p.material;
     let budget: Vec<usize> = (0..objects)
-        .map(|n| if p.is_visible(n) { MAX_INSTANCES.min(MAX_TRIANGLES / mesh_triangles[n].max(1)).max(1) } else { MAX_INSTANCES })
+        .map(|n| if p.is_visible(n) { MAX_INSTANCES.min(MAX_TRIANGLES / (mesh_triangles[n] * tails::echo_factor(p.shape_of(n))).max(1)).max(1) } else { MAX_INSTANCES })
         .collect();
     let share = shares(&requested_copies(p, pose), &budget);
     let deepest = (0..objects).map(|n| p.level_of(n)).max().unwrap_or(0).max(1);
@@ -492,79 +963,121 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
     let mut limited = false;
     let mut placed: Vec<Vec<Part>> = Vec::with_capacity(objects);
     let mut frames = Vec::with_capacity(objects);
-    // (copy, colour position) of everything drawn.
-    let mut raw: Vec<(Affine3A, f32, f32)> = Vec::new();
-    let mut groups = Vec::new();
+    let mut raw: Vec<Raw> = Vec::new();
+    // The middle and size of everything that comes apart.
+    let mut spans: Vec<(Vec3, f32)> = Vec::with_capacity(objects);
+    let looks = looks(p);
+    let fields = magnet::fields(p, pose);
+    let mut groups: Vec<Group> = Vec::new();
+    // Parts of it whose colours run along a tail already.
+    let mut along: Vec<std::ops::Range<usize>> = Vec::new();
     for n in 0..objects {
         let (shape, tr) = (p.shape_of(n), pose.of(n));
+        let forms = p.forms_of(n);
         let mut form = Form::new(shape, tr);
-        // Every spot this object grows from.
-        let mut spots: Vec<(Affine3A, f32)> = match p.parent_of(n) {
-            None => vec![(if n == 0 { Affine3A::IDENTITY } else { standing(&p.objects[n - 1]) }, 1.0)],
-            Some(parent) => {
-                let o = &p.objects[n - 1];
-                let sides = placements(o, half_size(p.shape_of(parent)));
-                let on = placed[parent].iter().step_by(o.every.max(1) as usize);
-                on.flat_map(|c| sides.iter().map(move |s| (c.at * *s, c.grown))).collect()
-            }
+        let mut spots = match p.parent_of(n) {
+            None => spots(p, pose, n, &[], None),
+            Some(parent) if p.objects[n - 1].takes_moves => spots(p, pose, n, &used(p, n, &placed[parent]), None),
+            Some(parent) => spots(p, pose, n, &used(p, n, &copies_at(p, &seen(p, pose, n), parent)), None),
         };
-        frames.push(spots.first().map_or(Affine3A::IDENTITY, |s| s.0));
+        frames.push(spots.first().map_or(Affine3A::IDENTITY, |s| s.at));
+        let waves = p.waves(n);
         let presence = presence(pose, n);
-        if presence < 1e-3 {
+        if waves {
+            // Every copy comes and goes in its own time.
+        } else if presence < 1e-3 {
             spots.clear();
         } else if presence != 1.0 {
-            spots.iter_mut().for_each(|s| s.0.matrix3 *= presence);
+            spots.iter_mut().for_each(|s| s.at.matrix3 *= presence);
         }
         let asked = spots.len().saturating_mul(form.count());
-        if asked > share[n] {
+        let mut trimmed = false;
+        let mut kept = None;
+        if asked > share[n] && share[n] > 0 {
             // Shed the smallest spots and the last copies about equally.
             limited = true;
             let keep = (spots.len() as f64 * (share[n] as f64 / asked as f64).sqrt()).ceil() as usize;
             let keep = keep.clamp(1, share[n].min(spots.len()));
             if keep < spots.len() {
-                let size = |s: &(Affine3A, f32)| s.0.matrix3.determinant().abs();
+                let size = |s: &Spot| s.at.matrix3.determinant().abs();
                 spots.sort_by(|a, b| size(b).total_cmp(&size(a)));
                 spots.truncate(keep);
+                kept = Some(spots.iter().map(|s| s.id).collect::<HashSet<u64>>());
             }
-            form.trim((share[n] / keep).max(1), shape, tr);
+            trimmed = form.trim((share[n] / keep).max(1), shape, tr);
         }
-        let copies = form.copies(shape, tr, m.gradient_source);
-        let all: Vec<Part> = spots
+        let sane = |at: &Affine3A| {
+            let r = at.matrix3;
+            let size = r.x_axis.length_squared() + r.y_axis.length_squared() + r.z_axis.length_squared();
+            at.is_finite() && (1e-12..=1e12).contains(&size) && at.translation.length_squared() <= 1e12
+        };
+        let all: Vec<Part> = if waves {
+            let parent = p.parent_of(n).map_or(vec![], |a| used(p, n, &placed[a]));
+            let mut all = waving(p, pose, n, &parent, &form.at_most(trimmed), m.gradient_source, kept.as_ref());
+            all.retain(|c| sane(&c.at));
+            all
+        } else {
+            let copies = form.copies_of(shape, tr, m.gradient_source, &Run::of(p, n), &|_| true);
+            spots
             .par_iter()
-            .flat_map_iter(|(spot, parent_grown)| {
+            .flat_map_iter(|spot| {
                 copies.iter().filter_map(move |c| {
-                    let at = *spot * c.at;
-                    let r = at.matrix3;
-                    let size = r.x_axis.length_squared() + r.y_axis.length_squared() + r.z_axis.length_squared();
-                    let sane = at.is_finite() && (1e-12..=1e12).contains(&size) && at.translation.length_squared() <= 1e12;
-                    sane.then_some(Part { at, t: c.t, grown: c.grown * parent_grown })
+                    let at = spot.at * c.at;
+                    sane(&at).then_some(Part { at, t: c.t, grown: c.grown * spot.grown, id: number(spot.id, c.id as usize), kin: spot.id, order: spot.order + c.order, form: c.form, scatter: c.scatter.max(spot.scatter) })
                 })
             })
-            .collect();
+            .collect()
+        };
+        // What grows on it starts from its undisturbed place.
+        placed.push(all);
+        let felt;
+        let all = if fields.is_empty() {
+            &placed[n]
+        } else {
+            felt = magnet::moved(p, pose, &fields, n, placed[n].clone(), &placed);
+            &felt
+        };
+        let colour = |at: &Affine3A, t: f32| match m.gradient_source {
+            ColorSource::Height => at.translation.z,
+            ColorSource::Radius => at.translation.length(),
+            ColorSource::Level => p.level_of(n) as f32 / deepest as f32,
+            _ => t,
+        };
         if p.is_visible(n) {
             let start = raw.len();
-            raw.extend(all.iter().map(|c| {
-                let t = match m.gradient_source {
-                    ColorSource::Height => c.at.translation.z,
-                    ColorSource::Radius => c.at.translation.length(),
-                    ColorSource::Level => p.level_of(n) as f32 / deepest as f32,
-                    _ => c.t,
-                };
-                (c.at, t, c.grown)
-            }));
-            groups.push(Group { object: n, start, end: raw.len() });
+            raw.extend(all.iter().map(|c| Raw { at: c.at, t: colour(&c.at, c.t), grown: c.grown, form: c.form, scatter: c.scatter, seed: seed(c.id), grain: 1.0 }));
+            groups.extend(sort_out(&mut raw, start, n, &forms, &looks, m.hollow, false));
         }
-        placed.push(all);
+        if shape.tail.style != TailStyle::None && !(n == 0 && p.no_main) {
+            let echo = shape.tail.style == TailStyle::Echoes;
+            let room = if echo { MAX_INSTANCES.min(MAX_TRIANGLES / mesh_triangles[n].max(1)) } else { MAX_INSTANCES };
+            let start = raw.len();
+            let rainbow = shape.tail.rainbow;
+            raw.extend(tails::behind(p, pose, n, all, room).into_iter().map(|c| Raw { at: c.at, t: if rainbow { c.t } else { colour(&c.at, c.t) }, grown: c.grown, form: c.form, scatter: c.scatter, seed: seed(c.id), grain: 1.0 }));
+            if echo {
+                groups.extend(sort_out(&mut raw, start, n, &forms, &looks, m.hollow, true));
+            } else {
+                groups.push(Group { object: n, mesh: objects, tail: true, start, end: raw.len() });
+            }
+            if rainbow {
+                along.push(start..raw.len());
+            }
+        }
+        spans.push(if p.scatters(n) { span(all, half_size(shape).max_element()) } else { (Vec3::ZERO, 1.0) });
     }
 
     if matches!(m.gradient_source, ColorSource::Height | ColorSource::Radius) {
-        let (lo, hi) = raw.iter().fold((f32::MAX, f32::MIN), |(lo, hi), r| (lo.min(r.1), hi.max(r.1)));
+        let measured = |i: usize| !along.iter().any(|a| a.contains(&i));
+        let (lo, hi) = raw.iter().enumerate().filter(|(i, _)| measured(*i)).fold((f32::MAX, f32::MIN), |(lo, hi), (_, r)| (lo.min(r.t), hi.max(r.t)));
         let range = if hi - lo > 1e-5 { hi - lo } else { f32::INFINITY };
-        raw.par_iter_mut().for_each(|r| r.1 = (r.1 - lo) / range);
+        raw.par_iter_mut().enumerate().filter(|(i, _)| measured(*i)).for_each(|(_, r)| r.t = (r.t - lo) / range);
     }
 
     let alpha = m.alpha / 100.0;
     let phase = m.gradient_cycles * pose.progress;
+    let seconds = p.keyframes.items.iter().map(|k| k.duration).sum::<f32>();
+    // Whole rounds, so that a loop closes.
+    let drifted = (seconds / 10.0).round().max(1.0) * pose.progress;
     let mut list = Vec::with_capacity(raw.len());
     for g in &groups {
         let own = g.object.checked_sub(1).map(|i| &p.objects[i]).filter(|o| o.own_colors).map(|o| o.colors);
@@ -573,9 +1086,14 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         let degrees = pose.transform.hue + if g.object == 0 { 0.0 } else { pose.of(g.object).hue };
         let hue = hue_matrix(degrees);
         let turned = |c: Vec3| if degrees == 0.0 { c } else { (hue * c).clamp(Vec3::ZERO, Vec3::ONE) };
-        let shine = 1.0 + p.shape_of(g.object).shine;
-        let accent = turned(rgb(p.shape_of(g.object).petal.marking_color)).extend(1.0).to_array();
-        list.par_extend(raw[g.start..g.end].par_iter().map(|(a, t, grown)| {
+        let form = p.shape_of(g.object);
+        let shine = 1.0 + if g.mesh == objects { form.tail.shine } else { form.shine };
+        let accent = turned(rgb(p.shape_of(g.object).petal.marking_color));
+        let burst = p.scattered_by(g.object).map(|by| (p.shape_of(by).scatter, spans[by]));
+        let s = &form.surface;
+        let surface = if g.tail && form.tail.gives_light() { [-form.tail.light.min(1.0), 0.0, 0.0, 0.0] } else if s.look == Look::Plain || g.mesh == objects { [0.0; 4] } else { [s.look as u32 as f32 * 2.0 + s.clear.min(0.999), s.tint, s.rainbow * 0.08, s.bend] };
+        list.par_extend(raw[g.start..g.end].par_iter().map(|piece| {
+            let Raw { at: a, t, grown, form: melted, .. } = piece;
             let color = if let Some(colors) = colors {
                 let mut t = t.clamp(0.0, 1.0).powf(1.0 / m.gradient_speed);
                 if phase != 0.0 {
@@ -590,7 +1108,14 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             Instance {
                 rows: [r.x_axis.extend(t.x).to_array(), r.y_axis.extend(t.y).to_array(), r.z_axis.extend(t.z).to_array()],
                 color: (turned(color) * shine).extend(alpha * grown).to_array(),
-                accent,
+                accent: accent.extend(*melted).to_array(),
+                burst: burst.map_or([0.0; 4], |(s, (_, wide))| [piece.scatter, (piece.seed * 8 + s.way as u32) as f32, wide * s.reach, drifted]),
+                surface,
+                middle: burst.map_or([0.0; 4], |(s, (c, wide))| {
+                    // What falls needs the ground instead.
+                    let z = if s.way == ScatterWay::Fall { c.z - wide } else { c.z };
+                    [c.x, c.y, z, s.grain * piece.grain]
+                }),
             }
         }));
     }
@@ -627,6 +1152,81 @@ mod tests {
             t = step * t + vec3(1.0, 2.0, 3.0);
         }
         assert_eq!(list.len(), 6);
+    }
+
+    #[test]
+    fn a_beat_runs_through_the_copies() {
+        let file = "a song for the copies";
+        let song = crate::music::pretend(file, 12.0, 60.0);
+        let mut p = Project::default();
+        p.transform = Transform { iterations: 9.0, add_x: 2.0, ..Transform::default() };
+        (p.animation.fps, p.keyframes.items[0].duration, p.view.audio_file) = (100.0, 10.0, file.into());
+        (p.shape.dance.pulse.amount, p.shape.dance.pulse.fade) = (1.0, 0.1);
+        let sizes = |p: &Project, second: f32| -> Vec<f32> { copies_at(p, &pose_at(p, (second * 100.0).round() as u32), 0).iter().map(|c| size_of(&c.at)).collect() };
+        let peak = |s: &[f32]| (0..9).max_by(|a, b| s[*a].total_cmp(&s[*b])).unwrap();
+        let beat = song.beats[2];
+        let all = sizes(&p, beat);
+        assert!(all.len() == 9 && all.iter().all(|s| *s > 1.4 && (s - all[0]).abs() < 1e-3), "{all:?}");
+        p.shape.dance.ripple = 0.8;
+        for i in [0, 3, 8] {
+            let now = sizes(&p, beat + i as f32 * 0.1);
+            assert_eq!(peak(&now), i, "{now:?}");
+        }
+        // Rising copies come and go, but a part always stays.
+        p.shape.dance = Dance::default();
+        p.shape.dance.grow.amount = 0.5;
+        let counts: Vec<usize> = (0..60).map(|i| sizes(&p, 1.0 + i as f32 * 0.05).len()).collect();
+        assert!(counts.iter().all(|c| (4..=9).contains(c)) && counts.iter().max() > counts.iter().min(), "{counts:?}");
+    }
+
+    #[test]
+    fn forms_follow_their_path() {
+        let mut p = Project::default();
+        let points: Vec<[f32; 3]> = (0..5).map(|i| [i as f32 * 2.0, 0.0, 0.0]).collect();
+        p.shape.path = Route { points, gap: 0.1, ..Route::default() };
+        p.transform = Transform { iterations: 5.0, add_x: 0.3, travel: 0.5, ..Transform::default() };
+        let look = |p: &Project| -> Vec<Vec3> { copies_at(p, &state_before(p, 0), 0).iter().map(|c| c.at.translation.into()).collect() };
+        let near = |a: &[Vec3], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(a, x)| a.distance(vec3(*x, 0.0, 0.0)) < 0.02);
+        // Halfway, everything together.
+        let still = look(&Project { shape: Shape { path: Route::default(), ..p.shape.clone() }, ..p.clone() });
+        let flown = look(&p);
+        assert!(still.len() == 5 && still.iter().zip(&flown).all(|(a, b)| (*a + Vec3::X * 4.0).distance(*b) < 0.02), "{flown:?}");
+        // Half the copies are out, and the next is about to be.
+        p.shape.path.by = PathWay::Grow;
+        assert!(near(&look(&p), &[0.0, 2.0, 4.0]), "{:?}", look(&p));
+        p.shape.path.by = PathWay::Parade;
+        assert!(near(&look(&p), &[4.0, 3.2, 2.4, 1.6, 0.8]), "{:?}", look(&p));
+        // Those that have not set out yet are not there.
+        p.transform.travel = 0.15;
+        assert!(look(&p).len() <= 3);
+        // A child's path starts from its own spot, whatever its parent does.
+        p.shape.path = Route::default();
+        p.objects.push(Object { parent: Some(0), ..Object::default() });
+        let pose = state_before(&p, 0);
+        let spot = path_space(&p, &pose, 1);
+        p.objects[0].shape.path.points = vec![[0.0; 3], [1.0, 0.0, 0.0]];
+        assert!(path_space(&p, &pose, 1).abs_diff_eq(spot, 1e-4));
+    }
+
+    #[test]
+    fn a_whole_turn_carries_everything() {
+        let mut p = Project::default();
+        p.transform.add_x = 1.0;
+        p.shape.fold_mode = FoldMode::PolyFold;
+        p.add_object(Object::default());
+        let mut alone = Object { parent: None, position: [3.0, 0.0, 0.0], ..Object::default() };
+        alone.transform.turn_z = 90.0;
+        p.add_object(alone);
+        let before = build(&p, &pose_at(&p, 0), &[12, 12, 12]);
+        p.transform.turn_x = 90.0;
+        let after = build(&p, &pose_at(&p, 0), &[12, 12, 12]);
+        for (a, b) in before.list.iter().zip(&after.list).take(before.groups[2].start) {
+            let (a, b) = (at(a), at(b));
+            assert!((vec3(a.x, -a.z, a.y) - b).length() < 1e-3, "{a:?} {b:?}");
+        }
+        // A separate object stays where it is and turns on the spot.
+        let own = &after.list[after.groups[2].start];
+        assert!((at(own) - vec3(3.0, 0.0, 0.0)).length() < 1e-4 && own.rows[1][0] > 0.1);
     }
 
     #[test]
@@ -706,7 +1306,7 @@ mod tests {
         for (sides, n) in [(Sides::Top, 1), (Sides::Ends, 2), (Sides::Around, 6), (Sides::Corners, 8), (Sides::Everywhere, 6), (Sides::Center, 1)] {
             p.objects[0].sides = sides;
             assert_eq!(requested_copies(&p, &pose)[1], 3 * n * 2, "{sides:?}");
-            assert!(placements(&p.objects[0], Vec3::ONE).iter().all(|a| (a.matrix3.determinant() - 0.125).abs() < 1e-4));
+            assert!(placements(&p.objects[0], Vec3::ONE, Affine3A::IDENTITY).iter().all(|a| (a.matrix3.determinant() - 0.125).abs() < 1e-4));
         }
         // A third level, on every second copy of the second.
         p.objects[0] = child.clone();
@@ -716,6 +1316,81 @@ mod tests {
         p.hide_main = true;
         let r = build(&p, &pose_at(&p, 0), &[12; 3]);
         assert_eq!((r.list.len(), r.groups[0].object), (36 + 216, 1));
+    }
+
+    #[test]
+    fn a_child_can_stop_following_its_parent() {
+        use crate::timeline::state_before;
+        // Three shrinking, turning copies that travel, turn and shrink in a move.
+        let mut p = Project::default();
+        p.transform = Transform { iterations: 3.0, scale_x: 0.5, scale_y: 0.5, scale_z: 0.5, rotate_z: 30.0, add_x: 4.0, ..Transform::default() };
+        p.keyframes.items[0].config.transform = Transform { add_x: 2.0, turn_z: 90.0, ..Transform::default() };
+        p.add_object(Object { sides: Sides::Top, size: 0.5, shape: Shape { kind: ShapeKind::Cone, ..Shape::default() }, ..Object::default() });
+        // On the child, always following it.
+        p.add_object(Object { parent: Some(1), sides: Sides::Top, size: 0.5, ..Object::default() });
+        let look = |p: &Project, pose: &Pose, n: usize| -> Vec<(Vec3, Mat3)> {
+            let r = build(p, pose, &[1; 3]);
+            let g = r.groups.iter().find(|g| g.object == n).unwrap();
+            r.list[g.start..g.end].iter().map(|i| (at(i), Mat3::from_cols_array_2d(&[0, 1, 2].map(|c| [0, 1, 2].map(|r| i.rows[r][c]))))).collect()
+        };
+        let size = |m: &Mat3| m.determinant().abs().cbrt();
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} {b}");
+        let ends = [0, 1].map(|i| state_before(&p, i));
+        let usual = ends.each_ref().map(|e| look(&p, e, 1));
+        for part in 0..3 {
+            let mut q = p.clone();
+            let o = &mut q.objects[0];
+            [&mut o.takes_turn, &mut o.takes_size, &mut o.takes_moves].into_iter().enumerate().for_each(|(i, t)| *t = i != part);
+            assert!(!q.follows(1) && q.follows(2) && q.needs_history() && !p.needs_history());
+            assert_eq!(requested_copies(&q, &ends[1]), requested_copies(&p, &ends[1]));
+            for (e, usual) in ends.iter().zip(&usual) {
+                let now = look(&q, e, 1);
+                assert_eq!(now.len(), 3);
+                for (i, (n, u)) in now.iter().zip(usual).enumerate() {
+                    let place = if part == 2 { &look(&p, &ends[0], 1)[i] } else { u };
+                    assert!(n.0.distance(place.0) < 1e-4, "{part} {i}");
+                    near(size(&n.1), if part == 1 { size(&usual[0].1) } else { size(&place.1) });
+                    let turn = n.1.x_axis.normalize().dot(place.1.x_axis.normalize());
+                    let across = n.1.y_axis.normalize().dot(place.1.y_axis.normalize());
+                    if part == 0 {
+                        // All alike, as the first one of the unturned start.
+                        assert!((n.1.y_axis.normalize() - usual_start(&p).y_axis.normalize()).length() < 1e-4);
+                    } else {
+                        near(turn, 1.0);
+                        near(across, 1.0);
+                    }
+                }
+                // What grows on it still follows it.
+                for (c, n) in look(&q, e, 2).iter().zip(&now) {
+                    near(size(&c.1), size(&n.1) * 0.5);
+                }
+            }
+            // Freezing a later pose keeps the look.
+            let mut still = q.clone();
+            still.hold(&ends[1]);
+            let (a, b) = (look(&still, &state_before(&still, 0), 1), look(&q, &ends[1], 1));
+            assert!(a.iter().zip(&b).all(|(a, b)| a.0.distance(b.0) < 1e-4 && a.1.abs_diff_eq(b.1, 1e-4)));
+            assert_eq!(Project::from_json(&q.to_json()).unwrap(), q);
+        }
+        fn usual_start(p: &Project) -> Mat3 {
+            let i = build(p, &state_before(p, 0), &[1; 3]);
+            let i = &i.list[i.groups[1].start];
+            Mat3::from_cols_array_2d(&[0, 1, 2].map(|c| [0, 1, 2].map(|r| i.rows[r][c])))
+        }
+        // One that arrives later stays where its parent is then.
+        p.objects[0].takes_moves = false;
+        p.keyframes.items.push(p.keyframes.items[0].clone());
+        p.set_stay(1, Some(1), None);
+        let (then, end) = (state_before(&p, 1), state_before(&p, 2));
+        let main = build(&p, &then, &[1; 3]).list[1];
+        assert!(look(&p, &end, 1)[1].0.truncate().distance(at(&main).truncate()) < 1e-4);
+        // A parent that shrinks away takes equal-sized children along, but not free ones.
+        p.objects[0].takes_moves = true;
+        p.objects[0].takes_size = false;
+        p.objects[1].takes_size = false;
+        let mut half = end.clone();
+        half.objects[0].absent = 0.5;
+        near(size(&look(&p, &half, 2)[0].1), size(&look(&p, &end, 2)[0].1) * 0.5);
     }
 
     #[test]
@@ -729,5 +1404,61 @@ mod tests {
         assert_eq!(r.groups.len(), 6);
         assert!(r.groups.iter().all(|g| g.end > g.start));
         assert!(r.list.len() <= MAX_INSTANCES && r.list.len() * 320 <= MAX_TRIANGLES, "{}", r.list.len());
+    }
+
+    #[test]
+    fn a_wave_runs_through_the_copies() {
+        use crate::timeline::total_frames;
+        let mut p = Project::default();
+        p.transform = Transform { iterations: 8.0, add_x: 1.0, ..Transform::default() };
+        p.keyframes.items = vec![Keyframe { duration: 2.0, ..Keyframe::default() }; 2];
+        for k in &mut p.keyframes.items {
+            k.config.transform.turn_z = 90.0;
+        }
+        let kid = Object { sides: Sides::Top, takes_turn: false, takes_size: false, takes_moves: false, ..Object::default() };
+        p.add_object(kid);
+        p.sanitize();
+        let places = |p: &Project, f: u32, n: usize| {
+            let b = build(p, &pose_at(p, f), &[12, 12]);
+            let g = b.groups.iter().find(|g| g.object == n).unwrap();
+            b.list[g.start..g.end].iter().map(at).collect::<Vec<_>>()
+        };
+        let angle = |v: &Vec3| v.y.atan2(v.x).to_degrees();
+        let (half, all) = (total_frames(&p) / 2, total_frames(&p));
+        for order in [WaveOrder::Outward, WaveOrder::Inward, WaveOrder::Middle, WaveOrder::Scattered] {
+            let mut w = p.clone();
+            w.shape.wave.order = order;
+            // Every move begins and ends in the same poses.
+            for f in [0, half, all - 1] {
+                for (a, b) in places(&w, f, 0).iter().zip(places(&p, f, 0)) {
+                    assert!((*a - b).length() < 1e-3, "{order:?} frame {f}: {a} {b}");
+                }
+            }
+            let turns: Vec<f32> = places(&w, half / 3, 0)[1..].iter().map(angle).collect();
+            match order {
+                WaveOrder::Outward => assert!(turns.windows(2).all(|t| t[0] >= t[1]) && turns[0] > turns[6] + 10.0, "{turns:?}"),
+                WaveOrder::Inward => assert!(turns.windows(2).all(|t| t[0] <= t[1]) && turns[6] > turns[0] + 10.0, "{turns:?}"),
+                _ => {}
+            }
+        }
+        // One that always lags is never done, except in a loop that closes.
+        let mut w = p.clone();
+        (w.shape.wave.order, w.shape.wave.flows) = (WaveOrder::Outward, true);
+        assert!(angle(&places(&w, half, 0)[7]) < angle(&places(&w, half, 0)[1]) - 10.0);
+
+        // Objects let go of their parent one after another, without a jump.
+        let mut w = p.clone();
+        w.set_grip(1, Some(1), None);
+        w.objects[0].shape.wave.order = WaveOrder::Outward;
+        let mut bound = p.clone();
+        (bound.objects[0].takes_turn, bound.objects[0].takes_size, bound.objects[0].takes_moves) = (true, true, true);
+        let (free, held) = (places(&w, half + half / 2, 1), places(&bound, half + half / 2, 1));
+        assert_eq!(free.len(), 8);
+        assert!((free[7] - held[7]).length() < 0.35 && (free[3] - held[3]).length() > 0.2, "{free:?} {held:?}");
+        for f in 1..all {
+            for (a, b) in places(&w, f, 1).iter().zip(places(&w, f - 1, 1)) {
+                assert!((*a - b).length() < 1.2, "frame {f}: {a} {b}");
+            }
+        }
     }
 }

@@ -79,6 +79,7 @@ pub fn options(p: &Project) -> Options {
         quality: p.view.render_quality,
         supersample: p.view.supersample,
         transparent: p.view.transparent_export,
+        draft: false,
     }
 }
 
@@ -146,7 +147,7 @@ fn frames(gpu: Arc<Gpu>, job: &Job, progress: &Progress, mut sink: impl FnMut(u3
         if progress.cancel.load(Relaxed) {
             return Err("cancelled".into());
         }
-        let stats = renderer.render(&job.project, &timeline::pose_at(&job.project, frame), &opts)?;
+        let stats = renderer.render_blurred(&job.project, &timeline::pose_at(&job.project, frame), &opts, usize::MAX)?;
         if let Some(e) = stats.mesh_error {
             return Err(format!("imported mesh: {e}"));
         }
@@ -163,6 +164,7 @@ pub fn run(gpu: Arc<Gpu>, job: &Job, progress: &Progress) -> Result<String, Stri
     if job.end < job.start {
         return Err("the frame range is empty".into());
     }
+    crate::music::ready(&job.project)?;
     let total = job.end - job.start + 1;
     progress.total.store(total, Relaxed);
     if job.format == Format::Sequence {
@@ -248,7 +250,8 @@ fn video(gpu: Arc<Gpu>, job: &Job, progress: &Progress, path: &Path) -> Result<(
             return Err(format!("the audio file {audio} was not found"));
         }
         // Silence pads short audio; -shortest then trims to the picture.
-        cmd.args(["-i", audio, "-map", "0:v", "-map", "1:a", "-af", "apad", "-shortest"]);
+        let from = crate::music::second(&job.project.animation, job.project.music.start, job.start as f32);
+        cmd.args(["-ss", &from.to_string(), "-i", audio, "-map", "0:v", "-map", "1:a", "-af", "apad", "-shortest"]);
     }
     // Chroma-subsampled formats need even dimensions.
     cmd.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2:color=black@0,scale=out_color_matrix=bt709:out_range=tv"]);

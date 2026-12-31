@@ -5,6 +5,7 @@ use super::{App, Tab, style::*};
 use crate::project::*;
 use crate::{presets, timeline};
 use eframe::egui::*;
+use std::f32::consts::TAU;
 
 const THIRD: usize = 3;
 const PICTURE: f32 = 0.72;
@@ -61,8 +62,9 @@ impl App {
         let mut p = self.project.clone();
         p.keyframes = Keyframes::default();
         p.objects.clear();
-        p.hide_main = false;
+        (p.hide_main, p.no_main) = (false, false);
         p.material.glow = 0.0;
+        p.shape.tail = Tail::default();
         p
     }
 
@@ -113,6 +115,7 @@ impl App {
             Tab::Material => self.material_tab(ui),
             Tab::Colour => self.colour_tab(ui),
             Tab::Light => self.light_tab(ui),
+            Tab::Music => self.music_tab(ui),
             Tab::View => self.view_tab(ui),
         }
     }
@@ -121,6 +124,8 @@ impl App {
         if ui.add_sized([ui.available_width(), 30.0], Button::new("Surprise me")).on_hover_text("Build a random scene. Undo brings yours back.").clicked() {
             let p = presets::surprise(&mut self.rng, &self.project);
             self.replace(p, None);
+            // Never seen before, so it is worth asking about.
+            self.saved = None;
         }
         ui.add_space(2.0);
         grid(ui, 2, 0.6, presets::STARTERS.len(), |ui, size, i| {
@@ -150,7 +155,9 @@ impl App {
         });
     }
 
-    fn shape_tab(&mut self, ui: &mut Ui) {
+    /// A picture of every shape. Returns the one that was clicked.
+    pub(super) fn shape_tiles(&mut self, ui: &mut Ui, chosen: Option<ShapeKind>) -> Option<ShapeKind> {
+        let mut clicked = None;
         let kinds = &ShapeKind::ALL[..ShapeKind::ALL.len() - 1];
         grid(ui, THIRD, PICTURE, kinds.len(), |ui, size, i| {
             let kind = kinds[i];
@@ -163,10 +170,17 @@ impl App {
                 studio(&mut p);
                 miniature(p)
             };
-            if self.scene_tile(ui, size, &format!("shape{i}"), kind.label(), self.project.shape.kind == kind, 0, "", make) {
-                self.project.shape.kind = kind;
+            if self.scene_tile(ui, size, &format!("shape{i}"), kind.label(), chosen == Some(kind), 0, "", make) {
+                clicked = Some(kind);
             }
         });
+        clicked
+    }
+
+    fn shape_tab(&mut self, ui: &mut Ui) {
+        if let Some(kind) = self.shape_tiles(ui, Some(self.project.shape.kind)) {
+            self.project.shape.kind = kind;
+        }
         let custom = self.project.shape.kind == ShapeKind::Custom;
         let label = if custom {
             let name = std::path::Path::new(&self.project.shape.mesh_path).file_name().map(|n| n.to_string_lossy().into_owned());
@@ -475,9 +489,10 @@ impl App {
                 presets::apply_material(&mut self.project.material, preset);
             }
         });
+        self.surface(ui);
         let m = &mut self.project.material;
         let before = m.clone();
-        heading(ui, "Drawn as");
+        heading(ui, "The whole scene is drawn as");
         ui.horizontal(|ui| {
             for (name, hollow, style) in [("Solid", false, m.wire_style), ("Lines", true, WireStyle::Lines), ("Tubes", true, WireStyle::Tubes)] {
                 let on = m.hollow == hollow && (!hollow || m.wire_style == style);
@@ -505,6 +520,56 @@ impl App {
         if *m != before {
             m.preset = "Custom".into();
         }
+    }
+
+    /// Mirror or glass, for the chosen object alone.
+    fn surface(&mut self, ui: &mut Ui) {
+        heading(ui, &format!("What {} is made of", self.object_name(self.object)));
+        self.object_chips(ui);
+        let n = self.object;
+        let now = self.project.shape_of(n).surface;
+        let about = ["As the finish of the scene says", "Shows everything around it, also what is behind you", "Clear, and bends the light of everything behind it"];
+        let mut chosen = None;
+        grid(ui, 3, 0.62, Look::ALL.len(), |ui, size, i| {
+            let kind = Look::ALL[i];
+            let r = tile(ui, size, kind.label(), now.look == kind, |p, r, hover| surface_picture(p, r, kind, if hover || now.look == kind { look().accent } else { look().dim }));
+            if r.on_hover_text(about[i]).clicked() {
+                chosen = Some(kind);
+            }
+        });
+        if let Some(kind) = chosen {
+            self.project.shape_mut(n).surface.look = kind;
+            if kind != Look::Plain && self.project.material.hollow {
+                // Lines have no surface.
+                let m = &mut self.project.material;
+                (m.hollow, m.alpha, m.preset) = (false, 100.0, "Custom".into());
+            }
+        }
+        let hollow = self.project.material.hollow;
+        let s = &mut self.project.shape_mut(n).surface;
+        if s.look == Look::Plain {
+            return;
+        }
+        let d = Surface::default();
+        if s.look == Look::Mirror {
+            slider(ui, "Mirror", &mut s.clear, 0.0..=1.0, d.clear, "", "How much of the light comes back. Below 1 some of its own colour stays.");
+        } else {
+            slider(ui, "Clearness", &mut s.clear, 0.0..=1.0, d.clear, "", "Lower values are milky, like opal");
+        }
+        slider(ui, "Tint", &mut s.tint, 0.0..=1.0, d.tint, "", "How strongly its own colour dyes what you see in it");
+        if s.look == Look::Glass {
+            slider(ui, "Bending", &mut s.bend, 1.0..=2.5, d.bend, "", "1 is air, 1.33 water, 1.5 glass and 2.4 diamond");
+            slider(ui, "Rainbow", &mut s.rainbow, 0.0..=1.0, d.rainbow, "", "Splits light into its colours, like a cut gem. Takes three times as long.");
+        }
+        slider(ui, "Studio", &mut self.project.material.surroundings, 0.0..=2.0, Material::default().surroundings, "", "Lamps around the scene that only mirrors and glass can see. For all objects.");
+        if hollow {
+            note(ui, "Only solid forms can be mirrors or glass. Choose Solid below.");
+        }
+        if self.project.listed().count() > 1 && ui.button("The same for all objects").clicked() {
+            let s = self.project.shape_of(n).surface;
+            self.project.shapes_mut().for_each(|o| o.surface = s);
+        }
+        note(ui, "Real rays of light are followed, so playing may be slower here. Exported videos are always smooth.");
     }
 
     fn colour_tab(&mut self, ui: &mut Ui) {
@@ -593,6 +658,65 @@ impl App {
             *lights = default_lights();
         }
         note(ui, "Lights in view can also be dragged in the 3D view.");
+        self.shadows(ui);
+    }
+
+    fn shadows(&mut self, ui: &mut Ui) {
+        heading(ui, "Shadows");
+        let m = &mut self.project.material;
+        if ui.checkbox(&mut m.shadows.on, "Real shadows").on_hover_text("Solid forms keep light from each other and from the ground").changed() && m.shadows.on && (m.hollow || m.additive) {
+            // Lines and light cast none.
+            (m.hollow, m.additive, m.alpha, m.preset) = (false, false, 100.0, "Custom".into());
+        }
+        if m.shadows.on {
+            let (s, d) = (&mut m.shadows, Shadows::default());
+            slider(ui, "Strength", &mut s.strength, 0.0..=1.0, d.strength, "", "How much light a shadow takes away");
+            slider(ui, "Softness", &mut s.softness, 0.0..=1.0, d.softness, "", "How large the lamps are. 0 gives sharp edges.");
+            slider(ui, "Corners", &mut s.corners, 0.0..=1.0, d.corners, "", "Darkens narrow places where little light comes in, whichever way the lamps shine");
+            if ui.button("One strong light").on_hover_text("Shadows are clearest with a single lamp from the side").clicked() {
+                presets::sunlight(m);
+                self.light = 0;
+            }
+            if m.hollow || m.additive {
+                note(ui, "Only solid forms cast shadows. Choose Solid in Material and switch Add light off.");
+            } else if m.alpha < 99.5 {
+                note(ui, "See-through forms cast pale shadows, but none show on them. For those raise Opacity in Material.");
+            }
+        }
+        heading(ui, "Ground");
+        let now = m.ground.seen;
+        let about = ["Nothing under the scene", "Only the shadows are seen, on any background", "A round stage in the light of the lamps"];
+        let mut chosen = None;
+        grid(ui, 3, 0.62, GroundLook::ALL.len(), |ui, size, i| {
+            let kind = GroundLook::ALL[i];
+            let name = if kind == GroundLook::Shadows { "Shadow only" } else { kind.label() };
+            let r = tile(ui, size, name, now == kind, |p, r, hover| ground_picture(p, r, kind, if hover || now == kind { look().accent } else { look().dim }));
+            if r.on_hover_text(about[i]).clicked() {
+                chosen = Some(kind);
+            }
+        });
+        if let Some(kind) = chosen {
+            self.project.material.ground.seen = kind;
+            if now == GroundLook::None && kind != now {
+                presets::lay_ground(&mut self.project);
+            }
+        }
+        let m = &mut self.project.material;
+        if m.ground.seen == GroundLook::None {
+            return;
+        }
+        if m.ground.seen == GroundLook::Shadows && !m.shadows.on {
+            note(ui, "Switch Real shadows on to see something here.");
+        }
+        let (g, d) = (&mut m.ground, Ground::default());
+        slider(ui, "Height", &mut g.height, -20.0..=20.0, d.height, "", "Where the ground is");
+        slider(ui, "Size", &mut g.size, 1.0..=100.0, d.size, "", "How far from the middle it has faded away");
+        if g.seen == GroundLook::Stage {
+            color(ui, "Colour", &mut g.color);
+        }
+        if ui.button("Put it under the scene").on_hover_text("Finds the lowest point of the whole animation").clicked() {
+            presets::lay_ground(&mut self.project);
+        }
     }
 
     fn view_tab(&mut self, ui: &mut Ui) {
@@ -646,13 +770,57 @@ impl App {
             color(ui, "Top", &mut v.background_top);
         }
         slider(ui, "Fog", &mut v.fog, 0.0..=1.0, 0.0, "", "Fade distant parts into the background");
+        self.blur_controls(ui);
+        let v = &mut self.project.view;
         heading(ui, "Preview");
         slider(ui, "Detail", &mut v.preview_quality, 5.0..=300.0, 100.0, "%", "Mesh detail while editing. Exports use their own setting.");
         heading(ui, "New projects");
-        note(ui, "New projects and scenes start with the 3D layout, depth, picture size and export format you chose last. A saved project keeps its own.");
+        note(ui, "New projects and scenes start with the 3D layout, depth, picture size and export format from the settings. A saved project keeps its own.");
         if ui.button("Back to standard settings").on_hover_text("Flat picture, 1920 x 1080. Undo brings yours back.").clicked() {
             v.adopt(&View::default());
         }
+        if ui.button("All settings...").clicked() {
+            self.open_settings(ui.ctx());
+        }
+    }
+}
+
+impl App {
+    /// The softness of a real camera.
+    fn blur_controls(&mut self, ui: &mut Ui) {
+        heading(ui, "Camera blur");
+        let d = Blur::default();
+        let b = &mut self.project.view.blur;
+        slider(ui, "Motion blur", &mut b.motion, 0.0..=1.0, d.motion, "", "Smears whatever moves, like a film camera. 0.5 is what films use, 1 is the softest.");
+        slider(ui, "Lens blur", &mut b.lens, 0.0..=1.0, d.lens, "", "Softens whatever is nearer or farther than the focus. Bright points become glowing discs.");
+        if b.lens > 0.0 {
+            slider_with(ui, "Focus", &mut b.focus, d.focus, "The distance that is sharp. 1 is the point the camera looks at, less is nearer.", |v| {
+                Slider::new(v, 0.2..=5.0).logarithmic(true).suffix("x").max_decimals(2).clamping(SliderClamping::Never)
+            });
+            let name = self.object_name(self.object);
+            if ui.button(format!("Focus on {name}")).on_hover_text("Makes its first copy sharp, as seen in the pose shown now").clicked()
+                && let Some(at) = self.renderer.placed().frames.get(self.object)
+            {
+                let c = self.current_pose().camera;
+                let view = crate::render::CameraFrame::new(&c);
+                let far = (glam::Vec3::from(at.translation) - view.eye).dot(view.forward);
+                if far > 0.0 {
+                    self.project.view.blur.focus = far / c.distance;
+                }
+            }
+        }
+        let b = &mut self.project.view.blur;
+        if !b.is_on() {
+            return;
+        }
+        let mut n = b.samples as f32;
+        if slider_with(ui, "Pictures", &mut n, d.samples as f32, "How many pictures are blended into every exported frame. More is smoother and takes longer.", |v| {
+            Slider::new(v, 8.0..=256.0).logarithmic(true).integer().clamping(SliderClamping::Never)
+        }) {
+            b.samples = n as i32;
+        }
+        ui.checkbox(&mut self.soft_view, "Show it while editing").on_hover_text("A quick version with fewer pictures. Playing here is always sharp.");
+        note(ui, "Exports have the full blur. If you see separate copies instead of a smooth blur, raise Pictures.");
     }
 }
 
@@ -695,6 +863,58 @@ fn draw_layout(p: &Painter, r: Rect, mode: ViewMode) {
                 let line = Rect::from_min_size(frame.min + vec2(0.0, h * i as f32), vec2(frame.width(), h - 1.0));
                 p.rect_filled(line, 0.0, if i % 2 == 0 { left } else { right }.gamma_multiply(0.7));
             }
+        }
+    }
+}
+
+/// A ball in the air, over its shadow, or on a stage.
+fn ground_picture(p: &Painter, r: Rect, kind: GroundLook, color: Color32) {
+    let (c, k) = (r.center() - vec2(0.0, 11.0), r.height() * 0.2);
+    let under = c + vec2(0.0, k * 1.35);
+    let flat = |at: Pos2, wide: f32, color: Color32| {
+        let points = (0..32).map(|i| at + vec2((i as f32 * TAU / 32.0).cos(), (i as f32 * TAU / 32.0).sin() * 0.3) * wide).collect();
+        p.add(eframe::egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    };
+    if kind == GroundLook::Stage {
+        flat(under, k * 2.3, color.gamma_multiply(0.45));
+    }
+    if kind != GroundLook::None {
+        flat(under + vec2(k * 0.5, 0.0), k * 1.05, if kind == GroundLook::Stage { look().bg } else { color.gamma_multiply(0.4) });
+    }
+    p.circle_filled(c, k, color);
+}
+
+/// A ball of clay, a mirror ball or a glass ball.
+fn surface_picture(p: &Painter, r: Rect, kind: Look, color: Color32) {
+    let (c, k) = (r.center() - vec2(0.0, 7.0), r.height() * 0.29);
+    let faint = |f: f32| color.gamma_multiply(f);
+    let ground = c.y + k * 0.45;
+    p.line_segment([pos2(r.left() + 6.0, ground), pos2(r.right() - 6.0, ground)], Stroke::new(1.2, faint(0.5)));
+    p.circle_filled(c, k, look().bg);
+    // The horizon, seen in the ball, from side to side.
+    let band = |height: f32, bow: f32| -> Vec<Pos2> {
+        let half = (1.0 - height * height).sqrt();
+        (0..=16).map(|i| {
+            let t = i as f32 / 8.0 - 1.0;
+            c + vec2(t * half, height + bow * (1.0 - t * t)) * k
+        }).collect()
+    };
+    match kind {
+        Look::Plain => {
+            p.circle_filled(c, k, faint(0.75));
+        }
+        Look::Mirror => {
+            p.circle_filled(c, k, faint(0.35));
+            for i in 0..4 {
+                p.add(eframe::egui::Shape::line(band(0.2 + 0.18 * i as f32, 0.12), Stroke::new(1.3, faint(0.9))));
+            }
+            p.circle_filled(c - vec2(0.35, 0.42) * k, k * 0.17, color);
+        }
+        Look::Glass => {
+            // Upside down, as in real glass.
+            p.add(eframe::egui::Shape::line(band(-0.35, -0.1), Stroke::new(1.3, faint(0.7))));
+            p.circle_stroke(c, k, Stroke::new(1.8, color));
+            p.circle_filled(c - vec2(0.4, 0.1) * k, k * 0.13, color);
         }
     }
 }

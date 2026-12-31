@@ -4,10 +4,13 @@ use ifs_animator::project::*;
 use ifs_animator::render::{Gpu, Image, Options, Renderer, output_size};
 use ifs_animator::timeline::pose_at;
 
-const OPTS: Options = Options { width: 320, height: 180, quality: 100.0, supersample: true, transparent: false };
+const OPTS: Options = Options { width: 320, height: 180, quality: 100.0, supersample: true, transparent: false, draft: false };
 
+/// One card for all tests, like in the app. Drivers have crashed when many
+/// connections were opened at the same moment.
 fn renderer() -> Option<Renderer> {
-    Gpu::headless().map(Renderer::new).map_err(|e| eprintln!("skipped: {e}")).ok()
+    static GPU: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, String>> = std::sync::OnceLock::new();
+    GPU.get_or_init(Gpu::headless).clone().map(Renderer::new).map_err(|e| eprintln!("skipped: {e}")).ok()
 }
 
 fn shot(r: &mut Renderer, p: &Project, o: Options) -> Image {
@@ -183,4 +186,264 @@ fn every_object_draws_its_own_mesh() {
     assert!(n > 100.0 && n < face * 0.5, "wire: {n}");
     p.objects[0].visible = false;
     assert_eq!(green(&shot(&mut r, &p, OPTS)), 0);
+}
+
+#[test]
+fn blur_softens_only_what_it_should() {
+    let Some(mut r) = renderer() else { return };
+    let soft = |r: &mut Renderer, p: &Project, frame: u32| {
+        r.render_blurred(p, &pose_at(p, frame), &OPTS, usize::MAX).unwrap();
+        r.read().unwrap()
+    };
+    // Pixels between the colours of the cube and of the background.
+    let between = |i: &Image| i.rgba.chunks(4).filter(|c| (20..190).contains(&c[0])).count();
+    let mut p = plain();
+    // A flat face at the distance the camera looks at.
+    p.shape.size_x = 0.001;
+    (p.camera.azimuth, p.camera.elevation) = (0.0, 0.0);
+    let sharp = shot(&mut r, &p, OPTS);
+    p.view.blur.lens = 1.0;
+    let focused = soft(&mut r, &p, 0);
+    assert_eq!(px(&focused, 160, 90), [200, 100, 50, 255]);
+    assert!(between(&focused) < between(&sharp) + 900, "{} {}", between(&focused), between(&sharp));
+    p.view.blur.focus = 0.5;
+    assert!(between(&soft(&mut r, &p, 0)) > between(&focused) * 4);
+
+    // Only what moves is smeared, and the last frame has nowhere to go.
+    p.view.blur = Blur { motion: 1.0, ..Blur::default() };
+    p.animation.fps = 4.0;
+    let still = soft(&mut r, &p, 0);
+    p.keyframes.items[0].config.camera_motion.pan_y = 4.0;
+    assert!(between(&soft(&mut r, &p, 1)) > between(&still) * 4);
+    assert!(between(&soft(&mut r, &p, 3)) < between(&still) * 2);
+
+    // Both eyes, see-through background and glow go through the same steps.
+    p.view.mode = ViewMode::Parallel;
+    p.material.glow = 0.5;
+    r.render_blurred(&p, &pose_at(&p, 1), &Options { transparent: true, ..OPTS }, 9).unwrap();
+    let i = r.read().unwrap();
+    assert_eq!((i.width, px(&i, 0, 0)[3] < 40), (640, true));
+}
+
+#[test]
+fn copies_melt_into_another_shape() {
+    let Some(mut r) = renderer() else { return };
+    let becomes = |kind| Keyframe { duration: 1.0, easing: Easing::Linear, config: KeyframeConfig { transform: Transform { becomes: Some(kind), ..Transform::default() }, ..KeyframeConfig::default() } };
+    let mut p = plain();
+    p.animation.fps = 24.0;
+    p.keyframes.items = vec![becomes(ShapeKind::Sphere), becomes(ShapeKind::Torus)];
+    p.sanitize();
+    let mut covered = |p: &Project, frame: u32| {
+        r.render(p, &pose_at(p, frame), &OPTS).unwrap();
+        let i = r.read().unwrap();
+        (i.rgba.chunks(4).filter(|c| c[0] > 100).count() as f32, i.rgba, r.parts().iter().map(|(m, l)| m.triangle_count() * l.len()).sum::<usize>())
+    };
+    let plainly = |kind| Project { shape: Shape { kind, ..Shape::default() }, ..plain() };
+    // Both ends and the stop on the way are exactly the shapes themselves.
+    for (frame, kind) in [(0, ShapeKind::Cube), (24, ShapeKind::Sphere), (47, ShapeKind::Torus)] {
+        let (a, b) = (covered(&p, frame), covered(&plainly(kind), 0));
+        assert!(a.1 == b.1 && a.2 == b.2, "{kind:?}");
+    }
+    // Nothing jumps on the way, not even where one shape takes over.
+    let sizes: Vec<f32> = (0..48).map(|f| covered(&p, f).0).collect();
+    for (f, w) in sizes.windows(2).enumerate() {
+        assert!((w[0] - w[1]).abs() < sizes[0] * 0.05, "frame {f}: {sizes:?}");
+    }
+}
+
+#[test]
+fn copies_scatter_and_gather() {
+    let Some(mut r) = renderer() else { return };
+    let step = |scatter, becomes| Keyframe { duration: 1.0, easing: Easing::Linear, config: KeyframeConfig { transform: Transform { scatter, becomes, ..Transform::default() }, ..KeyframeConfig::default() } };
+    for way in ScatterWay::ALL {
+        let mut p = plain();
+        p.animation.fps = 12.0;
+        p.shape.scatter.way = *way;
+        p.camera.distance = 9.0;
+        p.keyframes.items = vec![step(1.0, None), step(-1.0, Some(ShapeKind::Sphere))];
+        p.sanitize();
+        let mut at = |p: &Project, frame: u32| {
+            r.render(p, &pose_at(p, frame), &OPTS).unwrap();
+            let solid: usize = r.parts().iter().map(|(_, l)| l.len()).sum();
+            (r.read().unwrap(), solid)
+        };
+        let whole = |kind| Project { shape: Shape { kind, ..Shape::default() }, camera: p.camera, ..plain() };
+        for (frame, kind) in [(0, ShapeKind::Cube), (23, ShapeKind::Sphere)] {
+            assert!(at(&p, frame).0.rgba == at(&whole(kind), 0).0.rgba, "{way:?} {kind:?}");
+        }
+        // The first pieces leave without the rest changing.
+        let count = |i: &Image| i.rgba.chunks(4).filter(|c| c[0] > 60).count() as f32;
+        let full = count(&at(&p, 0).0);
+        let near = count(&at(&p, 1).0);
+        assert!((near - full).abs() < full * 0.1, "{way:?}: {near} of {full}");
+        // Dust is thin, and reaches further than the cube did.
+        let dust = at(&p, 12).0;
+        let wide = |i: &Image| (0..320).filter(|x| (0..180).any(|y| px(i, *x, y)[0] > 60)).count();
+        assert!(count(&dust) > 100.0 && wide(&dust) > wide(&at(&p, 0).0), "{way:?}: {} {}", count(&dust), wide(&dust));
+    }
+}
+
+/// A thin wall in front of the camera, with a red cube behind the camera.
+fn wall(surface: Surface) -> Project {
+    let mut p = plain();
+    p.camera = Camera { azimuth: 0.0, elevation: 0.0, distance: 6.0, ..Camera::default() };
+    p.material.surroundings = 0.0;
+    p.material.color = [0, 0, 255];
+    p.shape.size_x = 0.2;
+    p.shape.surface = surface;
+    let mut o = Object { parent: None, size: 1.0, position: [14.0, 0.0, 0.0], own_colors: true, colors: [[255, 0, 0]; 3], ..Object::default() };
+    (o.shape.size_x, o.shape.size_y, o.shape.size_z) = (2.0, 6.0, 6.0);
+    p.add_object(o);
+    p.objects[0].transform.iterations = 1.0;
+    p
+}
+
+#[test]
+fn mirrors_show_what_is_behind_the_camera() {
+    let Some(mut r) = renderer() else { return };
+    let mut p = wall(Surface { look: Look::Mirror, clear: 1.0, tint: 0.0, ..Surface::default() });
+    let c = px(&shot(&mut r, &p, OPTS), 160, 90);
+    assert!(c[0] > 250 && c[1] < 5 && c[2] < 5, "{c:?}");
+    // Dyed blue nothing of the red is left.
+    p.shape.surface.tint = 1.0;
+    let c = px(&shot(&mut r, &p, OPTS), 160, 90);
+    assert!(c[0] < 5 && c[2] < 5, "{c:?}");
+    // Half a mirror keeps half of its own colour.
+    p.shape.surface = Surface { clear: 0.5, tint: 0.0, ..p.shape.surface };
+    let c = px(&shot(&mut r, &p, OPTS), 160, 90);
+    assert!(c[0].abs_diff(127) < 4 && c[2].abs_diff(127) < 4, "{c:?}");
+    // It is found where a melting or turned copy really is.
+    p.shape.surface.clear = 1.0;
+    p.objects[0].turn = [0.0, 0.0, 180.0];
+    p.keyframes.items = vec![Keyframe::default()];
+    p.keyframes.items[0].config.objects = vec![Transform { becomes: Some(ShapeKind::Sphere), ..Transform::default() }];
+    r.render(&p, &pose_at(&p, 12), &OPTS).unwrap();
+    let c = px(&r.read().unwrap(), 160, 90);
+    assert!(c[0] > 250 && c[2] < 5, "{c:?}");
+}
+
+#[test]
+fn glass_that_does_not_bend_is_not_seen() {
+    let Some(mut r) = renderer() else { return };
+    let mut p = wall(Surface { look: Look::Glass, clear: 1.0, tint: 0.0, bend: 1.0, rainbow: 0.0 });
+    p.objects[0].position = [-6.0, 0.7, 0.4];
+    // Several bodies, side by side and into each other.
+    p.transform = Transform { iterations: 4.0, add_x: 0.2, add_y: 0.05, ..Transform::default() };
+    let mut without = p.clone();
+    without.hide_main = true;
+    for transparent in [false, true] {
+        let o = Options { transparent, supersample: false, ..OPTS };
+        let (a, b) = (shot(&mut r, &p, o), shot(&mut r, &without, o));
+        let differ = a.rgba.chunks(4).zip(b.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 6)).count();
+        // Edges of what lies behind are not smoothed through glass.
+        assert!(differ < 320 * 180 / 80, "{differ} pixels differ");
+    }
+    // And one that bends moves what is behind it.
+    p.shape.surface.bend = 1.6;
+    p.shape.kind = ShapeKind::Sphere;
+    p.shape.size_x = 2.0;
+    p.transform.iterations = 1.0;
+    let (a, b) = (shot(&mut r, &p, OPTS), shot(&mut r, &without, OPTS));
+    assert!(a.rgba.chunks(4).zip(b.rgba.chunks(4)).filter(|(a, b)| a[0].abs_diff(b[0]) > 60).count() > 500);
+}
+
+/// A plate seen from above, a cube over its middle, and one lamp high above.
+fn shelter(surface: Surface) -> Project {
+    let mut p = plain();
+    p.camera = Camera { azimuth: 0.0, elevation: 60.0, distance: 14.0, ..Camera::default() };
+    p.material.color = [200, 200, 200];
+    (p.material.ambient, p.material.diffuse) = (0.0, 3.0);
+    p.material.lights.iter_mut().for_each(|l| l.enabled = false);
+    p.material.lights[0] = Light { enabled: true, color: [255; 3], position: [0.0, 0.0, 10.0] };
+    p.material.shadows = Shadows { on: true, softness: 0.0, corners: 0.0, ..Shadows::default() };
+    (p.shape.size_x, p.shape.size_y, p.shape.size_z) = (12.0, 12.0, 0.2);
+    let mut o = Object { parent: None, size: 1.0, position: [0.0, 0.0, 5.0], ..Object::default() };
+    (o.shape.size_x, o.shape.size_y, o.shape.size_z) = (1.6, 1.6, 0.4);
+    o.shape.surface = surface;
+    p.add_object(o);
+    p.objects[0].transform.iterations = 1.0;
+    p
+}
+
+#[test]
+fn shadows_fall_where_light_is_kept_away() {
+    let Some(mut r) = renderer() else { return };
+    let mut p = shelter(Surface::default());
+    // The middle of the plate, hidden from the lamp but not from the camera.
+    let at = |r: &mut Renderer, p: &Project| px(&shot(r, p, OPTS), 160, 90)[0] as f32;
+    let dark = at(&mut r, &p);
+    p.material.shadows.strength = 0.5;
+    let half = at(&mut r, &p);
+    p.material.shadows.on = false;
+    let lit = at(&mut r, &p);
+    assert!(dark < 2.0 && lit > 60.0 && (half - lit / 2.0).abs() < 3.0, "{dark} {half} {lit}");
+    // Beside it nothing changes.
+    p.material.shadows = Shadows { on: true, softness: 0.0, corners: 0.0, ..Shadows::default() };
+    let with = shot(&mut r, &p, OPTS);
+    p.material.shadows.on = false;
+    let without = shot(&mut r, &p, OPTS);
+    assert_eq!(px(&with, 100, 120), px(&without, 100, 120));
+    // Glass lets light through, dyed; a soft shadow is still dark in its middle.
+    let mut g = shelter(Surface { look: Look::Glass, clear: 1.0, tint: 0.0, ..Surface::default() });
+    let through = at(&mut r, &g);
+    assert!(through > lit * 0.4 && through <= lit, "{through} of {lit}");
+    g.objects[0].shape.surface = Surface::default();
+    g.material.shadows.softness = 0.1;
+    assert!(at(&mut r, &g) < lit * 0.2);
+}
+
+#[test]
+fn the_ground_shows_shadows_alone() {
+    let Some(mut r) = renderer() else { return };
+    let mut p = shelter(Surface::default());
+    p.hide_main = true;
+    p.material.ground = Ground { seen: GroundLook::Shadows, height: 0.0, size: 40.0, ..Ground::default() };
+    let clear = Options { transparent: true, ..OPTS };
+    let i = shot(&mut r, &p, clear);
+    assert!(px(&i, 160, 90)[3] > 240 && px(&i, 160, 90)[0] < 5 && px(&i, 100, 120)[3] < 3, "{:?} {:?}", px(&i, 160, 90), px(&i, 100, 120));
+    // A stage has a colour, and from below it is not there.
+    p.material.ground.seen = GroundLook::Stage;
+    assert!(px(&shot(&mut r, &p, clear), 100, 120)[3] > 250);
+    p.camera.elevation = -60.0;
+    assert_eq!(px(&shot(&mut r, &p, clear), 100, 120)[3], 0);
+    // Mirrors show it too.
+    let mut m = wall(Surface { look: Look::Mirror, clear: 1.0, tint: 0.0, ..Surface::default() });
+    m.objects.clear();
+    let before = px(&shot(&mut r, &m, OPTS), 160, 110);
+    m.material.ground = Ground { seen: GroundLook::Stage, height: -0.9, size: 100.0, color: [0, 255, 0] };
+    let after = px(&shot(&mut r, &m, OPTS), 160, 110);
+    assert!(after[1] > before[1].saturating_add(80), "{before:?} {after:?}");
+}
+
+#[test]
+fn trails_light_what_is_near_them() {
+    let Some(mut r) = renderer() else { return };
+    // All lamps off. A small ball circles above the roof and leaves a red trail.
+    let mut p = shelter(Surface::default());
+    p.material.lights[0].enabled = false;
+    p.material.shadows.on = false;
+    let mut o = Object { parent: None, size: 1.0, own_colors: true, colors: [[255, 0, 0]; 3], ..Object::default() };
+    (o.shape.size_x, o.shape.size_y, o.shape.size_z) = (0.4, 0.4, 0.4);
+    o.shape.path = Route { points: vec![[0.3, 0.0, 8.0], [0.0, 0.3, 8.0], [-0.3, 0.0, 8.0], [0.0, -0.3, 8.0]], closed: true, ..Route::default() };
+    o.shape.tail = Tail { style: TailStyle::Path, width: 4.0, light: 0.0, ..Tail::default() };
+    p.add_object(o);
+    p.objects[1].transform.iterations = 1.0;
+    p.keyframes.items = vec![Keyframe::default()];
+    p.keyframes.items[0].config.objects = vec![Transform::default(); 2];
+    p.keyframes.items[0].config.objects[1].travel = 1.0;
+    p.sanitize();
+    // Under the roof, and beside it.
+    let mut look = |p: &Project| {
+        r.render(p, &pose_at(p, 23), &OPTS).unwrap();
+        let i = r.read().unwrap();
+        (px(&i, 160, 90), px(&i, 110, 90))
+    };
+    assert_eq!(look(&p), ([0, 0, 0, 255], [0, 0, 0, 255]));
+    p.objects[1].shape.tail.light = 10.0;
+    let (under, beside) = look(&p);
+    assert!(under[0] > 20 && under[1] == 0 && beside[0] > 10, "{under:?} {beside:?}");
+    // With shadows the roof keeps it away from below, but not from the side.
+    p.material.shadows.on = true;
+    let (dark, still) = look(&p);
+    assert!(dark[0] < 3 && still[0].abs_diff(beside[0]) < 3, "{dark:?} {still:?}");
 }

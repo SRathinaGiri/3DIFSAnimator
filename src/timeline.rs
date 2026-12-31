@@ -1,6 +1,6 @@
 //! Keyframe evaluation: which transform and camera apply at a given frame.
 
-use crate::project::{Camera, Easing, KeyframeConfig, Project, Transform};
+use crate::project::{Beat, Camera, Easing, KeyframeConfig, MAX_ITERATIONS, Project, Transform};
 
 /// Fully resolved animated state for one frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -9,8 +9,12 @@ pub struct Pose {
     /// The same for each entry of [`Project::objects`].
     pub objects: Vec<Transform>,
     pub camera: Camera,
+    /// Glow the music adds.
+    pub flash: f32,
     /// Position in the whole animation, 0..=1.
     pub progress: f32,
+    /// The moment in frames, for whatever depends on what came before.
+    pub frame: f32,
 }
 
 pub fn ease(t: f32, easing: Easing) -> f32 {
@@ -84,7 +88,9 @@ pub fn state_before(p: &Project, index: usize) -> Pose {
         transform: p.transform,
         objects: p.objects.iter().map(|o| o.transform).collect(),
         camera: p.camera,
+        flash: 0.0,
         progress: 0.0,
+        frame: segment_start(p, index) as f32,
     };
     p.keyframes.items[..index].iter().fold(start, |s, k| s.then(&k.config))
 }
@@ -96,7 +102,9 @@ impl Pose {
             transform: self.transform.then(&step.transform),
             objects: self.objects.iter().enumerate().map(|(i, t)| t.then(step.objects.get(i).unwrap_or(&still))).collect(),
             camera: self.camera.then(&step.camera_motion),
+            flash: self.flash,
             progress: self.progress,
+            frame: self.frame,
         }
     }
 
@@ -104,21 +112,119 @@ impl Pose {
     pub fn of(&self, object: usize) -> &Transform {
         if object == 0 { &self.transform } else { &self.objects[object - 1] }
     }
+
+    pub fn of_mut(&mut self, object: usize) -> &mut Transform {
+        if object == 0 { &mut self.transform } else { &mut self.objects[object - 1] }
+    }
 }
 
 pub fn pose_at(p: &Project, frame: u32) -> Pose {
-    let index = segment_at(p, frame);
+    pose_between(p, frame.min(total_frames(p) - 1) as f32)
+}
+
+/// How many frames a move takes to arrive.
+///
+/// Only the final segment lands exactly on its end state: every other end
+/// state is the next segment's first frame, and repeating it would stutter.
+pub fn segment_span(p: &Project, index: usize) -> u32 {
     let last = index + 1 == p.keyframes.items.len();
+    segment_frames(p, index) - (last && !p.animation.seamless_loop) as u32
+}
+
+/// How far a move has come at a moment, before easing.
+pub fn progress_of(p: &Project, index: usize, frame: f32) -> f32 {
+    let (local, span) = (frame - segment_start(p, index) as f32, segment_span(p, index) as f32);
+    if span == 0.0 { (local >= 0.0) as u32 as f32 } else { (local / span).clamp(0.0, 1.0) }
+}
+
+/// The time of one copy in a wave, which starts its moves later than others.
+#[derive(Clone, Copy, Default)]
+pub struct Clock {
+    /// Part of every move that passes before this copy starts. It then hurries
+    /// to arrive with the others.
+    pub wait: f32,
+    /// Frames it is behind all the time instead.
+    pub behind: f32,
+    /// Frames after which it hears the music.
+    pub echo: f32,
+}
+
+impl Clock {
+    /// When a move begins for this copy, and how long it takes, in frames.
+    pub fn window(&self, p: &Project, index: usize) -> (f32, f32) {
+        let (from, span) = (segment_start(p, index) as f32, segment_span(p, index) as f32);
+        (from + span * self.wait + self.behind, span * (1.0 - self.wait))
+    }
+
+    /// How far a move has come for this copy, before easing.
+    pub fn progress(&self, p: &Project, index: usize, frame: f32) -> f32 {
+        let (from, long) = self.window(p, index);
+        if long <= 0.0 { (frame >= from) as u32 as f32 } else { ((frame - from) / long).clamp(0.0, 1.0) }
+    }
+
+    /// The state this copy is in at a moment.
+    pub fn pose(&self, p: &Project, frame: f32) -> Pose {
+        if self.behind == 0.0 {
+            let index = segment_at(p, frame.max(0.0) as u32);
+            return pose_in(p, index, self.progress(p, index, frame), frame, frame - self.echo);
+        }
+        let then = frame - self.behind;
+        // A loop has been going on forever.
+        let then = if p.animation.seamless_loop { then.rem_euclid(total_frames(p) as f32) } else { then.max(0.0) };
+        let index = segment_at(p, then.max(0.0) as u32);
+        Pose { frame, ..pose_in(p, index, progress_of(p, index, then), then, then - self.echo) }
+    }
+}
+
+/// The state at any moment, also between two frames.
+pub fn pose_between(p: &Project, frame: f32) -> Pose {
+    let index = segment_at(p, frame.max(0.0) as u32);
+    pose_in(p, index, progress_of(p, index, frame), frame, frame)
+}
+
+/// Add what the music does at a frame.
+fn dance(p: &Project, pose: &mut Pose, frame: f32) {
+    if !p.dances() {
+        return;
+    }
+    let Some(song) = crate::music::of(&p.view.audio_file) else { return };
+    let now = crate::music::Moment { second: crate::music::second(&p.animation, p.music.start, frame), song: &song };
+    pose.flash = now.of(&p.music.glow);
+    pose.camera.distance = (pose.camera.distance * (1.0 - 0.4 * now.of(&p.music.zoom))).max(pose.camera.distance * 0.1);
+    for n in 0..=p.objects.len() {
+        let shape = p.shape_of(n);
+        let d = &shape.dance;
+        if !d.is_on() {
+            continue;
+        }
+        let t = pose.of_mut(n);
+        t.beat = Beat { size: now.of(&d.size).max(-0.99), pulse: now.of(&d.pulse).max(-0.99), jump: now.of(&d.jump) };
+        if d.grow.amount != 0.0 {
+            // What is there without music, and the rest by how loud it is.
+            let part = d.grow.amount.clamp(0.0, 1.0);
+            t.iterations = (t.iterations * (1.0 - part + now.of(&d.grow))).clamp(1.0, MAX_ITERATIONS as f32);
+        }
+        let open = (1.0 + now.of(&d.open)).max(0.0);
+        [&mut t.add_x, &mut t.add_y, &mut t.add_z, &mut t.spread].into_iter().for_each(|v| *v *= open);
+        let curl = 20.0 * now.of(&d.curl);
+        t.rotate_z += curl;
+        if !crate::equations::is_equation(shape.structure) {
+            t.twist += curl;
+        }
+        if d.spin.amount != 0.0 {
+            t.turn_z += 360.0 * d.spin.amount * (song.sum(d.spin.to, now.second) - song.sum(d.spin.to, p.music.start));
+        }
+        t.hue += 180.0 * now.of(&d.hue);
+        t.scatter = (t.scatter + now.of(&d.scatter)).clamp(0.0, 1.0);
+    }
+}
+
+/// The state when a move has come so far, before easing. The music is that of
+/// the frame `heard`.
+fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Pose {
     let from = state_before(p, index);
     let key = &p.keyframes.items[index];
     let to = from.then(&key.config);
-
-    // Only the final segment lands exactly on its end state: every other end
-    // state is the next segment's first frame, and repeating it would stutter.
-    let frames = segment_frames(p, index);
-    let local = frame.saturating_sub(segment_start(p, index)).min(frames - 1);
-    let span = if last && !p.animation.seamless_loop { frames - 1 } else { frames };
-    let linear = if span == 0 { 1.0 } else { local as f32 / span as f32 };
     let t = ease(linear, key.easing);
 
     let blend = |a: &Transform, b: &Transform| {
@@ -131,12 +237,16 @@ pub fn pose_at(p: &Project, frame: u32) -> Pose {
     };
     let total = total_frames(p);
     let denom = if p.animation.seamless_loop { total } else { (total - 1).max(1) };
-    Pose {
+    let mut pose = Pose {
         transform: blend(&from.transform, &to.transform),
         objects: from.objects.iter().zip(&to.objects).map(|(a, b)| blend(a, b)).collect(),
         camera: from.camera.lerp(&to.camera, t),
-        progress: (frame as f32 / denom as f32).min(1.0),
-    }
+        flash: 0.0,
+        progress: (frame / denom as f32).min(1.0),
+        frame,
+    };
+    dance(p, &mut pose, heard);
+    pose
 }
 
 #[cfg(test)]
@@ -188,6 +298,36 @@ mod tests {
             let end = if e == Easing::Hold { 0.0 } else { 1.0 };
             assert!((ease(1.0, e) - end).abs() < 1e-4, "{e:?}");
         }
+    }
+
+    #[test]
+    fn music_comes_on_top_of_the_moves() {
+        let file = "a song for the timeline";
+        let song = crate::music::pretend(file, 12.0, 100.0);
+        let mut p = two_segments();
+        p.animation.fps = 100.0;
+        let still = pose_at(&p, 130);
+        p.view.audio_file = file.into();
+        assert_eq!(pose_at(&p, 130), still);
+        let d = &mut p.shape.dance;
+        (d.size.amount, d.size.to, d.pulse.amount, d.jump.amount, d.spin.amount, d.curl.amount) = (0.5, crate::project::MusicPart::Beat, 1.0, 2.0, 0.5, 1.0);
+        p.music.zoom.amount = 0.5;
+        let beat = (song.beats[2] * 100.0).round() as u32;
+        let (on, off) = (pose_at(&p, beat), pose_at(&p, beat + 50));
+        assert!(on.transform.beat.pulse > 0.4 && off.transform.beat.pulse < 0.25 * on.transform.beat.pulse, "{:?} {:?}", on.transform.beat, off.transform.beat);
+        assert!((on.transform.beat.jump - 4.0 * on.transform.beat.size).abs() < 1e-4);
+        assert!(on.camera.distance < p.camera.distance);
+        // It only ever turns onward, and starts where it was.
+        let turns: Vec<f32> = (0..300).map(|f| pose_at(&p, f).transform.turn_z).collect();
+        assert!(turns[0] == 0.0 && turns[299] > 20.0 && turns.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 2.0));
+        // Beginning later in the song is the same as waiting.
+        let mut q = p.clone();
+        q.music.start = 0.5;
+        assert_eq!(pose_at(&q, beat - 50).transform.beat, on.transform.beat);
+        // Poses that are edited stay still, and so does a scene that is held.
+        assert_eq!(state_before(&p, 1).transform.beat, crate::project::Beat::default());
+        q.hold(&on);
+        assert_eq!((pose_at(&q, 0).transform.beat, q.dances()), (on.transform.beat, false));
     }
 
     #[test]

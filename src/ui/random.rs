@@ -49,6 +49,8 @@ impl App {
         let v = &self.settings.view;
         let picture = (v.render_width as u32, v.render_height as u32);
         self.begin(order.make(seed, Some(picture)));
+        // Never seen before, so it is worth asking about.
+        self.saved = None;
         self.play();
     }
 

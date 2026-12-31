@@ -4,7 +4,7 @@ use ifs_animator::export::{self, Format, Job, Progress};
 use ifs_animator::render::{Gpu, Image, Options, Renderer};
 use ifs_animator::flower::{self, Colours};
 use ifs_animator::worlds::{Mirrors, Order, Trails, World};
-use ifs_animator::{mesh_export, presets, project::Project, recipe, timeline};
+use ifs_animator::{mesh_export, presets, project::{MusicPart, Project}, recipe, timeline};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering::Relaxed;
 const USAGE: &str = "\
 Render IFS Animator projects from the command line.
 
-usage: ifs-render <project.json | --scene NAME | --recipe FILE | --flower new |
+usage: ifs-render <project.ifs | --scene NAME | --recipe FILE | --flower new |
                    --kaleidoscope new | --planets new> -o OUTPUT [options]
 
 The output name decides what is written:
@@ -20,13 +20,14 @@ The output name decides what is written:
   .mp4 .webm .mov  video (needs ffmpeg)
   .gif             animated GIF
   .stl .obj .ply   geometry of one frame
-  .json            the finished project, to open in IFS Animator
+  .ifs             the finished project, to open in IFS Animator (or .json)
   a folder         PNG sequence
 
 -o can be given several times.
 
 options:
   --scene NAME     use a built-in scene (see --list)
+  --song FILE      tell the length, tempo and loud parts of a song, and stop
   --recipe FILE    use a recipe: a short project with shortcuts, checked strictly
   --flower CODE    grow a flower: \"new\" for one never seen before, or the
                    code of an earlier one
@@ -122,6 +123,21 @@ fn run() -> Result<(), String> {
                 recipe::names().iter().for_each(|(key, names)| println!("{key}: {}\n", names.join(", ")));
                 return Ok(());
             }
+            "--song" => {
+                let song = ifs_animator::music::listen(Path::new(&value()?))?;
+                let tempo = if song.tempo > 0.0 { format!("about {:.1} beats a minute", song.tempo) } else { "no steady beat".into() };
+                println!("{:.2} s, {tempo}, {} beats, the first at {:.2} s", song.seconds, song.beats.len(), song.beats.first().unwrap_or(&0.0));
+                println!("  from   volume bass middle treble beats");
+                const PARTS: usize = 16;
+                let long = song.seconds / PARTS as f32;
+                for i in 0..PARTS {
+                    let (a, b) = (i as f32 * long, (i + 1) as f32 * long);
+                    let mean = |part| (song.sum(part, b) - song.sum(part, a)) / long;
+                    let [v, l, m, h] = [MusicPart::Volume, MusicPart::Bass, MusicPart::Middle, MusicPart::Treble].map(mean);
+                    println!("{a:>6.1} s {v:>6.2} {l:>5.2} {m:>5.2} {h:>6.2} {:>5}", song.beats.iter().filter(|t| (a..b).contains(*t)).count());
+                }
+                return Ok(());
+            }
             "--recipe" => {
                 recipe = Some(value()?);
             }
@@ -140,7 +156,9 @@ fn run() -> Result<(), String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
         let cooked = recipe::cook_for(&text, size).map_err(|e| format!("{path} has mistakes\n{e}"))?;
         cooked.warnings.iter().for_each(|w| println!("warning: {w}"));
-        project = Some(cooked.project);
+        let mut cooked = cooked.project;
+        cooked.find_song(Path::new(&path).parent().unwrap_or(Path::new("")));
+        project = Some(cooked);
     }
     if let Some(seed) = grown {
         let world = order.world;
@@ -201,7 +219,7 @@ fn contact_sheet(project: &Project, output: &Path) -> Result<(), String> {
             return Err(format!("imported mesh: {e}"));
         }
         println!("frame {frame:>4}: {:>6} copies, {:>8} triangles, fills {:>2.0}%{remark}", stats.instances, stats.triangles, area * 100.0);
-        r.render(project, &pose, &o)?;
+        r.render_blurred(project, &pose, &o, usize::MAX)?;
         let picture = r.read()?;
         let all = sheet.get_or_insert_with(|| Image { width: (w * COLUMNS) as u32, height: (h * (SHOWN as usize).div_ceil(COLUMNS)) as u32, rgba: vec![0; w * h * 4 * SHOWN as usize] });
         let (left, top) = (n as usize % COLUMNS * w, n as usize / COLUMNS * h);
@@ -217,11 +235,12 @@ fn contact_sheet(project: &Project, output: &Path) -> Result<(), String> {
 
 fn write(project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)>, h265: bool, sheet: bool) -> Result<(), String> {
     let last = timeline::total_frames(&project) - 1;
-    if output.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+    if output.extension().is_some_and(|e| e.eq_ignore_ascii_case("ifs") || e.eq_ignore_ascii_case("json")) {
         project.save(&output)?;
         println!("{}", output.display());
         return Ok(());
     }
+    ifs_animator::music::ready(&project)?;
     if sheet && output.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
         return contact_sheet(&project, &output);
     }
@@ -230,7 +249,9 @@ fn write(project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)
     let format = match ext.as_str() {
         "png" | "stl" | "obj" | "ply" => {
             let mut r = Renderer::new(gpu);
-            let stats = r.render(&project, &timeline::pose_at(&project, frame.min(last)), &export::options(&project))?;
+            
+            let (pose, o) = (timeline::pose_at(&project, frame.min(last)), export::options(&project));
+            let stats = if ext == "png" { r.render_blurred(&project, &pose, &o, usize::MAX)? } else { r.render(&project, &pose, &o)? };
             if let Some(e) = stats.mesh_error {
                 return Err(format!("imported mesh: {e}"));
             }

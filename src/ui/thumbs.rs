@@ -45,7 +45,7 @@ pub fn miniature(mut p: Project) -> Project {
         4..=6 => 4,
         _ => 2,
     });
-    p.shapes_mut().for_each(|s| s.faces = s.faces.min(80.0));
+    p.shapes_mut().for_each(|s| (s.faces, s.tail) = (s.faces.min(80.0), Tail::default()));
     p.shape.vertices = p.shape.vertices.min(96.0);
     p.transform.iterations = p.transform.iterations.min(80.0);
     p.sanitize();
@@ -114,7 +114,7 @@ impl Thumbs {
                 pose.camera.azimuth += (ctx.input(|i| i.time) * 70.0 % 360.0) as f32;
                 ctx.request_repaint();
             }
-            let o = Options { width: WIDTH, height: HEIGHT, quality: 100.0, supersample: true, transparent: false };
+            let o = Options { width: WIDTH, height: HEIGHT, quality: 100.0, supersample: true, transparent: false, draft: true };
             if self.renderer.render(p, &pose, &o).is_ok() {
                 self.store(state, key, signature, hovered);
             }

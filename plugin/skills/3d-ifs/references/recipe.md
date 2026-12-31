@@ -2,7 +2,7 @@
 
 Every key is optional. Names ignore case and spaces. Colours are `"#rrggbb"`.
 `ifs-render --names` prints all names. Any key of a full project file also works;
-save a recipe as `.json` to see them all.
+save a recipe as `.ifs` to see them all.
 
 Contents: top level, shape, transform, objects, camera, moves, material, view.
 
@@ -68,6 +68,156 @@ number of planets and 360° is a perfect loop. Use Cube for trails and strings, 
 a small height for Rings, and `gradient_source` Branch to give each planet its colour.
 `shine` (0 to 4, on any shape) is light of its own, for suns.
 
+**Melting.** `"becomes": "Star"` in the transform of a move, or in its `objects` entry,
+melts every copy into that shape during the move; later moves go on from there. Any two
+shapes work, those with holes too, and size and the other shape settings stay the same.
+Spheres, stars, gems and hearts melt most cleanly. With a wave the change runs through the
+copies. To loop, let the last move become the first shape again.
+
+**Scatter and gather.** `"scatter": 1` in the transform of a move turns every copy into
+dust, and `"scatter": -1` in a later move brings it together; moves in between let it drift.
+Smaller numbers do it in part, and `"scatter": 1` in the starting transform begins with dust.
+How it flies is set on the shape: `"scatter": "Swirl"` (Burst, Swirl, Wind, Fall), or
+`"scatter": { "way": "Wind", "reach": 0.6, "grain": 0.9 }` with `reach` compared with the
+size of the form and `grain` the size of the pieces. Change `rotate`, `move`, `scale` or
+`becomes` while it is dust and it gathers as a different form. Objects that grow on it go
+along. Leave the camera some room (`"fit": 1.3`), and use some `glow` on a dark background.
+
+**Follow a path.** `"path"` on a shape is a curve to travel on, and `"travel"` in the
+transform of a move is how far: 1 is the whole way, -1 all the way back, and more than 1 goes
+round a closed path again. Travel of several moves adds up; in the starting transform it is
+where to begin. Ready-made: `"path": "Heart"` or `{ "curve": "Heart", "size": 5 }` (Circle,
+Figure Eight, Spiral, Wave, Loop, Heart, Knot, Rose; `size` is about how far it reaches). Your
+own: `"path": { "points": [[0,0,0], [3,1,2], [6,0,0]], "closed": false }`, a smooth line
+through all points. Further settings:
+
+| Key | Meaning |
+|---|---|
+| `by` | `Fly`: the whole object moves along. `Grow`: copies appear one by one along it, like leaves on a vine; use 40 to 150 copies. `Parade`: copies follow each other like a snake |
+| `face` | `Forward`: X points ahead and Z stays up. `Thread`: Z points ahead, like beads on a string, right for gears, rings and cones. `Still`: never turns |
+| `gap` | Parade only: part of the way between two copies, 0.03 by default |
+
+With Grow and Parade the path sets where copies are, so `move` and `raise` of the step do
+nothing useful there, while `scale` and `rotate` still work from copy to copy. An object that
+grows on another starts its path at its own spot, so a small Circle makes moons. Add a `tail`
+to a flying object and it draws its curve. The camera does not follow: leave room for the
+whole path.
+
+**Dance.** With a song at the top level (see `music`), `"dance"` on any shape says what
+follows it. Each entry is a number (how much), the name of a part (Volume, Bass, Middle,
+Treble, Beat), or `{ "to": "Bass", "amount": 0.5, "fade": 0.25 }`, where `fade` is the
+seconds in which it dies away: 0.15 is snappy, 1 is dreamy.
+
+| Key | What it does | At 1 | Follows, unless told |
+|---|---|---|---|
+| `size` | the whole object swells | twice as large | Bass |
+| `pulse` | every copy swells in its place | twice as large | Beat |
+| `grow` | copies come out as it gets louder, like equaliser bars | none left in silence | Volume |
+| `open` | copies move apart | twice as far | Bass |
+| `curl` | every copy turns further from the last | 20 degrees each | Middle |
+| `spin` | keeps turning, faster when louder | one turn a second | Volume |
+| `jump` | up, or away from what it grows on | its own height | Beat |
+| `hue` | colours change | half the colour wheel | Treble |
+| `scatter` | bursts into dust | all dust | Beat |
+
+`"ripple": 1` lets the music take a second from the first copy to the last. Two or three
+entries are plenty. `curl` adds up over the copies: with 40 of them keep it below 0.3. Dance
+comes on top of the moves, so a slow camera turn beside it works well. Give objects different
+parts, such as towers of flat cubes with `"grow": { "to": "Bass", "amount": 0.9 }`, `Middle`
+and `Treble`, for a real equaliser.
+
+**Mirror and glass.** `"surface": "Mirror"` or `"Glass"` on a shape is for that object
+alone, or with settings `{ "look": "Glass", "clear": 0.9, "tint": 0.4, "bend": 1.45,
+"rainbow": 0 }`. Real rays are followed, so mirrors show each other and what is behind the
+camera.
+
+| Key | Mirror | Glass |
+|---|---|---|
+| `clear` | how much light comes back, 0 to 1 | how clear, lower is milky |
+| `tint` | how strongly its colour dyes the reflection: 0 chrome, 0.8 gold or copper | how strongly it dyes what is behind |
+| `bend` | | 1 nothing, 1.33 water, 1.5 glass, 2.4 diamond |
+| `rainbow` | | 0 to 1, colours split like in a cut gem; three times slower |
+
+They are only as interesting as what is around them: put a few of them among many coloured
+copies. Flat facets (Dodecahedron, Icosahedron) make gems, Spheres crystal balls. The finish
+must be solid, such as Porcelain. `"surroundings"` 0 to 3 in the material, usually 0.6, is
+the light of a studio that only they can see. Dust and lines are not seen in them. Fractals of
+thousands of glass bodies are slow and look like noise; mirrors suit fractals better.
+
+**Shadows and ground.** These two stand at the top level of a recipe:
+
+```json
+"shadows": true,
+"ground": "Stage",
+"material": { "preset": "Porcelain", "ambient": 0.35, "diffuse": 3.6,
+  "lights": [ { "color": "#fff0d6", "position": [6, -5, 9] },
+              { "enabled": false }, { "enabled": false }, { "enabled": false } ] }
+```
+
+`shadows` may be `{ "strength": 1, "softness": 0.3, "corners": 0.6 }`, each 0 to 1:
+softness 0 gives sharp edges, and `corners` darkens narrow places whichever way the lights
+shine. `ground` is `"Stage"` (a lit round floor) or `"Shadows"` (only the shadow is seen, for
+pale backgrounds or see-through exports), or `{ "seen": "Stage", "color": "#968f86" }`. It is
+put under the lowest point of the animation by itself; `height` and `size` overrule that.
+
+With the usual four lights shadows are faint, so give one strong light as above. They need a
+solid finish that does not add light. See-through forms cast pale shadows and show none;
+glass casts coloured ones. On a dark background use a Stage, as a shadow cannot be seen on
+black. Dust casts only the fading shadow of its copy.
+
+**Magnet.** `"magnet": "Pull"` on a shape gives the object a force on the copies of all
+others near it, or with settings `{ "does": "Push", "strength": 0.8, "reach": 4 }`.
+`reach` counts from its surface, in scene units.
+
+| `does` | The copies of the others |
+|---|---|
+| Pull | gather on its surface |
+| Push | give way and leave a room around it |
+| Swirl | are swept around its Z axis; below 0 the other way |
+| Face | turn their longest side towards it (Z if all sides are equal); below 0 away |
+| Swell | grow up to three times; below 0 they shrink away |
+
+It leaves alone what it grows on, what grows on it, and other magnets, so give it
+`"parent": null` and a `position`. It is most striking when it passes by: give it a `path`
+and the moves `"travel"`. The others need many copies, such as a Field, a spiral or a
+fractal. `"visible": false` makes it an unseen hand. `"rest": 1` in its transform switches
+it off, a later move with `"rest": -1` wakes it. An object with one copy on every copy of
+its parent, like a cap on a stem, stays with its parent.
+
+**Waves.** `"wave": "First to last"` on any shape lets its copies make each move one after
+another instead of together, so a turn travels along a spiral like through a whip. The
+orders are First to last, Last to first, From the middle and Scattered. With settings:
+`"wave": { "order": "First to last", "spread": 0.6 }`; `spread` (0 to 0.95) is the part of
+each move that passes before the last copy starts, and all arrive at its end. For an
+endless flow in a `loop` use `"flows": true` with `seconds`, the time the last copy is
+behind. It delays what the moves change about that form itself (`turn`, `rotate`, `scale`,
+`move`, `copies`, arriving, `lets_go`), so move that form, not only the camera or its
+parent. On an object it runs on through the copies of its parent. Lovely with tails.
+
+**Tails.** Any shape, the main form's or an object's, can leave a glowing trail wherever
+its copies move: `"tail": "Tail"`, or with settings
+`"tail": { "style": "Tail", "seconds": 1.5, "width": 1, "shine": 0.8, "light": 0, "rainbow": false }`.
+
+| `style` | What it leaves behind |
+| --- | --- |
+| Tail | A line behind every copy, thinning out after `seconds`, like a comet |
+| Path | The whole way of every copy, drawn from the start and kept |
+| Strings | Threads between neighbouring copies, or from a single copy to its parent, drawn again and again for `seconds` |
+| Echoes | Smaller, fainter pictures of the copy itself |
+
+`rainbow` runs the palette along the tail. Tails need `material.glow` of 0.4 to 0.8 and a
+dark background to shine, and a move that moves copies: the camera alone draws none. Use
+`"easing": "Linear"` for even curves and small shapes so that the lines show. In a `loop`
+that ends where it began, tails are there from the first frame.
+
+`light` (0 to 10, usually 1 to 2) makes a tail a real lamp: it lights the forms, the Stage
+and what mirrors show, in its own colour, and with `"shadows": true` forms stand in its way.
+Only solid finishes (Porcelain and the like) and `"ground": "Stage"` catch it. Make the
+scene dark so that it shows: `"material": {"preset": "Porcelain", "ambient": 0.1,
+"diffuse": 0.35, "glow": 0.45}`, `"palette": "Mono"` for what is lit, and a colourful
+object that flies around it with `"path"`, `travel` and `"width": 2`. With hundreds of
+tails take 0.05 to 0.2, or everything turns white. The light itself costs little; shadows on hundreds of round copies make a video slow.
+
 **Structures.** With branching ones (Menger Sponge, Sierpinski Tetrahedron, Fractal
 Tree, ...) the copies touch when the shape is a cube or the matching solid. Each
 level multiplies copies: Menger ×20, so depth 3; Sierpinski ×4, depth 5 or 6;
@@ -100,6 +250,7 @@ Applied again for each copy: scale, then turn, then move.
 | `scale` | Size of each copy compared with the last, number or `[x,y,z]`. 0.9 to 0.98 tapers |
 | `rotate` | Degrees `[x, y, z]` per copy |
 | `move` | Step `[x, y, z]` per copy |
+| `turn` | Degrees `[x, y, z]` for the whole object, all copies together. In a move it spins the object, for example `"turn": [0, 0, 360]` |
 | `twist`, `spread` | Turn and pull apart fractal branches. In a Julia Set, `twist` changes the constant from layer to layer |
 | `warp` | Strength of the shape's warp, usually -2 to 2. Set to 1 when you name a warp and leave this out |
 | `morph` | Degrees that carry a warp or equation along |
@@ -107,9 +258,8 @@ Applied again for each copy: scale, then turn, then move.
 | `raise` | Degrees each copy is lifted from lying flat (0) to upright (90) about the centre. With a PolyFold, a move of `"raise": -60` opens a flower that starts at 80 |
 | `raise_step` | Extra lift from one copy to the next, so inner petals stay more closed. No copy goes past upright |
 
-The main form itself stands still and cannot be turned or placed. If it has to be, set
-`hide_main` and use an object with `"parent": null` instead, for example with
-`"turn": [180, 0, 0]` for a cone on its tip.
+The main form turns about the scene's centre with `turn`, but cannot be placed elsewhere.
+If it has to be, set `hide_main` and use an object with `"parent": null` instead.
 
 A step of only `rotate` and `move` runs round a circle. Add `move` in z for a helix
 and `scale` below 1 for a shell.
@@ -128,6 +278,11 @@ and `scale` below 1 for a shell.
 | `distance` | From the parent's centre; 1 is its surface |
 | `stand` | `true` puts the feet on the surface and the head outward: Mushroom, Turret, Column, Cone, trees |
 | `turn` | Extra `[x, y, z]` turn. Without `stand`, the object's X axis points outward |
+| `takes_turn` | `false`: does not turn with its parent, stays upright like the cabins of a Ferris wheel |
+| `takes_size` | `false`: equally big on large and small parent copies |
+| `takes_moves` | `false`: stays where the parent was when it grew in, while the parent moves on |
+| `lets_go` | Number of the move during which it slowly lets go of its parent; before that it follows in everything. Lets go of turn, size and moves, unless one or two of the `takes_` keys are `false`: then of those only |
+| `holds` | Number of a later move during which it takes hold of its parent again |
 | `arrives` | Number of the move, from 1, during which it grows in. Without it, it is there from the start |
 | `leaves` | Number of a later move during which it shrinks away |
 | `position` | `[x, y, z]`, only with `"parent": null` |
@@ -176,6 +331,26 @@ from centre, Level (main form, then objects).
 
 A finish is shared by the whole scene. `palette` on an object gives it its own
 colours.
+
+## blur
+
+`"blur": { "motion": 0.5, "lens": 0.3, "focus": 1, "samples": 48 }` at the top level gives
+the softness of a real camera. `motion` (0 to 1) smears what moves; 0.5 is natural for
+films. `lens` (0 to 1) softens what is nearer or farther than `focus`, where 1 is the point
+the camera looks at and 0.7 is nearer; 0.2 to 0.4 is usual, and it needs depth in the scene
+to show. `samples` is the number of pictures blended into each frame: 24 for trials, 48 to
+128 for the final film, more for strong blur. The time grows with it.
+
+## music
+
+`"music": "song.mp3"` adds a song to videos; the file is looked for next to the recipe.
+With settings: `{ "file": "song.mp3", "start": 30, "glow": 0.6, "zoom": 0.2 }`. `start` is
+the second of the song at which the animation begins. `glow` lets the whole scene shine and
+`zoom` moves the camera in; both are written like the entries of a `dance`. Run
+`ifs-render --song song.mp3` first: it tells the length, the tempo and which parts are loud,
+so that the moves can last as long as wanted and change where the song does. A move of
+4 beats takes 240 / tempo seconds. Without a file from the user there is no music: do not
+invent a file name.
 
 ## view
 

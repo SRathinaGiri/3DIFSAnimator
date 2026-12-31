@@ -123,6 +123,31 @@ pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(13.0).strong().color(look().text));
 }
 
+/// A window that can be moved by its title. True once it is closed with the
+/// cross or Escape.
+pub fn dialog(ctx: &Context, title: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    let popup = Popup::is_any_open(ctx);
+    let mut open = true;
+    let centre = ctx.content_rect().center() - vec2(0.0, 20.0);
+    Window::new(title).open(&mut open).collapsible(false).resizable(false).default_width(width).pivot(Align2::CENTER_CENTER).default_pos(centre).show(ctx, |ui| {
+        ui.set_width(width);
+        add(ui);
+    });
+    !open || (!popup && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
+}
+
+/// Cancel and the main button at the right end of a row. True for the main one.
+pub fn buttons(ui: &mut Ui, main: &str, enabled: bool) -> Option<bool> {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let size = vec2(96.0, 30.0);
+        let b = Button::new(RichText::new(main).strong().color(look().on_accent)).fill(look().accent).min_size(size);
+        let yes = ui.add_enabled(enabled, b).on_disabled_hover_text("Another export is still running").clicked();
+        let no = ui.add(Button::new("Cancel").min_size(size)).clicked();
+        if yes { Some(true) } else { no.then_some(false) }
+    })
+    .inner
+}
+
 pub fn note(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(11.5).color(look().dim));
 }

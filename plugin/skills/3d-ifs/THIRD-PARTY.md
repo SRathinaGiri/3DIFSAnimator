@@ -24,3 +24,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Songs are read with Symphonia (https://github.com/pdeljanov/Symphonia), used
+unchanged under the Mozilla Public License 2.0
+(https://www.mozilla.org/MPL/2.0/). Its source code is available at that
+address. They are played with rodio (https://github.com/RustAudio/rodio) and
+cpal (https://github.com/RustAudio/cpal), used under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0).

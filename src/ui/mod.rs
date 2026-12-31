@@ -1,14 +1,18 @@
 //! The editor.
 
 mod export_dialog;
+mod filetype;
 mod random;
 mod motion;
+mod music;
 mod objects;
 mod panels;
 #[cfg(debug_assertions)]
 mod script;
+mod settings;
 mod style;
 mod thumbs;
+mod toolbar;
 mod viewport;
 
 use crate::export::Progress;
@@ -21,7 +25,9 @@ use egui::*;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use settings::{Settings, files};
 use style::*;
+use toolbar::After;
 
 const HISTORY_LIMIT: usize = 200;
 const VERSIONS_KEPT: usize = 50;
@@ -41,6 +47,7 @@ enum Tab {
     Material,
     Colour,
     Light,
+    Music,
     View,
 }
 
@@ -50,10 +57,10 @@ impl Tab {
         matches!(self, Tab::Shape | Tab::Pattern | Tab::Fractal | Tab::Symmetry | Tab::Warp)
     }
 
-    const ALL: [Tab; 12] = [Tab::Scenes, Tab::Random, Tab::Objects, Tab::Shape, Tab::Pattern, Tab::Fractal, Tab::Symmetry, Tab::Warp, Tab::Material, Tab::Colour, Tab::Light, Tab::View];
+    const ALL: [Tab; 13] = [Tab::Scenes, Tab::Random, Tab::Objects, Tab::Shape, Tab::Pattern, Tab::Fractal, Tab::Symmetry, Tab::Warp, Tab::Material, Tab::Colour, Tab::Light, Tab::Music, Tab::View];
 
     fn label(self) -> &'static str {
-        ["Scenes", "Random", "Objects", "Shape", "Pattern", "Fractal", "Symmetry", "Warp", "Material", "Colour", "Light", "View"][self as usize]
+        ["Scenes", "Random", "Objects", "Shape", "Pattern", "Fractal", "Symmetry", "Warp", "Material", "Colour", "Light", "Music", "View"][self as usize]
     }
 
     fn help(self) -> &'static str {
@@ -69,6 +76,7 @@ impl Tab {
             "What it is made of",
             "Colours across the copies",
             "Four movable lights",
+            "Let everything dance to a song",
             "Flat or stereo 3D, and the backdrop",
         ][self as usize]
     }
@@ -144,6 +152,13 @@ impl Tab {
                     p.line_segment([c + d * 7.0, c + d * 10.5], s);
                 }
             }
+            Tab::Music => {
+                for (x, y) in [(-5.0, 6.0), (6.0, 4.0)] {
+                    p.circle_filled(c + vec2(x, y), 3.2, color);
+                    p.line_segment([c + vec2(x + 2.4, y), c + vec2(x + 2.4, y - 13.0)], s);
+                }
+                p.line_segment([c + vec2(-2.6, -7.0), c + vec2(8.4, -9.0)], Stroke::new(3.0, color));
+            }
             Tab::View => {
                 for x in [-5.5, 5.5] {
                     p.circle_stroke(c + vec2(x, 0.0), 4.8, s);
@@ -161,6 +176,13 @@ enum Tool {
     Scale,
 }
 
+/// What dragging in the empty part of the 3D view turns.
+#[derive(Clone, Copy, PartialEq)]
+enum Turning {
+    Scene,
+    Object,
+}
+
 /// What the viewport displays.
 #[derive(Clone, Copy, PartialEq)]
 enum Show {
@@ -175,19 +197,34 @@ pub struct App {
     path: Option<PathBuf>,
     /// The project as of the last undo step.
     committed: Project,
+    /// As it is in its file, or as it began. `None` if it was never kept anywhere.
+    saved: Option<Project>,
+    /// The work of the time before, to go on with.
+    last: Option<(Project, Option<PathBuf>)>,
     undo: Vec<Project>,
     redo: Vec<Project>,
 
     tab: Tab,
     tool: Tool,
+    turning: Turning,
     show: Show,
     /// `None` is the starting pose, `Some(i)` the end of move `i`.
     selected: Option<usize>,
     /// The object being edited: 0 is the main form, n is `project.objects[n - 1]`.
     object: usize,
+    /// Objects whose family is folded away in the list.
+    folded: std::collections::BTreeSet<usize>,
+    /// The object that waits for an answer before it goes with its family.
+    deleting: Option<usize>,
     /// Fit the view once the current edit is complete.
     refit: bool,
     grab: Option<viewport::Grab>,
+    /// Points the pointer left so far while a path is drawn.
+    drawing: Option<Vec<glam::Vec3>>,
+    /// Draw on the ground rather than facing the camera.
+    draw_flat: bool,
+    /// The point of a path that was used last, and where the pointer holds it.
+    bend: (usize, Option<egui::Pos2>),
     look: Option<Camera>,
     map: usize,
     light: usize,
@@ -196,11 +233,18 @@ pub struct App {
     frame: u32,
     playing: bool,
     play_from: (Instant, u32),
+    speaker: music::Speaker,
 
     state: egui_wgpu::RenderState,
     renderer: Renderer,
     view_texture: Option<(TextureId, wgpu::Texture)>,
-    drawn: Option<(Project, Pose, (u32, u32, bool))>,
+    drawn: Option<(Project, Pose, (u32, u32, bool, usize))>,
+    /// Show the camera's blur while editing, where that is quick enough.
+    soft_view: bool,
+    /// Something is being dragged.
+    busy: bool,
+    /// Milliseconds one picture took lately.
+    picture_time: f32,
     stats: Stats,
     thumbs: thumbs::Thumbs,
     rng: presets::Rng,
@@ -212,36 +256,17 @@ pub struct App {
     recent: Vec<PathBuf>,
     autosaved: (Instant, Project),
     settings: Settings,
+    draft: Option<settings::Draft>,
+    asking: Option<After>,
+    /// Show what can be done next.
+    start: bool,
+    leaving: bool,
+    icon: Option<TextureHandle>,
     /// The view settings last seen, to notice when they are changed by hand.
     habits: View,
     title: String,
     #[cfg(debug_assertions)]
     script: script::Script,
-}
-
-/// What new projects start with: the choices made last.
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-struct Settings {
-    view: View,
-    grid: bool,
-    /// Name of the export format.
-    export: String,
-}
-impl Default for Settings {
-    fn default() -> Self {
-        Self { view: View::default(), grid: true, export: String::new() }
-    }
-}
-impl Settings {
-    fn path() -> PathBuf {
-        data_dir().join("settings.json")
-    }
-
-    fn save(&self) {
-        let _ = std::fs::create_dir_all(data_dir());
-        let _ = std::fs::write(Self::path(), serde_json::to_string_pretty(self).unwrap_or_default());
-    }
 }
 
 /// Where autosave, recent files and earlier versions live.
@@ -261,7 +286,7 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.power_preference = wgpu::PowerPreference::HighPerformance;
     setup.device_descriptor = Arc::new(crate::render::device_descriptor);
-    let mut viewport = ViewportBuilder::default().with_title("IFS Animator").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 620.0]).with_maximized(true);
+    let mut viewport = ViewportBuilder::default().with_title("IFS Animator").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 620.0]).with_maximized(true).with_fullscreen(Settings::load().is_some_and(|s| s.full_screen));
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/window_icon.png")) {
         viewport = viewport.with_icon(icon);
     }
@@ -282,9 +307,8 @@ impl App {
         let theme = std::fs::read_to_string(dir.join("theme.txt")).unwrap_or_default();
         let theme = THEMES.into_iter().find(|t| t.1 == theme.trim());
         style::install(&cc.egui_ctx, theme.map_or(ThemePreference::Dark, |t| t.0));
-        let first_run = !dir.join("autosave.json").exists();
-        let project = Project::load(&dir.join("autosave.json"))
-            .unwrap_or_else(|_| if first_run { presets::starter("Nautilus").unwrap_or_default() } else { Project::default() });
+        let last = Project::load(&dir.join("autosave.json")).ok();
+        let first_run = last.is_none() && !Settings::path().exists();
         let recent = std::fs::read_to_string(dir.join("recent.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Vec<PathBuf>>(&t).ok())
@@ -294,38 +318,55 @@ impl App {
             .collect();
         let seed = std::time::UNIX_EPOCH.elapsed().map(|d| d.as_nanos() as u64).unwrap_or(1);
         // Without settings yet, the last project shows what is liked.
-        let settings: Settings = std::fs::read_to_string(Settings::path())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_else(|| Settings { view: project.view.habits(), ..Settings::default() });
+        let settings = Settings::load().unwrap_or_else(|| Settings { view: last.as_ref().map(|p| p.view.habits()).unwrap_or_default(), ..Settings::default() });
+        settings.save();
+        let last = last.map(|p| (p, settings.last.clone()));
+        let project = Project::default();
         let mut app = Self {
             habits: project.view.habits(),
             export: export_dialog::State::new(&settings.export),
             settings,
+            draft: None,
+            asking: None,
+            start: false,
+            leaving: false,
+            icon: toolbar::app_icon(&cc.egui_ctx),
             committed: project.clone(),
             autosaved: (Instant::now(), project.clone()),
             frame: 0,
+            saved: Some(project.clone()),
+            last,
             project,
             path: None,
             undo: vec![],
             redo: vec![],
             tab: Tab::Scenes,
             tool: Tool::Move,
+            turning: Turning::Scene,
             show: Show::Selection,
             selected: None,
             object: 0,
+            folded: Default::default(),
+            deleting: None,
             refit: false,
             grab: None,
+            drawing: None,
+            draw_flat: true,
+            bend: (0, None),
             look: None,
             map: 0,
             light: 0,
             link_scale: true,
             playing: false,
             play_from: (Instant::now(), 0),
+            speaker: Default::default(),
             state,
             renderer: Renderer::new(gpu.clone()),
             view_texture: None,
             drawn: None,
+            soft_view: true,
+            busy: false,
+            picture_time: 10.0,
             stats: Stats::default(),
             thumbs: thumbs::Thumbs::new(gpu),
             rng: presets::Rng(seed),
@@ -337,9 +378,19 @@ impl App {
             #[cfg(debug_assertions)]
             script: script::Script::from_env(),
         };
-        if let Some(path) = open {
-            app.open(&path);
+        if let Some((p, _)) = &app.last {
+            app.keep(p);
         }
+        match open {
+            Some(path) => {
+                app.fresh();
+                app.open(&path);
+            }
+            None if first_run => app.begin(presets::starter("Nautilus").unwrap_or_default()),
+            None if app.settings.start_last && app.last.is_some() => app.continue_last(),
+            None => app.fresh(),
+        }
+        app.forget_steps();
         Ok(app)
     }
 
@@ -355,6 +406,7 @@ impl App {
         let view = &self.settings.view;
         let framed_wide = project.view.render_width >= project.view.render_height;
         project.view.adopt(view);
+        project.animation.fps = self.settings.fps;
         // Scenes are framed for a wide picture; a tall one needs more distance,
         // except on a flight through the inside.
         let inside = project.keyframes.items.iter().any(|k| k.config.camera_motion.pan_x.abs() > 20.0);
@@ -366,8 +418,43 @@ impl App {
         if view.mode.is_stereo() && view.stereo_window != 0.0 {
             project.view.stereo_window = crate::render::auto_convergence(&project, &project.camera);
         }
-        project.sanitize();
         self.replace(project, None);
+    }
+
+    /// Start over with a new project.
+    fn fresh(&mut self) {
+        let mut p = Project::default();
+        p.view.show_floor = self.settings.grid;
+        self.begin(p);
+        self.forget_steps();
+        self.tab = Tab::Scenes;
+    }
+
+    /// Swap in a project from a file. The steps of the old one end here, so
+    /// that Undo cannot bring it back under the new one's file name.
+    fn put(&mut self, project: Project, path: Option<PathBuf>) {
+        self.replace(project, path);
+        self.forget_steps();
+    }
+
+    fn forget_steps(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.committed = self.project.clone();
+    }
+
+    /// Go on with what was open when the program was last closed.
+    fn continue_last(&mut self) {
+        let Some((project, path)) = self.last.clone() else { return };
+        let path = path.filter(|p| p.exists());
+        // Only what is in the file counts as saved.
+        let mut saved = path.as_ref().and_then(|p| Project::load(p).ok());
+        if let Some(s) = &mut saved {
+            s.sanitize();
+        }
+        self.put(project, path);
+        self.saved = saved;
+        self.renderer.reload_mesh();
     }
 
     /// Remember view and export choices as they are made.
@@ -375,22 +462,29 @@ impl App {
         let habits = self.project.view.habits();
         let export = self.export.choice();
         if habits != self.habits || export != self.settings.export {
-            self.settings.view = habits.clone();
-            self.settings.export = export.to_owned();
-            self.settings.save();
-            self.habits = habits;
+            if self.settings.follow && !self.export.open {
+                self.settings.view = habits.clone();
+                self.settings.export = export.to_owned();
+                self.settings.save();
+                self.habits = habits;
+            }
         }
     }
 
     /// Swap in another project. Undo brings the old one back.
     fn replace(&mut self, project: Project, path: Option<PathBuf>) {
-        self.keep_version();
+        self.keep(&self.project);
         self.project = project;
+        self.project.sanitize();
+        self.saved = Some(self.project.clone());
+        self.export.open = false;
         self.habits = self.project.view.habits();
         self.thumbs.outdate("pose");
         self.path = path;
         self.selected = None;
         self.object = 0;
+        self.folded.clear();
+        self.deleting = None;
         self.look = None;
         self.map = 0;
         self.playing = false;
@@ -401,7 +495,7 @@ impl App {
     fn open(&mut self, path: &Path) {
         match Project::load(path) {
             Ok(p) => {
-                self.replace(p, Some(path.to_path_buf()));
+                self.put(p, Some(path.to_path_buf()));
                 self.renderer.reload_mesh();
                 self.remember(path);
             }
@@ -409,19 +503,28 @@ impl App {
         }
     }
 
-    fn save(&mut self, choose: bool) {
+    /// False if nothing was saved.
+    fn save(&mut self, choose: bool) -> bool {
         let path = match (&self.path, choose) {
             (Some(p), false) => Some(p.clone()),
-            _ => rfd::FileDialog::new().add_filter("IFS project", &["json"]).set_file_name("animation.json").save_file(),
+            _ => {
+                let stem = self.path.as_ref().and_then(|p| p.file_stem()).map_or("animation".into(), |s| s.to_string_lossy().into_owned());
+                files(&self.settings.projects).add_filter("IFS project", &["ifs"]).set_file_name(format!("{stem}.ifs")).save_file()
+            }
         };
-        let Some(path) = path else { return };
+        let Some(path) = path else { return false };
         match self.project.save(&path) {
             Ok(()) => {
                 self.say(format!("Saved {}", path.display()), false);
                 self.remember(&path);
                 self.path = Some(path);
+                self.saved = Some(self.project.clone());
+                true
             }
-            Err(e) => self.say(format!("Could not save {e}"), true),
+            Err(e) => {
+                self.say(format!("Could not save {e}"), true);
+                false
+            }
         }
     }
 
@@ -443,15 +546,15 @@ impl App {
     }
 
     /// Keep a copy of the current project before it is replaced or exported.
-    fn keep_version(&self) {
+    fn keep(&self, project: &Project) {
         let versions = Self::versions();
-        if versions.first().and_then(|p| Project::load(p).ok()).as_ref() == Some(&self.project) {
+        if versions.first().and_then(|p| Project::load(p).ok()).as_ref() == Some(project) {
             return;
         }
         let dir = data_dir().join("history");
         let _ = std::fs::create_dir_all(&dir);
         let seconds = std::time::UNIX_EPOCH.elapsed().map(|d| d.as_secs()).unwrap_or(0);
-        let _ = self.project.save(&dir.join(format!("{seconds:012}.json")));
+        let _ = project.save(&dir.join(format!("{seconds:012}.json")));
         for old in versions.iter().skip(VERSIONS_KEPT - 1) {
             let _ = std::fs::remove_file(old);
         }
@@ -462,6 +565,10 @@ impl App {
             let _ = std::fs::create_dir_all(data_dir());
             let _ = self.project.save(&data_dir().join("autosave.json"));
             self.autosaved.1 = self.project.clone();
+            if self.settings.last != self.path {
+                self.settings.last = self.path.clone();
+                self.settings.save();
+            }
         }
         self.autosaved.0 = Instant::now();
     }
@@ -489,6 +596,8 @@ impl App {
             let moves = self.project.keyframes.items.len();
             self.selected = self.selected.map(|i| i.min(moves - 1));
             self.object = self.object.min(self.project.objects.len());
+            self.folded.clear();
+            self.deleting = None;
         }
     }
 
@@ -506,7 +615,12 @@ impl App {
     // ---- Poses and playback ----
 
     fn selected_transform(&mut self) -> &mut Transform {
-        match (self.selected, self.object.checked_sub(1)) {
+        self.transform_of(self.object)
+    }
+
+    /// The part of an object's transform that belongs to the pose being edited.
+    fn transform_of(&mut self, object: usize) -> &mut Transform {
+        match (self.selected, object.checked_sub(1)) {
             (None, None) => &mut self.project.transform,
             (None, Some(o)) => &mut self.project.objects[o].transform,
             (Some(i), None) => &mut self.project.keyframes.items[i].config.transform,
@@ -604,14 +718,23 @@ impl App {
             let wait = (1.0 - elapsed.fract()) / fps;
             ctx.request_repaint_after(Duration::from_secs_f64(wait.max(0.001)));
         }
+        self.follow_sound();
     }
 
     /// Render the viewport picture, if anything it shows has changed.
     fn draw_view(&mut self, pose: &Pose, o: Options) -> Result<Option<TextureId>, String> {
-        let key = (o.width, o.height, o.supersample);
+        // As many pictures as fit in a short wait, a shorter one while dragging.
+        let patience = if self.playing || !self.soft_view || !self.project.view.blur.is_on() { 0.0 } else if self.busy { 60.0 } else { 300.0 };
+        let cost = self.picture_time + self.stats.triangles as f32 / 500_000.0;
+        let most = ((patience / cost) as usize).min(32);
+        let most = if most < 6 { 1 } else { most.next_power_of_two().min(32) };
+        let key = (o.width, o.height, o.supersample, most);
         let same = self.drawn.as_ref().is_some_and(|(p, q, k)| *k == key && q == pose && *p == self.project);
         if !same {
-            self.stats = self.renderer.render(&self.project, pose, &o)?;
+            let began = Instant::now();
+            self.stats = if most > 1 { self.renderer.render_blurred(&self.project, pose, &o, most)? } else { self.renderer.render(&self.project, pose, &o)? };
+            // Averaged, so that one slow picture does not make it flicker.
+            self.picture_time += (began.elapsed().as_secs_f32() * 1000.0 / most as f32 - self.picture_time) * 0.3;
             self.drawn = Some((self.project.clone(), pose.clone(), key));
             if let Some(out) = self.renderer.output()
                 && self.view_texture.as_ref().is_none_or(|(_, t)| t != out)
@@ -639,8 +762,13 @@ impl App {
             {
                 let path = file.path().to_path_buf();
                 match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+                    e if music::FILES.contains(&e) => {
+                        self.project.view.audio_file = path.to_string_lossy().into_owned();
+                        self.project.music.start = 0.0;
+                        self.tab = Tab::Music;
+                    }
                     "obj" | "stl" => self.focused(|app| app.import_mesh(path)),
-                    _ => self.open(&path),
+                    _ => self.leave(After::Open(path)),
                 }
             }
         }
@@ -666,10 +794,19 @@ impl App {
             self.save(false);
         }
         if pressed(M::COMMAND, Key::O) {
-            self.choose_and_open();
+            self.leave(After::Choose);
+        }
+        if pressed(M::COMMAND, Key::N) {
+            self.leave(After::New);
+        }
+        if pressed(M::COMMAND, Key::W) {
+            self.leave(After::Close);
+        }
+        if pressed(M::COMMAND, Key::Comma) {
+            self.open_settings(ctx);
         }
         if pressed(M::COMMAND, Key::E) {
-            self.export.open = true;
+            self.open_export();
         }
         if pressed(M::NONE, Key::Space) {
             self.toggle_play();
@@ -704,132 +841,12 @@ impl App {
         self.frame = frame;
     }
 
-    fn choose_and_open(&mut self) {
-        if let Some(path) = rfd::FileDialog::new().add_filter("IFS project", &["json"]).pick_file() {
-            self.open(&path);
-        }
-    }
-
     fn set_theme(&mut self, ctx: &Context, theme: ThemePreference, name: &str) {
         ctx.set_theme(theme);
         let saved = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(data_dir().join("theme.txt"), name));
         if let Err(e) = saved {
             self.say(format!("The theme could not be remembered: {e}"), true);
         }
-    }
-
-    fn top_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("IFS Animator").size(15.0).strong());
-            ui.add_space(8.0);
-            ui.menu_button("File", |ui| {
-                if ui.button("New").clicked() {
-                    let mut p = Project::default();
-                    p.view.show_floor = self.settings.grid;
-                    self.begin(p);
-                    ui.close();
-                }
-                if ui.add(Button::new("Open...").shortcut_text("Ctrl+O")).clicked() {
-                    ui.close();
-                    self.choose_and_open();
-                }
-                if ui.add(Button::new("Save").shortcut_text("Ctrl+S")).clicked() {
-                    ui.close();
-                    self.save(false);
-                }
-                if ui.add(Button::new("Save as...").shortcut_text("Ctrl+Shift+S")).clicked() {
-                    ui.close();
-                    self.save(true);
-                }
-                ui.separator();
-                let mut chosen = None;
-                ui.menu_button("Recent projects", |ui| {
-                    if self.recent.is_empty() {
-                        ui.weak("Nothing yet");
-                    }
-                    for p in &self.recent {
-                        let name = p.file_name().unwrap_or_default().to_string_lossy();
-                        if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
-                            chosen = Some(p.clone());
-                        }
-                    }
-                });
-                if let Some(p) = chosen.take() {
-                    self.open(&p);
-                }
-                ui.menu_button("Earlier versions", |ui| {
-                    let now = std::time::SystemTime::now();
-                    let versions = Self::versions();
-                    if versions.is_empty() {
-                        ui.weak("Nothing yet");
-                    }
-                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for p in versions {
-                            let age = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok());
-                            let minutes = age.map_or(0, |a| a.as_secs() / 60);
-                            let label = match minutes {
-                                0 => "Just now".to_owned(),
-                                1..=59 => format!("{minutes} min ago"),
-                                60..=1439 => format!("{} h ago", minutes / 60),
-                                _ => format!("{} days ago", minutes / 1440),
-                            };
-                            if ui.button(label).clicked() {
-                                chosen = Some(p);
-                            }
-                        }
-                    });
-                });
-                if let Some(p) = chosen {
-                    match Project::load(&p) {
-                        Ok(project) => self.replace(project, None),
-                        Err(e) => self.say(e, true),
-                    }
-                    ui.close();
-                }
-            })
-            .response
-            .on_hover_text("Projects from the Qt version open too");
-            if ui.add_enabled(!self.undo.is_empty() || self.project != self.committed, Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
-                self.step_history(true);
-            }
-            if ui.add_enabled(!self.redo.is_empty(), Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
-                self.step_history(false);
-            }
-            ui.menu_button("Theme", |ui| {
-                let now = ui.ctx().options(|o| o.theme_preference);
-                for (theme, label) in THEMES {
-                    if ui.radio(now == theme, label).clicked() {
-                        self.set_theme(ui.ctx(), theme, label);
-                        ui.close();
-                    }
-                }
-            })
-            .response
-            .on_hover_text("Dark or light. Your pictures and videos stay the same.");
-            let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            if ui.button(if full { "Leave full screen" } else { "Full screen" }).on_hover_text("F11").clicked() {
-                ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
-            }
-            if let Some((text, since, error)) = &self.message {
-                let age = since.elapsed().as_secs_f32();
-                let life = if *error { 12.0 } else { 6.0 };
-                if age < life {
-                    ui.add_space(12.0);
-                    let color = if *error { look().bad } else { look().good };
-                    ui.add(Label::new(RichText::new(text).color(color)).truncate());
-                    ui.ctx().request_repaint_after(Duration::from_secs_f32(life - age));
-                } else {
-                    self.message = None;
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let button = Button::new(RichText::new("Export").strong().color(look().on_accent)).fill(look().accent).min_size(vec2(84.0, 28.0));
-                if ui.add(button).on_hover_text("Save a picture, video, GIF or 3D model (Ctrl+E)").clicked() {
-                    self.export.open = true;
-                }
-                self.job_status(ui);
-            });
-        });
     }
 }
 
@@ -840,12 +857,15 @@ impl eframe::App for App {
             self.thumbs.outdate("");
         }
         self.shortcuts(&ctx);
+        // A deleted main form cannot be the chosen object.
+        self.object = self.object.max(*self.project.listed().start());
         self.advance(&ctx);
         let held = ctx.input(|i| i.pointer.any_down());
+        self.busy = held;
         self.thumbs.begin_frame(held || self.playing);
 
         let bar = |fill| Frame::new().fill(fill).inner_margin(Margin::symmetric(12, 6));
-        Panel::top("top").exact_size(42.0).frame(bar(look().panel)).show(ui, |ui| self.top_bar(ui));
+        Panel::top("top").exact_size(58.0).frame(bar(look().panel)).show(ui, |ui| self.top_bar(ui));
         Panel::bottom("motion").exact_size(150.0).frame(bar(look().panel)).show(ui, |ui| self.timeline_panel(ui));
         Panel::left("tabs").exact_size(66.0).resizable(false).frame(Frame::new().fill(look().bg)).show(ui, |ui| self.tab_rail(ui));
         Panel::left("gallery").exact_size(312.0).resizable(false).frame(Frame::new().fill(look().panel).inner_margin(Margin::symmetric(10, 6))).show(ui, |ui| {
@@ -865,6 +885,11 @@ impl eframe::App for App {
         });
         CentralPanel::default().frame(Frame::new().fill(look().bg)).show(ui, |ui| self.viewport(ui));
         self.export_window(&ctx);
+        self.settings_window(&ctx);
+        self.start_window(&ctx);
+        self.ask_window(&ctx);
+        self.delete_window(&ctx);
+        self.guard_exit(&ctx);
 
         self.project.sanitize();
         // One undo step per finished gesture, not per mouse movement.
@@ -875,14 +900,15 @@ impl eframe::App for App {
         if self.autosaved.0.elapsed() > Duration::from_secs(20) {
             self.autosave();
         }
-        let name = self.path.as_ref().and_then(|p| p.file_name()).map_or("Untitled".into(), |n| n.to_string_lossy().into_owned());
-        let title = format!("{name} - IFS Animator");
+        let title = format!("{}{} - IFS Animator", if self.unsaved() { "*" } else { "" }, self.name());
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
         }
         #[cfg(debug_assertions)]
-        self.script.after_frame(&ctx);
+        {
+            self.leaving |= self.script.after_frame(&ctx);
+        }
     }
 
     #[cfg(debug_assertions)]

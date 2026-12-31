@@ -1,8 +1,9 @@
 //! The export window and its background job.
 
+use super::settings::{files, size_row};
 use super::{App, style::*};
 use crate::export::{self, Format, Job};
-use crate::presets::EXPORT_PRESETS;
+use crate::project::View;
 use crate::render::output_size;
 use crate::{mesh_export, timeline};
 use eframe::egui::*;
@@ -23,6 +24,13 @@ pub struct State {
     /// Frame range, or everything.
     range: Option<(u32, u32)>,
     ffmpeg: Option<bool>,
+    /// How everything was when the window opened, for Cancel.
+    before: Option<(View, Target, Target, Option<(u32, u32)>)>,
+}
+
+/// Every kind of export, by name.
+pub fn names() -> Vec<&'static str> {
+    Format::ALL.map(Target::Animation).into_iter().chain([Target::Picture, Target::Model]).map(Target::name).collect()
 }
 
 impl Target {
@@ -40,7 +48,7 @@ impl State {
     pub fn new(choice: &str) -> Self {
         let all = Format::ALL.map(Target::Animation).into_iter().chain([Target::Picture, Target::Model]);
         let target = all.into_iter().find(|t| t.name() == choice).unwrap_or(Target::Animation(Format::H264));
-        Self { open: false, target, chosen: target, range: None, ffmpeg: None }
+        Self { open: false, target, chosen: target, range: None, ffmpeg: None, before: None }
     }
 
     pub fn choice(&self) -> &'static str {
@@ -70,6 +78,24 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
 
+    pub(super) fn open_export(&mut self) {
+        if !self.export.open {
+            let e = &mut self.export;
+            e.before = Some((self.project.view.clone(), e.target, e.chosen, e.range));
+            e.open = true;
+        }
+    }
+
+    fn cancel_export(&mut self) {
+        self.export.open = false;
+        if let Some((view, target, chosen, range)) = self.export.before.take() {
+            let v = &mut self.project.view;
+            v.adopt(&view);
+            (v.transparent_export, v.audio_file) = (view.transparent_export, view.audio_file);
+            (self.export.target, self.export.chosen, self.export.range) = (target, chosen, range);
+        }
+    }
+
     pub(super) fn export_window(&mut self, ctx: &Context) {
         if !self.export.open {
             self.export.ffmpeg = None;
@@ -77,10 +103,8 @@ impl App {
         }
         let ffmpeg = *self.export.ffmpeg.get_or_insert_with(|| export::ffmpeg().is_some());
         let last = timeline::total_frames(&self.project) - 1;
-        let mut open = true;
-        let mut go = false;
-        Window::new("Export").open(&mut open).collapsible(false).resizable(false).default_width(430.0).anchor(Align2::CENTER_CENTER, vec2(0.0, -20.0)).show(ctx, |ui| {
-            ui.set_width(430.0);
+        let mut answer = None;
+        let closed = dialog(ctx, "Export", 430.0, |ui| {
             let targets: Vec<(Target, &str, &str)> = [(Target::Picture, "Picture", "PNG of this frame"), (Target::Model, "3D model", "STL, OBJ or PLY")]
                 .into_iter()
                 .chain(Format::ALL.map(|f| {
@@ -119,25 +143,7 @@ impl App {
             let v = &mut self.project.view;
             if target != Target::Model {
                 heading(ui, "Size");
-                ui.horizontal(|ui| {
-                    ComboBox::from_id_salt("preset").width(170.0).selected_text(&v.export_preset).show_ui(ui, |ui| {
-                        for (name, mode, w, h) in EXPORT_PRESETS {
-                            if ui.selectable_label(v.export_preset == *name, *name).clicked() {
-                                v.export_preset = (*name).into();
-                                (v.mode, v.render_width, v.render_height) = (*mode, *w as f32, *h as f32);
-                            }
-                        }
-                    });
-                    let a = ui.add(DragValue::new(&mut v.render_width).range(16.0..=8192.0).max_decimals(0).speed(4.0));
-                    ui.label("x");
-                    let b = ui.add(DragValue::new(&mut v.render_height).range(16.0..=8192.0).max_decimals(0).speed(4.0));
-                    if a.changed() || b.changed() {
-                        v.export_preset = "Custom".into();
-                    }
-                    if v.mode.is_stereo() {
-                        ui.label(RichText::new("per eye").color(look().dim));
-                    }
-                });
+                size_row(ui, v);
                 let (w, h) = output_size(v, v.render_width as u32, v.render_height as u32);
                 note(ui, &format!("{}: {w} x {h} pixels", v.mode.label()));
                 ui.checkbox(&mut v.supersample, "Extra smooth edges").on_hover_text("Draw at double size, then reduce");
@@ -145,6 +151,9 @@ impl App {
                 if alpha {
                     ui.checkbox(&mut v.transparent_export, "Transparent background");
                 }
+            }
+            if target != Target::Model && v.blur.is_on() {
+                note(ui, &format!("Camera blur is on: each frame is blended from {} pictures, so this takes longer. Change it in the View tab.", v.blur.samples));
             }
             slider(ui, "Mesh detail", &mut v.render_quality, 5.0..=300.0, 100.0, "%", "Roundness of curved shapes in the export");
 
@@ -175,7 +184,7 @@ impl App {
                 if f.needs_ffmpeg() {
                     ui.horizontal(|ui| {
                         if ui.button("Add music...").clicked()
-                            && let Some(p) = rfd::FileDialog::new().add_filter("Audio", &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]).pick_file()
+                            && let Some(p) = rfd::FileDialog::new().add_filter("Music", &super::music::FILES).pick_file()
                         {
                             v.audio_file = p.to_string_lossy().into_owned();
                         }
@@ -191,18 +200,19 @@ impl App {
             }
             ui.add_space(8.0);
             let busy = self.job.is_some();
-            let b = Button::new(RichText::new("Choose where to save...").strong().color(look().on_accent)).fill(look().accent).min_size(vec2(430.0, 32.0));
-            go = ui.add_enabled(!busy, b).on_disabled_hover_text("Another export is still running").clicked();
+            ui.horizontal(|ui| answer = buttons(ui, "Save...", !busy));
         });
-        self.export.open = open;
-        if go {
-            self.start_export();
+        match answer {
+            Some(true) => self.start_export(),
+            Some(false) => self.cancel_export(),
+            None if closed => self.cancel_export(),
+            None => {}
         }
     }
 
     fn start_export(&mut self) {
         let stem = self.path.as_ref().and_then(|p| p.file_stem()).map_or("animation".to_owned(), |s| s.to_string_lossy().into_owned());
-        let dialog = rfd::FileDialog::new();
+        let dialog = files(&self.settings.exports);
         self.project.sanitize();
         let format = match self.export.target {
             Target::Animation(f) => f,
@@ -230,7 +240,7 @@ impl App {
             dialog.add_filter(format.label(), &[format.extension()]).set_file_name(format!("{stem}.{}", format.extension())).save_file()
         };
         let Some(path) = path else { return };
-        self.keep_version();
+        self.keep(&self.project);
         let (start, end) = self.export.range.unwrap_or((0, timeline::total_frames(&self.project) - 1));
         let job = Job { project: self.project.clone(), format, path, start, end };
         self.job = Some(export::start(self.renderer.gpu.clone(), job));
@@ -244,7 +254,8 @@ impl App {
         if !picture {
             (options.width, options.height) = (16, 16);
         }
-        let stats = renderer.render(&self.project, &self.current_pose(), &options)?;
+        let pose = self.current_pose();
+        let stats = if picture { renderer.render_blurred(&self.project, &pose, &options, usize::MAX)? } else { renderer.render(&self.project, &pose, &options)? };
         if let Some(e) = stats.mesh_error {
             return Err(e);
         }

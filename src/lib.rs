@@ -2,18 +2,26 @@
 //! The desktop app (`ifs-animator`) and the command line renderer (`ifs-render`)
 //! are both thin layers over this crate.
 
+mod bvh;
+mod glow;
 pub mod equations;
 pub mod export;
 mod figures;
 pub mod flower;
+pub mod morph;
 pub mod motion;
 pub mod ifs;
+pub mod magnet;
 pub mod mesh;
 pub mod mesh_export;
+pub mod music;
+pub mod path;
 pub mod presets;
 pub mod project;
 pub mod recipe;
 pub mod render;
+mod scatter;
+mod tails;
 pub mod timeline;
 pub mod ui;
 pub mod worlds;

@@ -74,6 +74,82 @@ label_enum!(ShapeKind {
     Custom = "Imported Mesh",
 });
 
+impl ShapeKind {
+    /// Whether one can look right through it from its middle.
+    pub fn has_gaps(self) -> bool {
+        use ShapeKind::*;
+        matches!(self, Torus | Frame | Ring | TorusKnot | Spring | Mobius | Arch | Petal | Custom)
+    }
+}
+
+label_enum!(MusicPart {
+    Volume = "Volume",
+    Bass = "Bass",
+    Middle = "Middle",
+    Treble = "Treble",
+    Beat = "Beat",
+});
+
+label_enum!(PathWay {
+    Fly = "Fly",
+    Grow = "Grow",
+    Parade = "Parade",
+});
+
+label_enum!(PathFace {
+    Forward = "Forward",
+    Thread = "Thread",
+    Still = "Still",
+});
+
+label_enum!(PathCurve {
+    Circle = "Circle",
+    Eight = "Figure Eight",
+    Spiral = "Spiral",
+    Wave = "Wave",
+    Loop = "Loop",
+    Heart = "Heart",
+    Knot = "Knot",
+    Rose = "Rose",
+});
+
+label_enum!(
+    /// What light does at the surface of a form.
+    Look {
+        Plain = "Plain",
+        Mirror = "Mirror",
+        Glass = "Glass",
+    }
+);
+
+label_enum! {
+    /// What is seen of the ground.
+    GroundLook {
+        None = "None",
+        Shadows = "Shadows",
+        Stage = "Stage",
+    }
+}
+
+label_enum!(
+    /// What a magnet does to the copies of other objects.
+    Force {
+        None = "None",
+        Pull = "Pull",
+        Push = "Push",
+        Swirl = "Swirl",
+        Face = "Face",
+        Swell = "Swell",
+    }
+);
+
+label_enum!(ScatterWay {
+    Burst = "Burst",
+    Swirl = "Swirl",
+    Wind = "Wind",
+    Fall = "Fall",
+});
+
 label_enum!(FoldMode {
     None = "None",
     Mirror = "Mirror",
@@ -157,6 +233,28 @@ label_enum!(
         MoonPaths = "Moon trails",
         Strings = "Strings",
         Stars = "Star field",
+    }
+);
+
+label_enum!(
+    /// Which copies move first.
+    WaveOrder {
+        None = "Together",
+        Outward = "First to last",
+        Inward = "Last to first",
+        Middle = "From the middle",
+        Scattered = "Scattered",
+    }
+);
+
+label_enum!(
+    /// What a moving copy leaves behind.
+    TailStyle {
+        None = "None",
+        Tail = "Tail",
+        Path = "Path",
+        Strings = "Strings",
+        Echoes = "Echoes",
     }
 );
 
@@ -314,6 +412,246 @@ impl Default for Petal {
     }
 }
 
+/// What every copy of a form leaves behind as it moves.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tail {
+    pub style: TailStyle,
+    /// How long it stays visible. A Path stays for good.
+    pub seconds: f32,
+    pub width: f32,
+    /// Light of its own.
+    pub shine: f32,
+    /// How much it lights up what is near it.
+    pub light: f32,
+    /// The colours run along it, instead of each copy keeping its own.
+    pub rainbow: bool,
+}
+impl Tail {
+    pub fn gives_light(&self) -> bool {
+        self.style != TailStyle::None && self.light > 0.0
+    }
+}
+impl Default for Tail {
+    fn default() -> Self {
+        Self { style: TailStyle::None, seconds: 1.0, width: 1.0, shine: 0.8, light: 0.0, rainbow: false }
+    }
+}
+
+/// Lets the copies of a form move one after another instead of all at once.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wave {
+    pub order: WaveOrder,
+    /// Part of every move that passes before the last copy starts.
+    pub spread: f32,
+    /// Never wait for each other: the last copy is always `seconds` behind.
+    pub flows: bool,
+    pub seconds: f32,
+}
+impl Default for Wave {
+    fn default() -> Self {
+        Self { order: WaveOrder::None, spread: 0.6, flows: false, seconds: 1.0 }
+    }
+}
+
+/// Something that follows a part of the music.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub to: MusicPart,
+    /// How much, where 0 is off and 1 is a lot.
+    pub amount: f32,
+    /// Seconds in which it dies away.
+    pub fade: f32,
+}
+impl Default for Step {
+    fn default() -> Self {
+        Self::to(MusicPart::Beat)
+    }
+}
+impl Step {
+    pub fn to(to: MusicPart) -> Self {
+        Self { to, amount: 0.0, fade: 0.25 }
+    }
+}
+
+/// How an object dances to [`View::audio_file`]. All of it comes on top of the
+/// moves and dies away with the music.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dance {
+    /// The whole object swells. 1 doubles it.
+    pub size: Step,
+    /// Every copy swells where it is.
+    pub pulse: Step,
+    /// Copies come out with the music, and only a part stays without it.
+    pub grow: Step,
+    /// The copies move apart.
+    pub open: Step,
+    /// Every copy turns further from the last. 1 is 20 degrees.
+    pub curl: Step,
+    /// The whole object keeps turning, the faster the louder. 1 is a turn a second.
+    pub spin: Step,
+    /// Up, or away from what it grows on. 1 is its own height.
+    pub jump: Step,
+    /// Colours change. 1 is half way round the colour wheel.
+    pub hue: Step,
+    /// The copies burst into dust.
+    pub scatter: Step,
+    /// Seconds the music takes from the first copy to the last.
+    pub ripple: f32,
+}
+impl Default for Dance {
+    fn default() -> Self {
+        use MusicPart::*;
+        Self {
+            size: Step::to(Bass),
+            pulse: Step::to(Beat),
+            grow: Step::to(Volume),
+            open: Step::to(Bass),
+            curl: Step::to(Middle),
+            spin: Step::to(Volume),
+            jump: Step::to(Beat),
+            hue: Step::to(Treble),
+            scatter: Step::to(Beat),
+            ripple: 0.0,
+        }
+    }
+}
+impl Dance {
+    pub fn steps_mut(&mut self) -> [&mut Step; 9] {
+        [&mut self.size, &mut self.pulse, &mut self.grow, &mut self.open, &mut self.curl, &mut self.spin, &mut self.jump, &mut self.hue, &mut self.scatter]
+    }
+
+    pub fn is_on(&self) -> bool {
+        let mut all = *self;
+        all.steps_mut().iter().any(|s| s.amount != 0.0)
+    }
+}
+
+/// What the music does to the whole scene, and where in the song it begins.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Music {
+    /// Second of the song at which the animation starts.
+    pub start: f32,
+    /// Bright parts shine out.
+    pub glow: Step,
+    /// The camera moves in.
+    pub zoom: Step,
+}
+impl Default for Music {
+    fn default() -> Self {
+        Self { start: 0.0, glow: Step::to(MusicPart::Beat), zoom: Step::to(MusicPart::Bass) }
+    }
+}
+
+/// What the music adds to a [`Transform`] at one moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Beat {
+    pub size: f32,
+    pub pulse: f32,
+    pub jump: f32,
+}
+
+/// A curve a form travels on. How far it has come is [`Transform::travel`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Route {
+    /// Drawn in the scene, or from the spot the object grows on.
+    pub points: Vec<[f32; 3]>,
+    /// Leads back to its start, for as many rounds as wanted.
+    pub closed: bool,
+    pub by: PathWay,
+    pub face: PathFace,
+    /// Part of the way between one copy and the next in a parade.
+    pub gap: f32,
+}
+impl Default for Route {
+    fn default() -> Self {
+        Self { points: vec![], closed: false, by: PathWay::Fly, face: PathFace::Forward, gap: 0.03 }
+    }
+}
+
+/// How the copies of a form come apart. How far they have is
+/// [`Transform::scatter`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scatter {
+    pub way: ScatterWay,
+    /// How far the pieces go, compared with the size of the whole form.
+    pub reach: f32,
+    /// Size of the pieces once they are on their own.
+    pub grain: f32,
+}
+impl Default for Scatter {
+    fn default() -> Self {
+        Self { way: ScatterWay::Burst, reach: 0.6, grain: 0.9 }
+    }
+}
+
+/// How a form deals with light. The rest of its finish is shared by all forms.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Surface {
+    pub look: Look,
+    /// How much of the light a mirror gives back, or how clear glass is.
+    pub clear: f32,
+    /// How strongly its own colour dyes what is seen in it.
+    pub tint: f32,
+    /// How strongly glass bends light: 1 not at all, 1.5 window glass, 2.4 diamond.
+    pub bend: f32,
+    /// Rainbow edges, as glass bends every colour a little differently.
+    pub rainbow: f32,
+}
+impl Default for Surface {
+    fn default() -> Self {
+        Self { look: Look::Plain, clear: 0.9, tint: 0.4, bend: 1.45, rainbow: 0.0 }
+    }
+}
+
+/// The force an object has on the copies of others near it. A move can switch
+/// it on and off by [`Transform::rest`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Magnet {
+    pub does: Force,
+    /// 1 is all the way. Below 0 it does the opposite.
+    pub strength: f32,
+    /// How far from its surface it can be felt.
+    pub reach: f32,
+}
+impl Default for Magnet {
+    fn default() -> Self {
+        Self { does: Force::None, strength: 0.8, reach: 4.0 }
+    }
+}
+
+/// Softness of a real camera. Every picture is then put together from many.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Blur {
+    /// Part of each frame the shutter stays open. Film uses a half.
+    pub motion: f32,
+    /// Opening of the lens. What is out of focus gets soft.
+    pub lens: f32,
+    /// Sharp distance, where 1 is the point the camera looks at.
+    pub focus: f32,
+    /// Pictures per frame.
+    pub samples: i32,
+}
+impl Default for Blur {
+    fn default() -> Self {
+        Self { motion: 0.0, lens: 0.0, focus: 1.0, samples: 48 }
+    }
+}
+impl Blur {
+    pub fn is_on(&self) -> bool {
+        self.motion > 0.0 || self.lens > 0.0
+    }
+}
+
 /// Choices of the structures that move by themselves, Falling Pieces and Orbits.
 /// Objects with the same seed belong together.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -363,6 +701,13 @@ pub struct Shape {
     pub chance: Chance,
     /// Light of its own, for suns and lamps.
     pub shine: f32,
+    pub tail: Tail,
+    pub wave: Wave,
+    pub scatter: Scatter,
+    pub path: Route,
+    pub dance: Dance,
+    pub magnet: Magnet,
+    pub surface: Surface,
     /// How strongly it bends is [`Transform::warp`].
     pub warp: Warp,
     /// Bend at every step, so the curve itself is iterated.
@@ -392,6 +737,13 @@ impl Default for Shape {
             petal: Petal::default(),
             chance: Chance::default(),
             shine: 0.0,
+            tail: Tail::default(),
+            wave: Wave::default(),
+            scatter: Scatter::default(),
+            path: Route::default(),
+            dance: Dance::default(),
+            magnet: Magnet::default(),
+            surface: Surface::default(),
             warp: Warp::None,
             warp_each: false,
             warp_radius: 3.0,
@@ -421,6 +773,40 @@ pub fn default_lights() -> Vec<Light> {
     ]
 }
 
+/// The shadows that solid forms cast on each other and on the ground.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shadows {
+    pub on: bool,
+    /// 1 takes all light of a lamp away.
+    pub strength: f32,
+    /// How large the lamps are. 0 gives hard edges.
+    pub softness: f32,
+    /// How dark narrow places get, where little light comes in from anywhere.
+    pub corners: f32,
+}
+impl Default for Shadows {
+    fn default() -> Self {
+        Self { on: false, strength: 1.0, softness: 0.3, corners: 0.6 }
+    }
+}
+
+/// Something flat under the scene for shadows to fall on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ground {
+    pub seen: GroundLook,
+    pub height: f32,
+    /// How far from the middle it has faded away.
+    pub size: f32,
+    pub color: Rgb,
+}
+impl Default for Ground {
+    fn default() -> Self {
+        Self { seen: GroundLook::None, height: -2.5, size: 20.0, color: [150, 154, 166] }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Material {
@@ -448,6 +834,10 @@ pub struct Material {
     pub gloss: f32,
     pub rim: f32,
     pub glow: f32,
+    /// Light of a studio around the scene, seen only in mirrors and glass.
+    pub surroundings: f32,
+    pub shadows: Shadows,
+    pub ground: Ground,
     pub lights: Vec<Light>,
 }
 impl Default for Material {
@@ -474,6 +864,9 @@ impl Default for Material {
             gloss: 0.5,
             rim: 0.0,
             glow: 0.0,
+            surroundings: 0.6,
+            shadows: Shadows::default(),
+            ground: Ground::default(),
             lights: default_lights(),
         }
     }
@@ -512,6 +905,28 @@ pub struct Transform {
     pub raise: f32,
     /// Extra lift from one copy to the next. No copy goes past upright.
     pub raise_step: f32,
+    /// Turns the whole object, all copies together, in degrees about the axes of
+    /// the scene, or of the spot it grows on.
+    pub turn_x: f32,
+    pub turn_y: f32,
+    pub turn_z: f32,
+    /// How firmly an object that does not follow its parent still holds on to it:
+    /// 0 it has let go, 1 it follows. A move of -1 lets go slowly.
+    pub grip: f32,
+    /// How far the copies have come apart: 0 whole, 1 all dust. A move changes it
+    /// by 1 to scatter and by -1 to gather.
+    pub scatter: f32,
+    /// How much of its [`Magnet`] is switched off: 0 it works, 1 it rests.
+    pub rest: f32,
+    /// How far along its path it has come, where 1 is the whole way.
+    pub travel: f32,
+    /// The shape every copy melts into during this move. Only for moves.
+    pub becomes: Option<ShapeKind>,
+    /// How far along [`Project::forms_of`] it has come.
+    #[serde(skip)]
+    pub form: f32,
+    #[serde(skip)]
+    pub beat: Beat,
 }
 impl Default for Transform {
     fn default() -> Self {
@@ -534,6 +949,16 @@ impl Default for Transform {
             absent: 0.0,
             raise: 0.0,
             raise_step: 0.0,
+            turn_x: 0.0,
+            turn_y: 0.0,
+            turn_z: 0.0,
+            grip: 0.0,
+            scatter: 0.0,
+            rest: 0.0,
+            travel: 0.0,
+            becomes: None,
+            form: 0.0,
+            beat: Beat::default(),
         }
     }
 }
@@ -563,6 +988,16 @@ impl Transform {
             absent: (self.absent + step.absent).clamp(0.0, 1.0),
             raise: self.raise + step.raise,
             raise_step: self.raise_step + step.raise_step,
+            turn_x: self.turn_x + step.turn_x,
+            turn_y: self.turn_y + step.turn_y,
+            turn_z: self.turn_z + step.turn_z,
+            grip: (self.grip + step.grip).clamp(0.0, 1.0),
+            scatter: (self.scatter + step.scatter).clamp(0.0, 1.0),
+            rest: (self.rest + step.rest).clamp(0.0, 1.0),
+            travel: self.travel + step.travel,
+            becomes: None,
+            form: self.form + step.becomes.is_some() as u32 as f32,
+            beat: self.beat,
         }
     }
 
@@ -587,6 +1022,17 @@ impl Transform {
             absent: l(self.absent, o.absent),
             raise: l(self.raise, o.raise),
             raise_step: l(self.raise_step, o.raise_step),
+            turn_x: l(self.turn_x, o.turn_x),
+            turn_y: l(self.turn_y, o.turn_y),
+            turn_z: l(self.turn_z, o.turn_z),
+            grip: l(self.grip, o.grip),
+            scatter: l(self.scatter, o.scatter),
+            rest: l(self.rest, o.rest),
+            travel: l(self.travel, o.travel),
+            becomes: None,
+            // Swinging past the end would begin the next shape.
+            form: self.form + (o.form - self.form) * t.clamp(0.0, 1.0),
+            beat: self.beat,
         }
     }
 }
@@ -664,6 +1110,12 @@ pub struct Object {
     pub distance: f32,
     /// The object's own X axis points outward before this turn.
     pub turn: [f32; 3],
+    /// What it takes over from the copy it grows on, besides its place. Without
+    /// the turn it stays upright, without the size all are as big as the first,
+    /// and without the moves it stays where that copy was when it grew in.
+    pub takes_turn: bool,
+    pub takes_size: bool,
+    pub takes_moves: bool,
     /// Where an object without a parent stands.
     pub position: [f32; 3],
     pub own_colors: bool,
@@ -682,6 +1134,9 @@ impl Default for Object {
             size: 0.3,
             distance: 1.0,
             turn: [0.0; 3],
+            takes_turn: true,
+            takes_size: true,
+            takes_moves: true,
             position: [0.0; 3],
             own_colors: false,
             colors: [[54, 166, 255], [255, 191, 0], [255, 92, 138]],
@@ -727,6 +1182,7 @@ pub struct View {
     pub background_gradient: bool,
     pub background_top: Rgb,
     pub fog: f32,
+    pub blur: Blur,
     pub preview_quality: f32,
     pub render_quality: f32,
     pub supersample: bool,
@@ -749,6 +1205,7 @@ impl View {
             background_gradient: self.background_gradient,
             background_top: self.background_top,
             fog: self.fog,
+            blur: self.blur,
             preview_width: self.preview_width,
             preview_height: self.preview_height,
             transparent_export: self.transparent_export,
@@ -782,6 +1239,7 @@ impl Default for View {
             background_gradient: false,
             background_top: [40, 48, 66],
             fog: 0.0,
+            blur: Blur::default(),
             preview_quality: 100.0,
             render_quality: 100.0,
             supersample: true,
@@ -841,11 +1299,17 @@ pub struct Project {
     pub transform: Transform,
     /// The main form only carries other objects and is not drawn.
     pub hide_main: bool,
+    /// The main form was deleted. It stays hidden and is not listed anywhere.
+    pub no_main: bool,
     pub objects: Vec<Object>,
     pub animation: Animation,
     pub camera: Camera,
     pub view: View,
+    pub music: Music,
     pub keyframes: Keyframes,
+    /// In a scene frozen by [`Project::hold`], the [`Project::ties_of`] its objects.
+    #[serde(skip)]
+    pub held: Vec<Ties>,
 }
 impl Default for Project {
     fn default() -> Self {
@@ -855,13 +1319,25 @@ impl Default for Project {
             material: Material::default(),
             transform: Transform::base_default(),
             hide_main: false,
+            no_main: false,
             objects: vec![],
             animation: Animation::default(),
             camera: Camera::default(),
             view: View::default(),
+            music: Music::default(),
             keyframes: Keyframes::default(),
+            held: vec![],
         }
     }
+}
+
+/// What an object that does not follow its parent goes by instead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ties {
+    /// The state its parents are in for it.
+    pub seen: crate::timeline::Pose,
+    /// The state when it started to let go, whose first copy sets its size.
+    pub start: crate::timeline::Pose,
 }
 
 /// Overlay `src` on `dst`, keeping `dst` wherever `src` has the wrong JSON type.
@@ -959,13 +1435,31 @@ impl Project {
                 s.mesh_path = dir.join(&s.mesh_path).to_string_lossy().into_owned();
             }
         }
+        if let Some(dir) = path.parent() {
+            p.find_song(dir);
+        }
         Ok(p)
+    }
+
+    /// A song without a folder, or one that has moved along with the project.
+    pub fn find_song(&mut self, dir: &Path) {
+        let song = Path::new(&self.view.audio_file);
+        let beside = |name: &Path| Some(dir.join(name)).filter(|p| p.is_file());
+        if !self.view.audio_file.is_empty()
+            && let Some(found) = if song.is_relative() { beside(song) } else if song.is_file() { None } else { song.file_name().and_then(|n| beside(Path::new(n))) }
+        {
+            self.view.audio_file = found.to_string_lossy().into_owned();
+        }
     }
 
     // ---- Objects. Number 0 is the main form, n is `objects[n - 1]`. ----
 
     pub fn shape_of(&self, object: usize) -> &Shape {
         if object == 0 { &self.shape } else { &self.objects[object - 1].shape }
+    }
+
+    pub fn shape_mut(&mut self, object: usize) -> &mut Shape {
+        if object == 0 { &mut self.shape } else { &mut self.objects[object - 1].shape }
     }
 
     pub fn shapes_mut(&mut self) -> impl Iterator<Item = &mut Shape> {
@@ -983,6 +1477,42 @@ impl Project {
     /// Generations between an object and its oldest ancestor.
     pub fn level_of(&self, object: usize) -> usize {
         std::iter::successors(self.parent_of(object), |p| self.parent_of(*p)).count()
+    }
+
+    /// Whether a form itself ever comes apart.
+    pub fn scatters(&self, object: usize) -> bool {
+        let start = if object == 0 { &self.transform } else { &self.objects[object - 1].transform };
+        let step = |k: &Keyframe| if object == 0 { k.config.transform.scatter } else { k.config.objects.get(object - 1).map_or(0.0, |t| t.scatter) };
+        let burst = self.shape_of(object).dance.scatter.amount > 0.0 && !self.view.audio_file.is_empty();
+        burst || start.scatter > 0.0 || self.keyframes.items.iter().any(|k| step(k) != 0.0)
+    }
+
+    /// The form whose settings an object comes apart by: its own, or those of
+    /// what it grows on and moves with.
+    pub fn scattered_by(&self, object: usize) -> Option<usize> {
+        if self.scatters(object) {
+            return Some(object);
+        }
+        let on = self.parent_of(object)?;
+        if self.objects[object - 1].takes_moves { self.scattered_by(on) } else { None }
+    }
+
+    /// How far an object is along its path at the start, then what every move adds.
+    pub fn travels_mut(&mut self, object: usize) -> impl Iterator<Item = &mut f32> {
+        let start = if object == 0 { &mut self.transform } else { &mut self.objects[object - 1].transform };
+        let steps = self.keyframes.items.iter_mut().filter_map(move |k| if object == 0 { Some(&mut k.config.transform) } else { k.config.objects.get_mut(object - 1) });
+        std::iter::once(start).chain(steps).map(|t| &mut t.travel)
+    }
+
+    /// The shapes an object goes through, one for every move that melts it.
+    pub fn forms_of(&self, object: usize) -> Vec<ShapeKind> {
+        self.forms_before(object, self.keyframes.items.len())
+    }
+
+    /// The same up to where a move begins.
+    pub fn forms_before(&self, object: usize, index: usize) -> Vec<ShapeKind> {
+        let step = |k: &Keyframe| if object == 0 { k.config.transform.becomes } else { k.config.objects.get(object - 1).and_then(|t| t.becomes) };
+        std::iter::once(self.shape_of(object).kind).chain(self.keyframes.items[..index].iter().filter_map(step)).collect()
     }
 
     /// Exchange an object's shape and motion with the main form's, so anything
@@ -1041,11 +1571,15 @@ impl Project {
 
     /// Freeze the scene at a pose, dropping the animation.
     pub fn hold(&mut self, pose: &crate::timeline::Pose) {
+        self.held = (1..=self.objects.len()).map(|n| self.ties_of(n, pose.frame)).collect();
         self.transform = pose.transform;
         for (o, t) in self.objects.iter_mut().zip(&pose.objects) {
             o.transform = *t;
         }
         self.keyframes = Keyframes::default();
+        // Nothing moves any more.
+        self.view.audio_file.clear();
+        self.shapes_mut().for_each(|s| s.tail = Tail::default());
         self.sanitize();
     }
 
@@ -1064,16 +1598,21 @@ impl Project {
         let object = Object {
             parent: Some(on),
             visible: true,
+            // It follows the object, whatever that one follows.
+            takes_turn: true,
+            takes_size: true,
+            takes_moves: true,
             position: [0.0; 3],
             size: if base.parent.is_some() { base.size } else { Object::default().size },
-            shape: self.shape_of(on).clone(),
-            transform: Transform { hue: 0.0, absent: 0.0, ..transform },
+            shape: Shape { path: Route::default(), magnet: Magnet::default(), ..self.shape_of(on).clone() },
+            // The parent's hue and turn already reach what grows on it.
+            transform: Transform { hue: 0.0, absent: 0.0, grip: 0.0, scatter: 0.0, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..transform },
             ..base
         };
         let n = self.add_object(object);
         for k in &mut self.keyframes.items {
             let step = if on == 0 { k.config.transform } else { k.config.objects[on - 1] };
-            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, ..step };
+            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, grip: 0.0, scatter: 0.0, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..step };
         }
         loop {
             // Count at every pose, as copies may only be added by a later move.
@@ -1092,6 +1631,121 @@ impl Project {
             } else {
                 return n;
             }
+        }
+    }
+
+    /// Whether an object takes everything over from the one it grows on.
+    pub fn follows(&self, object: usize) -> bool {
+        let o = object.checked_sub(1).map(|i| &self.objects[i]);
+        o.is_none_or(|o| o.parent.is_none() || (o.takes_turn && o.takes_size && o.takes_moves))
+    }
+
+    /// Whether what is drawn depends on more than the pose: on what came before.
+    pub fn needs_history(&self) -> bool {
+        (0..=self.objects.len()).any(|n| !self.follows(n) || self.waves(n) || self.shape_of(n).tail.style != TailStyle::None)
+    }
+
+    /// Whether the copies of an object move one after another.
+    pub fn waves(&self, object: usize) -> bool {
+        let moves = |k: &Keyframe| if object == 0 { k.config.transform != Transform::default() } else { k.config.objects.get(object - 1).is_some_and(|t| *t != Transform::default()) };
+        self.shape_of(object).wave.order != WaveOrder::None && self.keyframes.items.iter().any(moves) || self.ripples(object)
+    }
+
+    /// Whether the music runs through the copies of an object one by one.
+    pub fn ripples(&self, object: usize) -> bool {
+        let d = &self.shape_of(object).dance;
+        d.ripple > 0.0 && d.is_on() && !self.view.audio_file.is_empty()
+    }
+
+    /// Whether anything follows the music.
+    pub fn dances(&self) -> bool {
+        let m = &self.music;
+        !self.view.audio_file.is_empty() && (m.glow.amount != 0.0 || m.zoom.amount != 0.0 || (0..=self.objects.len()).any(|n| self.shape_of(n).dance.is_on()))
+    }
+
+    /// Frozen in time by [`Project::hold`]?
+    fn is_held(&self, object: usize) -> Option<&Ties> {
+        self.held.get(object - 1)
+    }
+
+    /// What an object goes by where it does not follow its parent. The parents
+    /// slow down for it while it lets go, then stand still, and catch up again
+    /// if it takes hold later.
+    pub fn ties_of(&self, object: usize, frame: f32) -> Ties {
+        self.ties_by(object, frame, &crate::timeline::Clock::default())
+    }
+
+    /// The same for one that starts its moves later.
+    pub fn ties_by(&self, object: usize, frame: f32, clock: &crate::timeline::Clock) -> Ties {
+        use crate::timeline::{pose_between, segment_start};
+        if let Some(held) = self.is_held(object) {
+            return held.clone();
+        }
+        let (lets_go, returns) = self.grip_of(object);
+        // Not before everything it grows on has come.
+        let line = std::iter::successors(Some(object), |n| self.parent_of(*n));
+        let arrives = line.filter(|n| *n > 0).filter_map(|n| self.stay_of(n).0).max();
+        let first = segment_start(self, lets_go.max(arrives).unwrap_or(0)) as f32;
+        let start = pose_between(self, first);
+        let mut left = 0.0;
+        let mut seen = match lets_go {
+            Some(k) => {
+                let ((from, long), t) = (clock.window(self, k), clock.progress(self, k, frame));
+                if frame <= from {
+                    left = 1.0;
+                    frame
+                } else {
+                    from + long * (t - t * t * 0.5)
+                }
+            }
+            None if self.objects[object - 1].transform.grip > 0.5 => {
+                left = 1.0;
+                frame
+            }
+            None => first,
+        };
+        if let Some(m) = returns
+            && frame > clock.window(self, m).0
+        {
+            let t = clock.progress(self, m, frame);
+            let t = t * t * (3.0 - 2.0 * t);
+            let (from, long) = clock.window(self, m);
+            let end = from + long;
+            seen = if t < 1.0 { seen + (end - seen) * t } else { frame };
+            left = t;
+        }
+        let mut seen = pose_between(self, seen);
+        // A parent that has gone since is still there for this object.
+        if left < 1.0 {
+            let now = pose_between(self, frame);
+            seen.objects.iter_mut().zip(now.objects).for_each(|(t, n)| t.absent = n.absent * left);
+        }
+        let mut start = start;
+        start.objects.iter_mut().for_each(|t| t.absent = 0.0);
+        Ties { seen, start }
+    }
+
+    /// The moves during which an object lets go of its parent and takes hold again.
+    pub fn grip_of(&self, object: usize) -> (Option<usize>, Option<usize>) {
+        let i = object - 1;
+        let step = |k: &Keyframe| k.config.objects.get(i).map_or(0.0, |t| t.grip);
+        let items = &self.keyframes.items;
+        let lets_go = if self.objects[i].transform.grip > 0.5 { items.iter().position(|k| step(k) < 0.0) } else { None };
+        let held = self.objects[i].transform.grip > 0.5 && lets_go.is_none();
+        let from = lets_go.map_or(0, |l| l + 1);
+        let returns = if held { None } else { items[from..].iter().position(|k| step(k) > 0.0).map(|r| r + from) };
+        (lets_go, returns)
+    }
+
+    /// Let an object go slowly during one move, or be free from the start, and
+    /// take hold again during a later one.
+    pub fn set_grip(&mut self, object: usize, lets_go: Option<usize>, returns: Option<usize>) {
+        self.sanitize();
+        let i = object - 1;
+        let returns = returns.filter(|r| lets_go.is_none_or(|l| *r > l));
+        self.objects[i].transform.grip = if lets_go.is_some() { 1.0 } else { 0.0 };
+        for (n, k) in self.keyframes.items.iter_mut().enumerate() {
+            k.config.objects[i].grip = if lets_go == Some(n) { -1.0 } else if returns == Some(n) { 1.0 } else { 0.0 };
         }
     }
 
@@ -1120,6 +1774,7 @@ impl Project {
     /// Delete a move. Objects that arrived during it arrive in its neighbour.
     pub fn remove_move(&mut self, index: usize) {
         let stays: Vec<_> = (1..=self.objects.len()).map(|n| self.stay_of(n)).collect();
+        let grips: Vec<_> = (1..=self.objects.len()).map(|n| self.grip_of(n)).collect();
         self.keyframes.items.remove(index);
         let last = self.keyframes.items.len().saturating_sub(1);
         let earlier = |m: usize| if m > index { m - 1 } else { m };
@@ -1128,35 +1783,104 @@ impl Project {
                 self.set_stay(n + 1, arrives.map(|a| earlier(a).min(last)), leaves.filter(|l| *l != index).map(earlier));
             }
         }
+        for (n, (lets_go, returns)) in grips.into_iter().enumerate() {
+            if lets_go == Some(index) || returns == Some(index) {
+                self.set_grip(n + 1, lets_go.map(|l| earlier(l).min(last)), returns.filter(|r| *r != index).map(earlier));
+            }
+        }
     }
 
-    /// Remove an object and everything growing on it.
-    pub fn remove_object(&mut self, object: usize) {
-        if object == 0 {
-            return;
-        }
-        let mut new_number = vec![Some(0)];
+    /// The objects people see: all of them, without a deleted main form.
+    pub fn listed(&self) -> std::ops::RangeInclusive<usize> {
+        self.no_main as usize..=self.objects.len()
+    }
+
+    /// An object and everything growing on it, each directly followed by its own.
+    pub fn family(&self, object: usize) -> Vec<usize> {
+        let mut all = vec![object];
         for n in 1..=self.objects.len() {
-            let keep = n != object && self.parent_of(n).is_none_or(|p| new_number[p].is_some());
-            new_number.push(keep.then(|| new_number.iter().flatten().count()));
+            if self.parent_of(n) == Some(object) {
+                all.extend(self.family(n));
+            }
         }
-        let mut n = 0;
-        let mut kept = || {
-            n += 1;
-            new_number[n].is_some()
+        all
+    }
+
+    /// All objects in the order of the family tree.
+    pub fn tree(&self) -> Vec<usize> {
+        (0..=self.objects.len()).filter(|n| self.parent_of(*n).is_none()).flat_map(|n| self.family(n)).collect()
+    }
+
+    /// The levels an object grows on itself, outermost first: what grows on it
+    /// with the same form, what grows on that, and so on.
+    pub fn echoes(&self, object: usize) -> Vec<usize> {
+        let form = |n: usize| {
+            let s = self.shape_of(n);
+            (s.kind, s.structure, s.fold_mode, &s.mesh_path)
         };
-        self.objects.retain(|_| kept());
+        let next = |on: usize| (1..=self.objects.len()).find(|n| self.parent_of(*n) == Some(on) && form(*n) == form(on));
+        std::iter::successors(next(object), |n| next(*n)).collect()
+    }
+
+    /// Put the objects in this order, which starts with the main form, and drop
+    /// any that are left out. Returns the new number of each old one.
+    fn reorder(&mut self, order: &[usize]) -> Vec<Option<usize>> {
+        let mut new_number = vec![None; self.objects.len() + 1];
+        for (new, old) in order.iter().enumerate() {
+            new_number[*old] = Some(new);
+        }
+        for k in &mut self.keyframes.items {
+            let steps = &mut k.config.objects;
+            steps.resize(self.objects.len(), Transform::default());
+            *steps = order[1..].iter().map(|n| steps[n - 1]).collect();
+        }
+        self.objects = order[1..].iter().map(|n| self.objects[n - 1].clone()).collect();
         for o in &mut self.objects {
             o.parent = o.parent.and_then(|p| new_number[p]);
         }
-        for k in &mut self.keyframes.items {
-            let mut n = 0;
-            k.config.objects.retain(|_| {
-                n += 1;
-                new_number[n].is_some()
-            });
-        }
         self.sanitize();
+        new_number
+    }
+
+    /// Bring every object directly behind the one it grows on.
+    pub fn arrange(&mut self) -> Vec<Option<usize>> {
+        self.reorder(&self.tree())
+    }
+
+    /// Let an object, with all that grows on it, grow on another one or stand
+    /// alone. `None` if it would grow on itself.
+    pub fn regrow(&mut self, object: usize, on: Option<usize>) -> Option<Vec<Option<usize>>> {
+        if object == 0 || on.is_some_and(|p| self.family(object).contains(&p)) {
+            return None;
+        }
+        self.objects[object - 1].parent = on;
+        Some(self.arrange())
+    }
+
+    /// Whether anything would be left without this object.
+    pub fn can_remove(&self, object: usize) -> bool {
+        self.family(object).len() < self.listed().count()
+    }
+
+    /// Remove an object and everything growing on it. The last one stays.
+    pub fn remove_object(&mut self, object: usize) -> Vec<Option<usize>> {
+        let gone = if self.can_remove(object) { self.family(object) } else { vec![] };
+        if gone.contains(&0) {
+            // Its hue reaches the whole scene, so that part of it lives on.
+            let only_hue = |t: &Transform| Transform { hue: t.hue, ..Transform::default() };
+            (self.hide_main, self.no_main) = (true, true);
+            self.shape = Shape::default();
+            self.transform = Transform { iterations: 1.0, ..only_hue(&self.transform) };
+            for k in &mut self.keyframes.items {
+                k.config.transform = only_hue(&k.config.transform);
+            }
+        }
+        let order: Vec<usize> = (0..=self.objects.len()).filter(|n| *n == 0 || !gone.contains(n)).collect();
+        let mut new_number = self.reorder(&order);
+        if self.no_main {
+            new_number[0] = None;
+        }
+        new_number
     }
 
     pub fn to_json(&self) -> String {
@@ -1173,7 +1897,7 @@ impl Project {
                 s.mesh_path = rel.to_string_lossy().into_owned();
             }
         }
-        let tmp = path.with_extension("json.tmp");
+        let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, copy.to_json())
             .and_then(|_| std::fs::rename(&tmp, path))
             .map_err(|e| format!("{}: {e}", path.display()))
@@ -1185,6 +1909,16 @@ impl Project {
             *v = if v.is_finite() { v.clamp(lo, hi) } else { lo.max(0.0).min(hi) };
         }
         self.objects.truncate(MAX_OBJECTS);
+        c(&mut self.music.start, 0.0, 3600.0);
+        for step in [&mut self.music.glow, &mut self.music.zoom] {
+            c(&mut step.amount, -5.0, 5.0);
+            c(&mut step.fade, 0.02, 5.0);
+        }
+        if self.no_main {
+            // Something has to be there.
+            self.no_main = !self.objects.is_empty();
+            self.hide_main = self.no_main;
+        }
         for s in self.shapes_mut() {
             for v in [&mut s.size_x, &mut s.size_y, &mut s.size_z] {
                 c(v, 0.01, 50.0);
@@ -1211,6 +1945,28 @@ impl Project {
             c(&mut r.size, 0.05, 10.0);
             c(&mut r.trail, 1.0, 360.0);
             c(&mut s.shine, 0.0, 4.0);
+            c(&mut s.tail.seconds, 0.05, 60.0);
+            c(&mut s.tail.width, 0.05, 10.0);
+            c(&mut s.tail.shine, 0.0, 4.0);
+            c(&mut s.tail.light, 0.0, 10.0);
+            c(&mut s.wave.spread, 0.0, 0.95);
+            c(&mut s.wave.seconds, 0.0, 60.0);
+            c(&mut s.scatter.reach, 0.05, 10.0);
+            c(&mut s.scatter.grain, 0.05, 5.0);
+            c(&mut s.surface.clear, 0.0, 1.0);
+            c(&mut s.surface.tint, 0.0, 1.0);
+            c(&mut s.surface.bend, 1.0, 3.0);
+            c(&mut s.surface.rainbow, 0.0, 1.0);
+            c(&mut s.magnet.strength, -1.0, 1.0);
+            c(&mut s.magnet.reach, 0.05, 500.0);
+            c(&mut s.path.gap, 0.0, 0.5);
+            c(&mut s.dance.ripple, 0.0, 10.0);
+            for step in s.dance.steps_mut() {
+                c(&mut step.amount, -5.0, 5.0);
+                c(&mut step.fade, 0.02, 5.0);
+            }
+            s.path.points.truncate(200);
+            s.path.points.iter_mut().flatten().for_each(|v| c(v, -500.0, 500.0));
             s.maps.truncate(32);
             for m in &mut s.maps {
                 c(&mut m.scale, -2.0, 2.0);
@@ -1240,6 +1996,12 @@ impl Project {
         c(&mut m.gloss, 0.0, 1.0);
         c(&mut m.rim, 0.0, 4.0);
         c(&mut m.glow, 0.0, 2.0);
+        c(&mut m.surroundings, 0.0, 3.0);
+        c(&mut m.shadows.strength, 0.0, 1.0);
+        c(&mut m.shadows.softness, 0.0, 1.0);
+        c(&mut m.shadows.corners, 0.0, 1.0);
+        c(&mut m.ground.height, -500.0, 500.0);
+        c(&mut m.ground.size, 0.1, 1000.0);
         m.lights.truncate(4);
         while m.lights.len() < 4 {
             m.lights.push(default_lights()[m.lights.len()]);
@@ -1252,7 +2014,7 @@ impl Project {
             for v in [&mut t.scale_x, &mut t.scale_y, &mut t.scale_z] {
                 c(v, -5.0, 5.0);
             }
-            for v in [&mut t.rotate_x, &mut t.rotate_y, &mut t.rotate_z, &mut t.twist, &mut t.hue, &mut t.morph, &mut t.raise, &mut t.raise_step] {
+            for v in [&mut t.rotate_x, &mut t.rotate_y, &mut t.rotate_z, &mut t.twist, &mut t.hue, &mut t.morph, &mut t.raise, &mut t.raise_step, &mut t.turn_x, &mut t.turn_y, &mut t.turn_z] {
                 c(v, -36000.0, 36000.0);
             }
             for v in [&mut t.add_x, &mut t.add_y, &mut t.add_z] {
@@ -1263,6 +2025,14 @@ impl Project {
             let max = MAX_ITERATIONS as f32;
             c(&mut t.iterations, if step { -max } else { 1.0 }, max);
             c(&mut t.absent, if step { -1.0 } else { 0.0 }, 1.0);
+            c(&mut t.grip, if step { -1.0 } else { 0.0 }, 1.0);
+            c(&mut t.scatter, if step { -1.0 } else { 0.0 }, 1.0);
+            c(&mut t.rest, if step { -1.0 } else { 0.0 }, 1.0);
+            c(&mut t.travel, -100.0, 100.0);
+            t.form = 0.0;
+            if !step {
+                t.becomes = None;
+            }
         }
         transform(&mut self.transform, false);
         self.objects.iter_mut().for_each(|o| transform(&mut o.transform, false));
@@ -1300,6 +2070,10 @@ impl Project {
         c(&mut v.stereo_border_thickness, 0.1, 10.0);
         c(&mut v.stereo_outline_thickness, 0.1, 10.0);
         c(&mut v.fog, 0.0, 1.0);
+        c(&mut v.blur.motion, 0.0, 1.0);
+        c(&mut v.blur.lens, 0.0, 1.0);
+        c(&mut v.blur.focus, 0.05, 20.0);
+        v.blur.samples = v.blur.samples.clamp(4, 512);
         c(&mut v.preview_quality, 5.0, 300.0);
         c(&mut v.render_quality, 5.0, 300.0);
         c(&mut v.render_width, 16.0, 8192.0);
@@ -1453,10 +2227,82 @@ mod tests {
         assert_eq!(p.objects.len(), 2);
         assert_eq!((p.objects[0].parent, p.objects[1].parent), (None, Some(1)));
         assert!(p.keyframes.items.iter().all(|k| k.config.objects.len() == 2));
+        // Reading them back in the order of the tree changes nothing here.
+        let same = p.clone();
+        p.arrange();
+        assert_eq!(p, same);
         // A file that names a later or missing parent is repaired.
         p.objects[0].parent = Some(9);
         p.sanitize();
         assert_eq!(p.objects[0].parent, Some(0));
+    }
+
+    /// Object names, parents and motions in list order, by the marks of `marked`.
+    fn marks(p: &Project) -> Vec<(f32, Option<f32>, f32)> {
+        let mark = |n: usize| if n == 0 { 0.0 } else { p.objects[n - 1].side_count as f32 };
+        (1..=p.objects.len()).map(|n| (mark(n), p.parent_of(n).map(mark), p.keyframes.items[1].config.objects[n - 1].add_x)).collect()
+    }
+
+    /// Objects added as 2..: on the main form, alone, on 2, on 3, on 2.
+    fn marked() -> Project {
+        let mut p = Project::default();
+        p.keyframes.items = vec![Keyframe::default(); 2];
+        for (i, parent) in [Some(0), None, Some(1), Some(2), Some(1)].into_iter().enumerate() {
+            let n = p.add_object(Object { parent, side_count: i as i32 + 2, ..Object::default() });
+            p.keyframes.items[1].config.objects[n - 1].add_x = i as f32 + 2.0;
+        }
+        p
+    }
+
+    #[test]
+    fn grown_objects_sit_behind_their_parent_with_their_motion() {
+        let mut p = marked();
+        let copies = |p: &Project| {
+            let mut c = crate::ifs::requested_copies(p, &crate::timeline::state_before(p, 2));
+            c.sort();
+            c
+        };
+        let before = copies(&p);
+        assert_eq!(p.arrange(), [0, 1, 4, 2, 5, 3].map(Some));
+        assert_eq!(marks(&p), [(2.0, Some(0.0), 2.0), (4.0, Some(2.0), 4.0), (6.0, Some(2.0), 6.0), (3.0, None, 3.0), (5.0, Some(3.0), 5.0)]);
+        assert_eq!(copies(&p), before);
+        assert_eq!((p.family(1), p.tree()), (vec![1, 2, 3], (0..=5).collect()));
+        // A family moves together, but never onto itself.
+        assert!(p.regrow(1, Some(3)).is_none() && p.regrow(4, Some(4)).is_none());
+        p.regrow(1, Some(5)).unwrap();
+        assert_eq!(marks(&p), [(3.0, None, 3.0), (5.0, Some(3.0), 5.0), (2.0, Some(5.0), 2.0), (4.0, Some(2.0), 4.0), (6.0, Some(2.0), 6.0)]);
+        // Taking one away takes what grows on it, and nothing else.
+        p.remove_object(3);
+        assert_eq!(marks(&p), [(3.0, None, 3.0), (5.0, Some(3.0), 5.0)]);
+    }
+
+    #[test]
+    fn the_main_form_can_go_but_not_the_last_object() {
+        let mut p = marked();
+        p.transform.hue = 40.0;
+        assert_eq!(p.remove_object(0), [None, None, Some(1), None, Some(2), None]);
+        assert_eq!(marks(&p), [(3.0, None, 3.0), (5.0, Some(3.0), 5.0)]);
+        assert!(p.no_main && !p.is_visible(0) && p.transform.hue == 40.0);
+        assert_eq!((p.listed().collect::<Vec<_>>(), p.can_remove(1), p.can_remove(2)), (vec![1, 2], false, true));
+        assert_eq!(Project::from_json(&p.to_json()).unwrap(), p);
+        p.remove_object(1);
+        assert_eq!(p.objects.len(), 2);
+        // Alone, the main form stays too.
+        let mut p = Project::default();
+        p.remove_object(0);
+        assert_eq!(p, Project::default());
+    }
+
+    #[test]
+    fn levels_are_counted_along_the_same_form() {
+        let mut p = crate::presets::starter("Nautilus").unwrap();
+        for level in 0..3 {
+            assert_eq!(p.echoes(0).len(), level);
+            let deepest = p.echoes(0).last().copied().unwrap_or(0);
+            p.nest(deepest, 40_000);
+        }
+        p.add_object(Object { shape: Shape { kind: ShapeKind::Cone, ..Shape::default() }, ..Object::default() });
+        assert_eq!((p.echoes(0), p.echoes(2)), (vec![1, 2, 3], vec![3]));
     }
 
     #[test]

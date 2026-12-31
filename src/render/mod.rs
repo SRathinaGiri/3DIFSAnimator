@@ -1,19 +1,29 @@
 //! GPU renderer shared by the live preview, thumbnails and every exporter.
 
-use crate::ifs::{self, Instance, Instances};
+use crate::bvh::{self, Bounds, Node};
+use crate::glow;
+use crate::ifs::{self, Group, Instance, Instances, MeshLook};
 use crate::mesh::{self, Mesh};
+use crate::morph;
 use crate::project::*;
 use crate::timeline::Pose;
+use crate::{scatter, tails};
 use eframe::wgpu;
-use glam::{Mat4, Vec3, Vec4, vec3, vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 use rayon::prelude::*;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const NEAR: f32 = 0.01;
+/// Lets a blurred frame gather its light without rounding, where available.
+const PRECISE: wgpu::Features = wgpu::Features::FLOAT32_BLENDABLE.union(wgpu::Features::FLOAT32_FILTERABLE);
+/// The widest lens, compared with the camera's distance.
+const LENS: f32 = 0.06;
+/// Pictures of a blurred frame the graphics card may have waiting.
+const WAITING: usize = 3;
 const BLOOM_LEVELS: usize = 6;
 /// Above this, translucent faces are drawn unsorted instead of back to front.
 /// Above this many triangles each copy is drawn with fewer facets. With so many
@@ -24,6 +34,13 @@ const DETAIL_LEVELS: usize = 5;
 const MAX_SORTED_TRIANGLES: usize = 1_500_000;
 /// Largest multisampled target, to keep exports within ordinary GPU memory.
 const MAX_SCENE_PIXELS: u64 = 40_000_000;
+/// Pixels of mirrors and glass worked out in one go. Windows stops a graphics
+/// card that is busy with one thing for too long.
+const TILE: u32 = 512;
+/// The same where light has many mirrors or much glass to go through.
+const SMALL_TILE: u32 = 192;
+/// So many mirrors or glass bodies are many.
+const MANY_SHINY: usize = 300;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -36,6 +53,22 @@ struct SceneUniform {
     extra: [f32; 4],
     wire: [f32; 4],
     lights: [[[f32; 4]; 2]; 4],
+    up: [f32; 4],
+    below: [f32; 4],
+    above: [f32; 4],
+    casts: [f32; 4],
+    grain: [f32; 4],
+    ground: [f32; 4],
+    ground_color: [f32; 4],
+    trails: [f32; 4],
+}
+
+/// A copy as rays of light see it. See rays.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Traced {
+    into: [[f32; 4]; 3],
+    info: [u32; 4],
 }
 
 type Params = [[f32; 4]; 8];
@@ -47,6 +80,18 @@ enum Blend {
     Add,
 }
 
+/// What is drawn with rays of light.
+#[derive(Clone, Copy)]
+enum Traces {
+    /// Only how far away things are.
+    Depth,
+    /// Mirrors and glass.
+    Shiny,
+    /// Ordinary forms with shadows on them.
+    Shaded,
+    Ground,
+}
+
 /// Device handles and immutable pipelines, shared between renderers.
 pub struct Gpu {
     pub device: wgpu::Device,
@@ -54,12 +99,17 @@ pub struct Gpu {
     scene_layout: wgpu::BindGroupLayout,
     post_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    ray_layout: wgpu::BindGroupLayout,
+    /// See [`Traces`]. Each is made when first needed, as that takes the
+    /// graphics card a few seconds.
+    traces: [[OnceLock<wgpu::RenderPipeline>; 4]; 2],
     solid: [wgpu::RenderPipeline; 3],
     sorted: wgpu::RenderPipeline,
     edge: [wgpu::RenderPipeline; 3],
     floor: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
+    sum: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
     stereo: wgpu::RenderPipeline,
     blank: wgpu::TextureView,
@@ -75,6 +125,7 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
             max_buffer_size: have.max_buffer_size.min(1 << 30),
             ..wgpu::Limits::default()
         },
+        required_features: adapter.features() & PRECISE,
         // The default reserves hundreds of megabytes up front.
         memory_hints: wgpu::MemoryHints::MemoryUsage,
         ..Default::default()
@@ -95,6 +146,25 @@ impl Gpu {
         Ok(Self::new(device, queue))
     }
 
+    fn traces(&self, what: Traces, shadows: bool) -> &wgpu::RenderPipeline {
+        self.traces[shadows as usize][what as usize].get_or_init(|| {
+            let mut source = concat!(include_str!("scene.wgsl"), include_str!("rays.wgsl")).to_owned();
+            if !shadows {
+                // Much less for the graphics card to prepare.
+                source = source.replace("    all_shades(world, n, flat_n, lift, rays, corners, at);", "");
+            }
+            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rays"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+            let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&self.ray_layout)], immediate_size: 0 });
+            let (vs, fs, blend) = match what {
+                Traces::Depth => ("vs_shiny", "fs_nothing", Blend::Opaque),
+                Traces::Shiny => ("vs_shiny", "fs_shiny", Blend::Opaque),
+                Traces::Shaded => ("vs_shiny", "fs_shaded", Blend::Opaque),
+                Traces::Ground => ("vs_ground", "fs_ground", Blend::Alpha),
+            };
+            drawing(&self.device, &layout, &module, vs, fs, blend)
+        })
+    }
+
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Arc<Self> {
         use wgpu::*;
         let buffer = |binding, ty| BindGroupLayoutEntry {
@@ -107,6 +177,10 @@ impl Gpu {
         let scene_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("scene"),
             entries: &[buffer(0, BufferBindingType::Uniform), buffer(1, storage), buffer(2, storage), buffer(3, storage), buffer(4, storage)],
+        });
+        let ray_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("rays"),
+            entries: &[buffer(0, BufferBindingType::Uniform), buffer(1, storage), buffer(2, storage), buffer(5, storage), buffer(6, storage), buffer(7, storage), buffer(8, storage), buffer(9, storage)],
         });
         let texture = |binding| BindGroupLayoutEntry {
             binding,
@@ -147,41 +221,7 @@ impl Gpu {
         };
         let (scene_pl, post_pl) = (layout(&scene_layout), layout(&post_layout));
 
-        let draw = |vs: &str, fs: &str, blend: Blend| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(vs),
-                layout: Some(&scene_pl),
-                vertex: VertexState { module: &scene_shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(blend == Blend::Opaque),
-                    depth_compare: Some(CompareFunction::GreaterEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: MultisampleState { count: SAMPLES, ..Default::default() },
-                fragment: Some(FragmentState {
-                    module: &scene_shader,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState {
-                        format: HDR,
-                        blend: match blend {
-                            Blend::Opaque => None,
-                            Blend::Alpha => Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                            Blend::Add => {
-                                let add = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
-                                Some(BlendState { color: add, alpha: BlendComponent::OVER })
-                            }
-                        },
-                        write_mask: ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let draw = |vs: &str, fs: &str, blend: Blend| drawing(&device, &scene_pl, &scene_shader, vs, fs, blend);
         let screen = |fs: &str, format| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs),
@@ -196,9 +236,9 @@ impl Gpu {
                     compilation_options: Default::default(),
                     targets: &[Some(ColorTargetState {
                         format,
-                        blend: (fs == "fs_up").then_some(BlendState {
-                            color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
-                            alpha: BlendComponent::OVER,
+                        blend: matches!(fs, "fs_up" | "fs_sum").then_some({
+                            let add = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+                            BlendState { color: add, alpha: if fs == "fs_sum" { add } else { BlendComponent::OVER } }
                         }),
                         write_mask: ColorWrites::ALL,
                     })],
@@ -212,11 +252,53 @@ impl Gpu {
         let sorted = draw("vs_sorted", "fs_solid", Blend::Alpha);
         let edge = all.map(|b| draw("vs_edge", "fs_edge", b));
         let floor = draw("vs_floor", "fs_floor", Blend::Alpha);
-        let (down, up) = (screen("fs_down", HDR), screen("fs_up", HDR));
+        let (down, up, sum) = (screen("fs_down", HDR), screen("fs_up", HDR), screen("fs_sum", sum_format(&device)));
         let (finish, stereo) = (screen("fs_finish", OUT), screen("fs_stereo", OUT));
         let blank = target(&device, 1, 1, HDR, 1).create_view(&Default::default());
-        Arc::new(Self { device, queue, scene_layout, post_layout, sampler, solid, sorted, edge, floor, down, up, finish, stereo, blank })
+        Arc::new(Self { device, queue, scene_layout, post_layout, ray_layout, traces: Default::default(), sampler, solid, sorted, edge, floor, down, up, sum, finish, stereo, blank })
     }
+}
+
+/// A pipeline that draws the scene.
+fn drawing(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, vs: &str, fs: &str, blend: Blend) -> wgpu::RenderPipeline {
+    use wgpu::*;
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(vs),
+        layout: Some(layout),
+        vertex: VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
+        primitive: PrimitiveState::default(),
+        depth_stencil: Some(DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(blend == Blend::Opaque || vs == "vs_ground"),
+            depth_compare: Some(CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: MultisampleState { count: SAMPLES, ..Default::default() },
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some(fs),
+            compilation_options: Default::default(),
+            targets: &[Some(ColorTargetState {
+                format: HDR,
+                blend: match blend {
+                    Blend::Opaque => None,
+                    Blend::Alpha => Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    Blend::Add => {
+                        let add = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+                        Some(BlendState { color: add, alpha: BlendComponent::OVER })
+                    }
+                },
+                write_mask: if fs == "fs_nothing" { ColorWrites::empty() } else { ColorWrites::ALL },
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn sum_format(device: &wgpu::Device) -> wgpu::TextureFormat {
+    if device.features().contains(PRECISE) { wgpu::TextureFormat::Rgba32Float } else { HDR }
 }
 
 fn target(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat, samples: u32) -> wgpu::Texture {
@@ -264,6 +346,8 @@ struct Targets {
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
     resolve: wgpu::TextureView,
+    /// Where the pictures of a blurred frame are gathered, for each eye.
+    sums: Vec<wgpu::TextureView>,
     bloom: Vec<wgpu::TextureView>,
     eyes: [wgpu::Texture; 2],
     stereo: Option<wgpu::Texture>,
@@ -278,6 +362,8 @@ pub struct Options {
     pub quality: f32,
     pub supersample: bool,
     pub transparent: bool,
+    /// Follow light less far through many mirrors or much glass, to be quick.
+    pub draft: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -328,12 +414,12 @@ impl CameraFrame {
         self
     }
 
-    /// Infinite reverse-Z projection. `shift` moves the picture in NDC x.
-    pub fn view_proj(&self, aspect: f32, shift: f32) -> Mat4 {
+    /// Infinite reverse-Z projection. `shift` moves the picture in NDC.
+    pub fn view_proj(&self, aspect: f32, shift: Vec2) -> Mat4 {
         let f = 1.0 / self.tan_half;
         let row = |axis: Vec3, s: f32| (axis * s).extend(-axis.dot(self.eye) * s);
         let w = row(self.forward, 1.0);
-        Mat4::from_cols(row(self.right, f / aspect) + w * shift, row(self.up, f), vec4(0.0, 0.0, 0.0, NEAR), w).transpose()
+        Mat4::from_cols(row(self.right, f / aspect) + w * shift.x, row(self.up, f) + w * shift.y, vec4(0.0, 0.0, 0.0, NEAR), w).transpose()
     }
 
     /// Position in an image of the given size, with depth, if in front of the camera.
@@ -343,6 +429,48 @@ impl CameraFrame {
         let focal = height * 0.5 / self.tan_half;
         (z > NEAR).then(|| (width * 0.5 + d.dot(self.right) * focal / z, height * 0.5 - d.dot(self.up) * focal / z, z))
     }
+}
+
+/// One of the pictures that make up a frame.
+struct Sample {
+    pose: Pose,
+    /// Where on the lens the light comes in, in world units.
+    lens: Vec2,
+    /// Shift within a pixel, which smooths edges.
+    within: Vec2,
+}
+
+/// The pictures of a blurred frame, the one at the given moment last.
+fn samples(p: &Project, pose: &Pose, count: usize) -> Vec<Sample> {
+    let b = &p.view.blur;
+    // Evenly spread numbers that go through no pattern together.
+    let spread = |i: usize, base: usize| {
+        let (mut i, mut f, mut r) = (i, 1.0, 0.0);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r
+    };
+    let last = crate::timeline::total_frames(p) as f32 - if p.animation.seamless_loop { 0.0 } else { 1.0 };
+    // A view that is not the animation's own stays where it is.
+    let own = crate::timeline::pose_between(p, pose.frame).camera == pose.camera;
+    (0..count)
+        .rev()
+        .map(|i| {
+            // The shutter opens at the frame and closes before the next one, so
+            // nothing is mixed across the ends of a loop.
+            let frame = (pose.frame + b.motion * i as f32 / count as f32).min(last.max(pose.frame));
+            let mut then = if frame == pose.frame { pose.clone() } else { crate::timeline::pose_between(p, frame) };
+            if !own {
+                then.camera = pose.camera;
+            }
+            let (r, a) = (spread(i, 2).sqrt(), spread(i, 3) * std::f32::consts::TAU);
+            let lens = vec2(a.cos(), a.sin()) * r * b.lens * LENS * pose.camera.distance;
+            Sample { pose: then, lens, within: vec2(spread(i, 5), spread(i, 7)) - 0.5 }
+        })
+        .collect()
 }
 
 /// Window shift in percent that puts the camera target on the screen plane.
@@ -421,6 +549,9 @@ pub fn output_size(v: &View, w: u32, h: u32) -> (u32, u32) {
 
 /// One object's mesh.
 struct Slot {
+    look: MeshLook,
+    /// The detail asked for, if it melts.
+    melting: usize,
     shape: Shape,
     quality: f32,
     /// The mesh at decreasing detail, built on demand. `level` is in use.
@@ -440,7 +571,8 @@ impl Slot {
             let cube = Shape { kind: ShapeKind::Cube, ..shape.clone() };
             mesh::build(&cube, 100.0).expect("the cube always builds")
         });
-        Self { shape: shape.clone(), quality, meshes: vec![mesh], level: 0, error, first_vertex: 0, first_edge: 0 }
+        let look = MeshLook { object: 0, kind: shape.kind, into: None, broken: false };
+        Self { look, melting: 0, shape: shape.clone(), quality, meshes: vec![mesh], level: 0, error, first_vertex: 0, first_edge: 0 }
     }
 
     fn fits(&self, shape: &Shape, quality: f32) -> bool {
@@ -452,6 +584,12 @@ impl Slot {
             && (s.vertices, s.faces, s.smooth) == (shape.vertices, shape.faces, shape.smooth)
             && (s.kind != ShapeKind::JuliaSolid || s.julia_c == shape.julia_c)
             && (s.kind != ShapeKind::Petal || Petal { marking_color: [0; 3], ..s.petal } == Petal { marking_color: [0; 3], ..shape.petal })
+    }
+
+    /// One in small pieces, or that melts from a mesh into another.
+    fn melting(look: MeshLook, shape: &Shape, quality: f32, from: &Mesh, to: Option<&Mesh>, triangles: usize) -> Self {
+        let mesh = to.map_or_else(|| morph::broken(from, triangles), |to| morph::towards(from, to, triangles));
+        Self { look, melting: triangles, shape: shape.clone(), quality, meshes: vec![mesh], level: 0, error: None, first_vertex: 0, first_edge: 0 }
     }
 
     fn triangles(&self, level: usize) -> usize {
@@ -485,6 +623,10 @@ struct BuiltKey {
     objects: Vec<Object>,
     hide_main: bool,
     material: Material,
+    /// Everything that moves, where the past matters.
+    history: Option<(Transform, Keyframes, Animation)>,
+    /// The shapes each object goes through.
+    forms: Vec<Vec<ShapeKind>>,
     pose: Pose,
 }
 
@@ -495,9 +637,28 @@ pub struct Renderer {
     vertices: GrowBuffer,
     edges: GrowBuffer,
     order: GrowBuffer,
+    /// Boxes around copies, boxes around triangles, the copies, the triangles.
+    rays: [GrowBuffer; 4],
+    /// The light of trails, and how many lamps and branches there are.
+    glows: GrowBuffer,
+    glowing: usize,
+    /// The boxes of every mesh, and where they start for each slot: first those
+    /// of its own shape, then how much further on those it melts into are.
+    boxes: Vec<Node>,
+    roots: Vec<(u32, u32)>,
+    /// All positions, for the boxes.
+    corners: Vec<Vec3>,
+    /// Whether the boxes fit the copies placed last.
+    traced: bool,
+    /// How large all of them are together, and whether none lets light through.
+    traced_size: f32,
+    traced_solid: bool,
+    /// Whether the last picture had shadows.
+    casts: bool,
     targets: Option<Targets>,
     /// One per object, the main form first.
     slots: Vec<Slot>,
+    /// For every triangle in the buffer, those of melted shapes included.
     centroids: Vec<Vec3>,
     built: Instances,
     built_key: Option<BuiltKey>,
@@ -514,6 +675,16 @@ impl Renderer {
             vertices: storage(),
             edges: storage(),
             order: storage(),
+            rays: [storage(), storage(), storage(), storage()],
+            glows: storage(),
+            glowing: 0,
+            boxes: vec![],
+            roots: vec![],
+            corners: vec![],
+            traced: false,
+            traced_size: 1.0,
+            traced_solid: false,
+            casts: false,
             targets: None,
             slots: vec![],
             centroids: vec![],
@@ -531,7 +702,7 @@ impl Renderer {
 
     /// The mesh and copies of every visible object.
     pub fn parts(&self) -> Vec<(&Mesh, &[Instance])> {
-        self.built.groups.iter().map(|g| (self.slots[g.object].mesh(), &self.built.list[g.start..g.end])).collect()
+        self.built.groups.iter().map(|g| (self.slots[g.mesh].mesh(), &self.built.list[g.start..g.end])).collect()
     }
 
     /// Everything placed in the most recent frame.
@@ -540,10 +711,16 @@ impl Renderer {
     }
 
     fn update_meshes(&mut self, p: &Project, quality: f32, copies: &[usize]) {
-        let mut changed = self.slots.len() != copies.len();
-        self.slots.truncate(copies.len());
+        // After the objects comes what tails are made of.
+        let objects = copies.len();
+        let mut copies: Vec<usize> = copies.iter().enumerate().map(|(n, c)| c * tails::echo_factor(p.shape_of(n))).collect();
+        let thread = tails::thread();
+        copies.push(0);
+        let looks = ifs::looks(p);
+        let mut changed = self.slots.len() != looks.len();
+        self.slots.truncate(looks.len());
         for n in 0..copies.len() {
-            let shape = p.shape_of(n);
+            let shape = if n < objects { p.shape_of(n) } else { &thread };
             if self.slots.get(n).is_none_or(|s| !s.fits(shape, quality)) {
                 let slot = Slot::new(shape, quality);
                 if n < self.slots.len() { self.slots[n] = slot } else { self.slots.push(slot) }
@@ -554,11 +731,11 @@ impl Renderer {
         // Asking for finer meshes raises the target along with it.
         let target = (COMFORTABLE_TRIANGLES as f32 * (quality / 100.0).max(1.0)).min(ifs::MAX_TRIANGLES as f32) as usize;
         let mut levels = vec![0; copies.len()];
-        let mut open: Vec<usize> = (0..copies.len()).filter(|n| p.is_visible(*n)).collect();
+        let mut open: Vec<usize> = (0..objects).filter(|n| p.is_visible(*n)).collect();
         let copies: Vec<usize> = copies.iter().map(|c| (*c).min(ifs::MAX_INSTANCES)).collect();
         loop {
             let cost = |n: usize, levels: &[usize]| copies[n] * self.slots[n].triangles(levels[n]);
-            let total: usize = (0..copies.len()).filter(|n| p.is_visible(*n)).map(|n| cost(n, &levels)).sum();
+            let total: usize = (0..objects).filter(|n| p.is_visible(*n)).map(|n| cost(n, &levels)).sum();
             // Simplify whatever costs most.
             let Some(most) = open.iter().copied().max_by_key(|n| cost(*n, &levels)).filter(|_| total > target) else { break };
             if self.slots[most].can_simplify(levels[most]) {
@@ -571,6 +748,51 @@ impl Renderer {
             changed |= slot.level != level;
             slot.level = level;
         }
+        // Then the shapes that objects melt into, and last what is in between.
+        let extra = |slot: Option<&Slot>, shape: &Shape, look: MeshLook, detail: usize| slot.is_none_or(|s| s.look != look || s.melting != detail || !s.fits(shape, quality));
+        let (still, between): (Vec<usize>, Vec<usize>) = (objects + 1..looks.len()).partition(|i| looks[*i].into.is_none() && !looks[*i].broken);
+        let mut made: Vec<(usize, Slot)> = Vec::new();
+        let mut old: Vec<Option<Slot>> = self.slots.drain((objects + 1).min(self.slots.len())..).map(Some).collect();
+        old.resize_with(looks.len() - objects - 1, || None);
+        for i in still {
+            let look = looks[i];
+            let shape = Shape { kind: look.kind, ..p.shape_of(look.object).clone() };
+            let slot = &mut old[i - objects - 1];
+            let mut slot = if extra(slot.as_ref(), &shape, look, 0) {
+                changed = true;
+                Slot { look, ..Slot::new(&shape, quality) }
+            } else {
+                slot.take().expect("it was just looked at")
+            };
+            let mut level = 0;
+            while copies[look.object] * slot.triangles(level) > target && slot.can_simplify(level) {
+                level += 1;
+            }
+            changed |= slot.level != level;
+            slot.level = level;
+            made.push((i, slot));
+        }
+        let fresh = changed;
+        for i in between {
+            let look = looks[i];
+            let shape = Shape { kind: look.kind, ..p.shape_of(look.object).clone() };
+            // In steps, or every new copy would make the meshes anew.
+            let detail = (target / copies[look.object].max(1)).clamp(256, if look.broken { 4096 } else { 16384 }).next_power_of_two();
+            let slot = &mut old[i - objects - 1];
+            let slot = if fresh || extra(slot.as_ref(), &shape, look, detail) {
+                changed = true;
+                let find = |kind: ShapeKind| {
+                    let own = &self.slots[look.object];
+                    if own.shape.kind == kind { own.mesh() } else { made.iter().find(|(k, _)| looks[*k] == MeshLook { kind, into: None, broken: false, ..look }).expect("both ends are there").1.mesh() }
+                };
+                Slot::melting(look, &shape, quality, find(look.kind), look.into.map(find), detail)
+            } else {
+                slot.take().expect("it was just looked at")
+            };
+            made.push((i, slot));
+        }
+        made.sort_by_key(|m| m.0);
+        self.slots.extend(made.into_iter().map(|m| m.1));
         if !changed {
             return;
         }
@@ -578,45 +800,151 @@ impl Renderer {
         let (mut vertices, mut edges) = (Vec::new(), Vec::new());
         for slot in &mut self.slots {
             (slot.first_vertex, slot.first_edge) = (vertices.len() as u32, edges.len() as u32);
-            vertices.extend_from_slice(&slot.meshes[slot.level].vertices);
-            edges.extend_from_slice(&slot.meshes[slot.level].edges);
+            let mesh = &slot.meshes[slot.level];
+            // Each finds its target this much further on.
+            let (v, e) = (mesh.target.len() as f32, mesh.edge_target.len() as f32);
+            vertices.extend(mesh.vertices.iter().map(|a| mesh::Vertex { pos: [a.pos[0], a.pos[1], a.pos[2], v], ..*a }));
+            vertices.extend_from_slice(&mesh.target);
+            edges.extend(mesh.edges.iter().map(|[a, b]| [[a[0], a[1], a[2], e], *b]));
+            edges.extend_from_slice(&mesh.edge_target);
         }
         let at = |v: &mesh::Vertex| Vec3::from_slice(&v.pos[..3]);
         self.centroids = vertices.chunks(3).map(|t| (at(&t[0]) + at(&t[1]) + at(&t[2])) / 3.0).collect();
+        self.corners = vertices.iter().map(at).collect();
+        self.roots.clear();
         self.vertices.write(&self.gpu, bytemuck::cast_slice(&vertices));
         self.edges.write(&self.gpu, bytemuck::cast_slice(&edges));
         self.built_key = None;
     }
 
-    fn update_instances(&mut self, p: &Project, pose: &Pose) {
+    /// True if anything was placed anew.
+    fn update_instances(&mut self, p: &Project, pose: &Pose) -> bool {
         // The camera does not affect instances, so orbiting costs nothing here.
         let mut pose = pose.clone();
         pose.camera = Camera::default();
-        if p.material.gradient_cycles == 0.0 {
+        if p.material.gradient_cycles == 0.0 && !(0..=p.objects.len()).any(|n| p.scatters(n)) {
             pose.progress = 0.0;
         }
-        let key = BuiltKey { shape: p.shape.clone(), objects: p.objects.clone(), hide_main: p.hide_main, material: p.material.clone(), pose };
-        if self.built_key.as_ref() == Some(&key) {
-            return;
+        let history = p.needs_history().then(|| (p.transform, p.keyframes.clone(), p.animation.clone()));
+        if history.is_none() {
+            pose.frame = 0.0;
         }
-        let triangles: Vec<usize> = self.slots.iter().map(|s| s.mesh().triangle_count()).collect();
+        let key = BuiltKey { shape: p.shape.clone(), objects: p.objects.clone(), hide_main: p.hide_main, material: Material { shadows: Shadows::default(), ground: Ground::default(), ..p.material.clone() }, history, forms: (0..=p.objects.len()).map(|n| p.forms_of(n)).collect(), pose };
+        if self.built_key.as_ref() == Some(&key) {
+            return false;
+        }
+        let mut triangles: Vec<usize> = self.slots.iter().take(p.objects.len() + 1).map(|s| s.mesh().triangle_count()).collect();
+        for s in self.slots.iter().skip(p.objects.len() + 2) {
+            let t = &mut triangles[s.look.object];
+            *t = (*t).max(s.mesh().triangle_count());
+        }
         self.built = ifs::build(p, &key.pose, &triangles);
         self.instances.write(&self.gpu, bytemuck::cast_slice(&self.built.list));
+        let glows = glow::gather(p, &self.built);
+        self.glows.write(&self.gpu, bytemuck::cast_slice(&glows));
+        self.glowing = glows.len();
         self.built_key = Some(key);
+        self.traced = false;
+        true
+    }
+
+    /// Whether a group is a mirror or glass.
+    fn shines(&self, g: &Group) -> bool {
+        g.end > g.start && self.built.list[g.start].surface[0] >= 2.0
+    }
+
+    fn shiny_copies(&self) -> usize {
+        self.built.groups.iter().filter(|g| self.shines(g)).map(|g| g.end - g.start).sum()
+    }
+
+    /// Whether a draft would be much quicker than the real picture.
+    pub fn is_slow(&self) -> bool {
+        self.shiny_copies() > MANY_SHINY || (self.casts && self.built.list.len() > 3000)
+    }
+
+    /// Sort everything into boxes, for mirrors and glass to look at.
+    fn trace(&mut self) {
+        if self.roots.is_empty() {
+            self.boxes.clear();
+            let mut all: Vec<u32> = Vec::new();
+            for s in &self.slots {
+                let (first, mesh) = (s.first_vertex as usize, s.mesh());
+                let count = mesh.vertices.len();
+                let around = |from: usize| -> Vec<Bounds> { self.corners[from..from + count].par_chunks(3).map(|t| Bounds::of(t.iter().copied())).collect() };
+                let own = around(first);
+                let (mut nodes, order) = bvh::build(&own, 2);
+                let root = self.boxes.len() as u32;
+                let melts = !mesh.target.is_empty();
+                let then = if melts { bvh::refit(&nodes, &order, &around(first + count)) } else { vec![] };
+                let far = nodes.len() as u32;
+                // Leaves count from the start of their list, the rest from the start of all boxes.
+                nodes.iter_mut().for_each(|n| n.a += if n.b > 0 { all.len() as u32 } else { root });
+                self.boxes.extend(nodes);
+                self.boxes.extend(then);
+                self.roots.push((root, if melts { far } else { 0 }));
+                all.extend(order.iter().map(|i| first as u32 / 3 + i));
+            }
+            self.rays[1].write(&self.gpu, bytemuck::cast_slice(&self.boxes));
+            self.rays[3].write(&self.gpu, bytemuck::cast_slice(&all));
+            self.traced = false;
+        }
+        if self.traced {
+            return;
+        }
+        let mut found: Vec<(Bounds, Traced)> = Vec::with_capacity(self.built.list.len());
+        for g in &self.built.groups {
+            let (root, far) = self.roots[g.mesh];
+            let of = |i: u32| (Vec3::from(self.boxes[i as usize].low), Vec3::from(self.boxes[i as usize].high));
+            let (own, then) = (of(root), of(root + far));
+            found.par_extend(self.built.list[g.start..g.end].par_iter().enumerate().filter_map(|(i, inst)| {
+                let [x, y, z] = inst.rows.map(Vec4::from);
+                let mut m = Mat4::from_cols(x, y, z, Vec4::W).transpose();
+                // Dust is too fine to be seen here, so the copy fades with it.
+                let whole = 1.0 - inst.burst[0];
+                let (low, high) = (own.0.lerp(then.0, inst.accent[3]), own.1.lerp(then.1, inst.accent[3]));
+                if whole < 1.0 {
+                    let c = (low + high) * 0.5;
+                    m = m * Mat4::from_translation(c) * Mat4::from_scale(Vec3::splat(whole.max(0.0))) * Mat4::from_translation(-c);
+                }
+                let into = glam::DMat4::from_cols_array(&m.to_cols_array().map(f64::from)).inverse().transpose();
+                let into = [into.x_axis, into.y_axis, into.z_axis].map(|r| r.as_vec4());
+                if !into.iter().all(|r| r.is_finite()) {
+                    return None;
+                }
+                let corner = |k: usize| vec3([low.x, high.x][k & 1], [low.y, high.y][k >> 1 & 1], [low.z, high.z][k >> 2]);
+                let around = Bounds::of((0..8).map(|k| m.transform_point3(corner(k))));
+                Some((around, Traced { into: into.map(|r| r.to_array()), info: [root, (g.start + i) as u32, far, (inst.surface[0] < 0.0) as u32] }))
+            }).collect::<Vec<_>>());
+        }
+        let boxes: Vec<Bounds> = found.par_iter().map(|f| f.0).collect();
+        let (nodes, order) = bvh::build(&boxes, 1);
+        let sorted: Vec<Traced> = order.par_iter().map(|i| found[*i as usize].1).collect();
+        self.rays[0].write(&self.gpu, bytemuck::cast_slice(&nodes));
+        self.rays[2].write(&self.gpu, bytemuck::cast_slice(&sorted));
+        self.traced_size = nodes.first().map_or(1.0, |n| (Vec3::from(n.high) - Vec3::from(n.low)).length()).clamp(0.01, 1e4);
+        self.traced_solid = self.built.list.par_iter().all(|i| i.surface[0] < 0.0 || (i.color[3] > 0.995 && i.surface[0] < 4.0));
+        self.traced = true;
     }
 
     /// Fill the order buffer with every triangle, farthest first.
     fn sort_triangles(&mut self, cam: &CameraFrame) -> u32 {
         let mut keys: Vec<(f32, u32, u32)> = Vec::new();
         let f = cam.forward;
-        for g in &self.built.groups {
-            let slot = &self.slots[g.object];
+        for g in self.built.groups.iter().filter(|g| !self.shines(g)) {
+            let slot = &self.slots[g.mesh];
             let first = slot.first_vertex as usize / 3;
-            let centroids = &self.centroids[first..first + slot.mesh().triangle_count()];
+            let count = slot.mesh().triangle_count();
+            let centroids = &self.centroids[first..first + count];
+            let melted = if slot.mesh().target.is_empty() { centroids } else { &self.centroids[first + count..first + 2 * count] };
             keys.par_extend(self.built.list[g.start..g.end].par_iter().enumerate().flat_map_iter(|(i, inst)| {
                 let [x, y, z] = inst.rows.map(Vec4::from);
                 let axis = x * f.x + y * f.y + z * f.z;
-                centroids.iter().enumerate().map(move |(t, c)| (axis.dot(c.extend(1.0)), (g.start + i) as u32, (first + t) as u32))
+                centroids.iter().zip(melted).enumerate().map(move |(t, (c, m))| {
+                    let c = c.lerp(*m, inst.accent[3]).extend(1.0);
+                    let far = axis.dot(c);
+                    let far = if inst.burst[0] > 0.0 { far + scatter::flight(inst, Vec3::new(x.dot(c), y.dot(c), z.dot(c)), (first + t) as u32).shift.dot(f) } else { far };
+                    (far, (g.start + i) as u32, (first + t) as u32)
+                })
             }));
         }
         keys.par_sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
@@ -625,12 +953,13 @@ impl Renderer {
         order.len() as u32
     }
 
-    fn update_targets(&mut self, eye: (u32, u32), scale: u32, out: Option<(u32, u32)>, bloom: bool) {
+    fn update_targets(&mut self, eye: (u32, u32), scale: u32, out: Option<(u32, u32)>, bloom: bool, sums: usize) {
         let out_size = out.unwrap_or(eye);
         if let Some(t) = &self.targets
             && (t.eye, t.scale, t.out) == (eye, scale, out_size)
             && t.stereo.is_some() == out.is_some()
             && (!bloom || !t.bloom.is_empty())
+            && t.sums.len() == sums
         {
             return;
         }
@@ -652,6 +981,7 @@ impl Renderer {
             color: view(target(d, w, h, HDR, SAMPLES)),
             depth: view(target(d, w, h, DEPTH, SAMPLES)),
             resolve: view(target(d, w, h, HDR, 1)),
+            sums: (0..sums).map(|_| view(target(d, w, h, sum_format(d), 1))).collect(),
             bloom: levels,
             eyes: [target(d, eye.0, eye.1, OUT, 1), target(d, if out.is_some() { eye.0 } else { 1 }, if out.is_some() { eye.1 } else { 1 }, OUT, 1)],
             stereo: out.map(|(w, h)| target(d, w, h, OUT, 1)),
@@ -704,6 +1034,22 @@ impl Renderer {
 
     /// Render a frame into [`Self::output`].
     pub fn render(&mut self, p: &Project, pose: &Pose, o: &Options) -> Result<Stats, String> {
+        self.expose(p, &[Sample { pose: pose.clone(), lens: Vec2::ZERO, within: Vec2::ZERO }], o)
+    }
+
+    /// The same with the blur the project asks for, from at most so many pictures.
+    pub fn render_blurred(&mut self, p: &Project, pose: &Pose, o: &Options, most: usize) -> Result<Stats, String> {
+        if !p.view.blur.is_on() {
+            return self.render(p, pose, o);
+        }
+        self.expose(p, &samples(p, pose, (p.view.blur.samples.max(2) as usize).min(most.max(2))), o)
+    }
+
+    /// Put one frame together from all its pictures. The last one is what
+    /// [`Self::placed`] and [`Self::parts`] then give.
+    fn expose(&mut self, p: &Project, samples: &[Sample], o: &Options) -> Result<Stats, String> {
+        let pose = &samples.last().expect("at least one picture").pose;
+        let blurred = samples.len() > 1;
         let (w, h) = (o.width.max(1), o.height.max(1));
         let max = self.gpu.device.limits().max_texture_dimension_2d;
         let stereo = p.view.mode.is_stereo();
@@ -712,50 +1058,88 @@ impl Renderer {
             return Err(format!("a {}x{} picture exceeds this graphics card's limit of {max} pixels per side", layout.out.0, layout.out.1));
         }
         let fits = w.max(h) * 2 <= max && w as u64 * h as u64 * 4 <= MAX_SCENE_PIXELS;
-        let scale = if o.supersample && fits { 2 } else { 1 };
+        let scale = if o.supersample && fits && samples.len() < 8 { 2 } else { 1 };
 
         self.update_meshes(p, o.quality, &ifs::requested_copies(p, pose));
-        self.update_instances(p, pose);
         let m = &p.material;
-        self.update_targets((w, h), scale, stereo.then_some(layout.out), m.glow > 0.0);
+        let eyes = if stereo { 2 } else { 1 };
+        let glow = (m.glow + pose.flash).max(0.0);
+        self.update_targets((w, h), scale, stereo.then_some(layout.out), glow > 0.0, if blurred { eyes } else { 0 });
 
         let translucent = m.alpha < 99.5;
         let blend = if m.additive { Blend::Add } else if translucent { Blend::Alpha } else { Blend::Opaque };
-        let triangles = self.parts().iter().map(|(m, list)| m.triangle_count() * list.len()).sum::<usize>();
-        let cam = CameraFrame::new(&pose.camera);
-        let sorted =
-            if !m.hollow && blend == Blend::Alpha && triangles <= MAX_SORTED_TRIANGLES { self.sort_triangles(&cam) } else { 0 };
-
-        let height = (h * scale) as f32;
-        let tubes = m.wire_style == WireStyle::Tubes;
-        let rgb = |c: Rgb| c.map(|v| v as f32 / 255.0);
-        let lit = m.lights.iter().filter(|l| l.enabled).count() as f32;
-        for (index, buffer) in self.scene.iter_mut().enumerate().take(if stereo { 2 } else { 1 }) {
-            let side = if index == 0 { -1.0 } else { 1.0 };
-            let view = if stereo { cam.offset(side * p.view.eye_separation * 0.5) } else { cam };
-            let shift = if stereo && p.view.stereo_offaxis { side * p.view.stereo_window / 100.0 } else { 0.0 };
-            let mut lights = [[[0.0; 4]; 2]; 4];
-            for (slot, l) in lights.iter_mut().zip(&m.lights) {
-                *slot = [Vec3::from(l.position).extend(l.enabled as u32 as f32).to_array(), Vec3::from(rgb(l.color)).extend(0.0).to_array()];
+        let gpu = self.gpu.clone();
+        let mut triangles = 0;
+        let mut sorted = 0;
+        let mut sorted_for = None;
+        let mut waiting = std::collections::VecDeque::new();
+        for (number, sample) in samples.iter().enumerate() {
+            let pose = &sample.pose;
+            let moved = self.update_instances(p, pose);
+            triangles = self.parts().iter().map(|(m, list)| m.triangle_count() * list.len()).sum::<usize>();
+            let cam = CameraFrame::new(&pose.camera);
+            if moved || sorted_for != Some(cam.forward) {
+                sorted = if !m.hollow && blend == Blend::Alpha && triangles <= MAX_SORTED_TRIANGLES { self.sort_triangles(&cam) } else { 0 };
+                sorted_for = Some(cam.forward);
             }
-            let uniform = SceneUniform {
-                view_proj: view.view_proj(w as f32 / h as f32, shift).to_cols_array_2d(),
-                eye: view.eye.extend(1.0).to_array(),
-                // World size of half a pixel at unit depth.
-                forward: view.forward.extend(view.tan_half / height).to_array(),
-                raster: [(w * scale) as f32, height, (m.wire_thickness * 20.0 * height / 1080.0).max(scale as f32), tubes as u32 as f32],
-                surface: [m.ambient, m.diffuse, m.specular, 4.0 * 2f32.powf(m.gloss * 7.0)],
-                extra: [m.rim, p.view.fog, pose.camera.distance.max(0.1), m.ambient + 0.25 * lit * m.diffuse],
-                wire: [m.wire_thickness * 0.5, (!m.hollow) as u32 as f32, -2.5, 0.0],
-                lights,
-            };
-            buffer.write(&self.gpu, bytemuck::bytes_of(&uniform));
+
+            let shiny = !m.hollow && self.built.groups.iter().any(|g| self.shines(g));
+            let many = shiny && self.shiny_copies() > MANY_SHINY;
+            // Light that adds up casts no shadows, and lines are too thin to.
+            let cast = !m.hollow && !m.additive && m.shadows.on;
+            let ground = m.ground.seen != GroundLook::None;
+            self.casts = cast;
+            if shiny || cast {
+                self.trace();
+            }
+            // More than one ray for each light only makes edges soft.
+            let rays = if m.shadows.softness <= 0.0 { 1.0 } else if o.draft { 3.0 } else if blurred { 2.0 } else { 12.0 };
+            let corners = if m.shadows.corners <= 0.0 { 0.0 } else if o.draft { 3.0 } else if blurred { 2.0 } else { 6.0 };
+            let height = (h * scale) as f32;
+            let tubes = m.wire_style == WireStyle::Tubes;
+            let rgb = |c: Rgb| c.map(|v| v as f32 / 255.0);
+            let lit = m.lights.iter().filter(|l| l.enabled).count() as f32;
+            for (index, buffer) in self.scene.iter_mut().enumerate().take(eyes) {
+                let side = if index == 0 { -1.0 } else { 1.0 };
+                let view = if stereo { cam.offset(side * p.view.eye_separation * 0.5) } else { cam };
+                let shift = if stereo && p.view.stereo_offaxis { side * p.view.stereo_window / 100.0 } else { 0.0 };
+                // Through every part of the lens the sharp distance looks the same.
+                let mut view = view;
+                view.eye += view.right * sample.lens.x + view.up * sample.lens.y;
+                let aspect = w as f32 / h as f32;
+                let sharp = 1.0 / (view.tan_half * (pose.camera.distance * p.view.blur.focus).max(NEAR));
+                let shift = vec2(shift, 0.0) + sample.lens * sharp * vec2(1.0 / aspect, 1.0) + sample.within * 2.0 / vec2((w * scale) as f32, height);
+                let mut lights = [[[0.0; 4]; 2]; 4];
+                for (slot, l) in lights.iter_mut().zip(&m.lights) {
+                    *slot = [Vec3::from(l.position).extend(l.enabled as u32 as f32).to_array(), Vec3::from(rgb(l.color)).extend(0.0).to_array()];
+                }
+                let uniform = SceneUniform {
+                    view_proj: view.view_proj(aspect, shift).to_cols_array_2d(),
+                    // And how often light is followed further.
+                    eye: view.eye.extend(if o.draft && many { 5.0 } else { 14.0 }).to_array(),
+                    // World size of half a pixel at unit depth.
+                    forward: view.forward.extend(view.tan_half / height).to_array(),
+                    raster: [(w * scale) as f32, height, (m.wire_thickness * 20.0 * height / 1080.0).max(scale as f32), tubes as u32 as f32],
+                    surface: [m.ambient, m.diffuse, m.specular, 4.0 * 2f32.powf(m.gloss * 7.0)],
+                    extra: [m.rim, p.view.fog, pose.camera.distance.max(0.1), m.ambient + 0.25 * lit * m.diffuse],
+                    wire: [m.wire_thickness * 0.5, (!m.hollow) as u32 as f32, -2.5, m.additive as u32 as f32],
+                    lights,
+                    up: view.up.extend(view.tan_half).to_array(),
+                    below: Vec3::from(rgb(p.view.background_color)).extend(m.surroundings).to_array(),
+                    above: Vec3::from(rgb(if p.view.background_gradient { p.view.background_top } else { p.view.background_color })).extend(o.transparent as u32 as f32).to_array(),
+                    casts: if cast { [m.shadows.strength, m.shadows.softness * 0.3, m.shadows.corners, self.traced_size * 0.15] } else { [0.0; 4] },
+                    grain: [rays, corners, number as f32, self.traced_solid as u32 as f32],
+                    ground: [m.ground.height, m.ground.size, m.ground.seen as u32 as f32, 0.0],
+                    // Glow comes on top and would bleach it.
+                    ground_color: (Vec3::from(rgb(m.ground.color)) / (1.0 + glow * 2.7)).extend(1.0).to_array(),
+                    trails: [self.glowing as f32, 0.0, 0.0, 0.0],
+                };
+                buffer.write(&self.gpu, bytemuck::bytes_of(&uniform));
         }
 
-        let gpu = self.gpu.clone();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         let t = self.targets.as_ref().expect("targets were just created");
-        for eye in 0..if stereo { 2 } else { 1 } {
+        for eye in 0..eyes {
             let buffers = [&self.scene[eye], &self.instances, &self.vertices, &self.edges, &self.order];
             let entries: Vec<wgpu::BindGroupEntry> = buffers
                 .iter()
@@ -763,76 +1147,131 @@ impl Renderer {
                 .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.buffer.as_entire_binding() })
                 .collect();
             let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &gpu.scene_layout, entries: &entries });
-            {
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            // Everything in one pass, or with mirrors and glass worked out in between.
+            let start = |enc: &mut wgpu::CommandEncoder, begins: bool, ends: bool| {
+                let store = if ends { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
+                enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &t.color,
                         depth_slice: None,
-                        resolve_target: Some(&t.resolve),
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
+                        resolve_target: ends.then_some(&t.resolve),
+                        ops: wgpu::Operations { load: if begins { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load }, store },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &t.depth,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                        depth_ops: Some(wgpu::Operations { load: if begins { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load }, store }),
                         stencil_ops: None,
                     }),
                     ..Default::default()
-                });
+                })
+                .forget_lifetime()
+            };
+            let copies = |pass: &mut wgpu::RenderPass, shiny: bool| {
+                for g in self.built.groups.iter().filter(|g| (!m.hollow && self.shines(g)) == shiny) {
+                    let s = &self.slots[g.mesh];
+                    pass.draw(s.first_vertex..s.first_vertex + s.mesh().vertices.len() as u32, g.start as u32..g.end as u32);
+                }
+            };
+            // What else has to wait for the light.
+            let shaded = !m.hollow && blend == Blend::Opaque && (cast || self.glowing > 0);
+            let light = shiny || shaded || ground;
+            let mut pass = start(&mut enc, true, !light);
+            pass.set_bind_group(0, &group, &[]);
+            if light {
+                if blend == Blend::Opaque && !shaded && !m.hollow {
+                    pass.set_pipeline(&gpu.solid[0]);
+                    copies(&mut pass, false);
+                }
+                let buffers = [(0, &self.scene[eye]), (1, &self.instances), (2, &self.vertices), (5, &self.rays[0]), (6, &self.rays[1]), (7, &self.rays[2]), (8, &self.rays[3]), (9, &self.glows)];
+                let entries = buffers.map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.buffer.as_entire_binding() });
+                let rays = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &gpu.ray_layout, entries: &entries });
+                // First find out what is in front, as light costs a lot to follow.
+                pass.set_bind_group(0, &rays, &[]);
+                if shiny || shaded {
+                    pass.set_pipeline(gpu.traces(Traces::Depth, false));
+                }
+                if shiny {
+                    copies(&mut pass, true);
+                }
+                if shaded {
+                    copies(&mut pass, false);
+                }
+                drop(pass);
+                let (wide, high) = (w * scale, h * scale);
+                let tile = if many || (shaded && self.built.list.len() > 20_000) { SMALL_TILE } else { TILE };
+                for (x, y) in (0..high).step_by(tile as usize).flat_map(|y| (0..wide).step_by(tile as usize).map(move |x| (x, y))) {
+                    let mut pass = start(&mut enc, false, false);
+                    pass.set_scissor_rect(x, y, tile.min(wide - x), tile.min(high - y));
+                    pass.set_bind_group(0, &rays, &[]);
+                    if shaded {
+                        pass.set_pipeline(gpu.traces(Traces::Shaded, cast));
+                        copies(&mut pass, false);
+                    }
+                    if shiny {
+                        pass.set_pipeline(gpu.traces(Traces::Shiny, cast));
+                        copies(&mut pass, true);
+                    }
+                    if ground {
+                        pass.set_pipeline(gpu.traces(Traces::Ground, cast));
+                        pass.draw(0..6, 0..1);
+                    }
+                    drop(pass);
+                    waiting.push_back(gpu.queue.submit([std::mem::replace(&mut enc, gpu.device.create_command_encoder(&Default::default())).finish()]));
+                }
+                pass = start(&mut enc, false, true);
                 pass.set_bind_group(0, &group, &[]);
-                let floor = |pass: &mut wgpu::RenderPass| {
-                    if p.view.show_floor {
-                        pass.set_pipeline(&gpu.floor);
-                        pass.draw(0..18 * 6, 0..1);
-                    }
-                };
-                // Under translucent forms, but blended over opaque depth.
-                if blend != Blend::Opaque {
-                    floor(&mut pass);
+            }
+            let floor = |pass: &mut wgpu::RenderPass| {
+                if p.view.show_floor {
+                    pass.set_pipeline(&gpu.floor);
+                    pass.draw(0..18 * 6, 0..1);
                 }
-                if !m.hollow {
-                    if sorted > 0 {
-                        pass.set_pipeline(&gpu.sorted);
-                        pass.draw(0..sorted * 3, 0..1);
-                    } else {
-                        pass.set_pipeline(&gpu.solid[blend as usize]);
-                        for g in &self.built.groups {
-                            let s = &self.slots[g.object];
-                            pass.draw(s.first_vertex..s.first_vertex + s.mesh().vertices.len() as u32, g.start as u32..g.end as u32);
-                        }
-                    }
-                }
-                if m.hollow || m.edges {
-                    pass.set_pipeline(&gpu.edge[blend as usize]);
-                    for g in &self.built.groups {
-                        let s = &self.slots[g.object];
-                        pass.draw(s.first_edge * 6..(s.first_edge + s.mesh().edges.len() as u32) * 6, g.start as u32..g.end as u32);
-                    }
-                }
-                if blend == Blend::Opaque {
-                    floor(&mut pass);
+            };
+            // Under translucent forms, but blended over opaque depth.
+            if blend != Blend::Opaque {
+                floor(&mut pass);
+            }
+            if !m.hollow {
+                if sorted > 0 {
+                    pass.set_pipeline(&gpu.sorted);
+                    pass.draw(0..sorted * 3, 0..1);
+                } else if !(light && blend == Blend::Opaque) {
+                    pass.set_pipeline(&gpu.solid[blend as usize]);
+                    copies(&mut pass, false);
                 }
             }
-            if m.glow > 0.0 {
-                let mut from = &t.resolve;
-                for level in &t.bloom {
-                    self.post_pass(&mut enc, &gpu.down, from, &gpu.blank, Params::default(), level, false);
-                    from = level;
-                }
-                for i in (1..t.bloom.len()).rev() {
-                    self.post_pass(&mut enc, &gpu.up, &t.bloom[i], &gpu.blank, Params::default(), &t.bloom[i - 1], true);
+            if m.hollow || m.edges {
+                pass.set_pipeline(&gpu.edge[blend as usize]);
+                for g in &self.built.groups {
+                    let s = &self.slots[g.mesh];
+                    pass.draw(s.first_edge * 6..(s.first_edge + s.mesh().edges.len() as u32) * 6, g.start as u32..g.end as u32);
                 }
             }
-            let v = &p.view;
-            let bottom = Vec3::from(rgb(v.background_color));
-            let top = if v.background_gradient { Vec3::from(rgb(v.background_top)) } else { bottom };
-            let mut params = Params::default();
-            params[0] = bottom.extend(m.glow * 0.45).to_array();
-            params[1] = top.extend((v.background_gradient || m.glow > 0.0) as u32 as f32).to_array();
-            params[2][0] = o.transparent as u32 as f32;
-            let bloom = t.bloom.first().unwrap_or(&gpu.blank);
-            let to = t.eyes[eye].create_view(&Default::default());
-            self.post_pass(&mut enc, &gpu.finish, &t.resolve, bloom, params, &to, false);
+            if blend == Blend::Opaque {
+                floor(&mut pass);
+            }
+            drop(pass);
+            if blurred {
+                let mut params = Params::default();
+                params[0][0] = 1.0 / samples.len() as f32;
+                self.post_pass(&mut enc, &gpu.sum, &t.resolve, &gpu.blank, params, &t.sums[eye], number > 0);
+            } else {
+                self.develop(&mut enc, p, glow, o, eye, &t.resolve);
+            }
+        }
+        waiting.push_back(gpu.queue.submit([enc.finish()]));
+        while waiting.len() > WAITING.max(if shiny || cast || self.glowing > 0 || ground { 24 } else { 0 }) {
+            // Or hundreds of pictures would pile up in memory.
+            let index = waiting.pop_front();
+            gpu.device.poll(wgpu::PollType::Wait { submission_index: index, timeout: None }).map_err(|e| e.to_string())?;
+        }
+        }
+
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let t = self.targets.as_ref().expect("targets were just created");
+        for (eye, sum) in t.sums.iter().enumerate() {
+            self.develop(&mut enc, p, glow, o, eye, sum);
         }
         if let Some(out) = &t.stereo {
             let [l, r] = [0, 1].map(|i| t.eyes[i].create_view(&Default::default()));
@@ -846,6 +1285,33 @@ impl Renderer {
             limited: self.built.limited,
             mesh_error: self.slots.iter().find_map(|s| s.error.clone()),
         })
+    }
+
+    /// Add glow and background to the light an eye has gathered.
+    fn develop(&self, enc: &mut wgpu::CommandEncoder, p: &Project, glow: f32, o: &Options, eye: usize, light: &wgpu::TextureView) {
+        let gpu = &self.gpu;
+        let rgb = |c: Rgb| c.map(|v| v as f32 / 255.0);
+        let t = self.targets.as_ref().expect("targets were just created");
+        if glow > 0.0 {
+            let mut from = light;
+            for level in &t.bloom {
+                self.post_pass(enc, &gpu.down, from, &gpu.blank, Params::default(), level, false);
+                from = level;
+            }
+            for i in (1..t.bloom.len()).rev() {
+                self.post_pass(enc, &gpu.up, &t.bloom[i], &gpu.blank, Params::default(), &t.bloom[i - 1], true);
+            }
+        }
+        let v = &p.view;
+        let bottom = Vec3::from(rgb(v.background_color));
+        let top = if v.background_gradient { Vec3::from(rgb(v.background_top)) } else { bottom };
+        let mut params = Params::default();
+        params[0] = bottom.extend(glow * 0.45).to_array();
+        params[1] = top.extend((v.background_gradient || glow > 0.0) as u32 as f32).to_array();
+        params[2][0] = o.transparent as u32 as f32;
+        let bloom = t.bloom.first().unwrap_or(&gpu.blank);
+        let to = t.eyes[eye].create_view(&Default::default());
+        self.post_pass(enc, &gpu.finish, light, bloom, params, &to, false);
     }
 
     /// The most recently rendered picture.

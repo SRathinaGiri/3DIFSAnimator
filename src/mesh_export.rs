@@ -35,14 +35,16 @@ fn triangles<'a>(parts: Parts<'a>) -> impl Iterator<Item = ([Vec3; 3], [Vec4; 3]
         let rows = i.rows.map(Vec4::from);
         let [x, y, z] = rows.map(|r| r.truncate());
         let mirrored = x.dot(y.cross(z)) < 0.0;
-        mesh.vertices.chunks_exact(3).map(move |t| {
+        let melted = if mesh.target.is_empty() { 0.0 } else { i.accent[3] };
+        mesh.vertices.chunks_exact(3).enumerate().map(move |(n, t)| {
             let p = |k: usize| {
                 let v = Vec4::from(t[k].pos);
+                let v = if melted > 0.0 { v.lerp(mesh.target[n * 3 + k].pos.into(), melted) } else { v };
                 Vec3::new(rows[0].dot(v), rows[1].dot(v), rows[2].dot(v))
             };
-            let c = |k: usize| Vec4::from(i.color).lerp(i.accent.into(), t[k].normal[3]);
+            let c = |k: usize| Vec4::from(i.color).lerp(i.accent.into(), t[k].normal[3] * (1.0 - melted));
             let order = if mirrored { [0, 2, 1] } else { [0, 1, 2] };
-            (order.map(p), order.map(c))
+            (crate::scatter::moved(i, order.map(p), n as u32), order.map(c))
         })
     })
 }

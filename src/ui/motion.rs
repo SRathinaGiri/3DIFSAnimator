@@ -49,7 +49,7 @@ impl App {
                         self.add_move(i + 1, self.project.keyframes.items[i].clone());
                     }
                     if ui.button("Reverse").on_hover_text("Add a move that undoes this one, so the animation returns").clicked() {
-                        self.add_move(i + 1, reversed(&self.project.keyframes.items[i]));
+                        self.add_move(i + 1, reversed(&self.project, i));
                     }
                     if ui.add_enabled(i + 1 < count, Button::new(">")).on_hover_text("Move later").clicked() {
                         self.project.keyframes.items.swap(i, i + 1);
@@ -103,6 +103,17 @@ impl App {
         }
         let painter = ui.painter().clone();
         painter.rect_filled(Rect::from_min_max(ruler.left_center() - vec2(0.0, 2.0), ruler.right_center() + vec2(0.0, 2.0)), 2.0, look().line);
+        if let Some(song) = crate::music::of(&self.project.view.audio_file) {
+            let a = &self.project.animation;
+            for (i, b) in blocks.iter().enumerate() {
+                let second = |f: u32| crate::music::second(a, self.project.music.start, f as f32);
+                let count = (b.width() / 3.0) as usize;
+                for (k, v) in song.outline(MusicPart::Volume, second(starts[i]), second(starts[i + 1]), count).iter().enumerate() {
+                    let at = pos2(b.left() + (k as f32 + 0.5) * b.width() / count as f32, ruler.center().y);
+                    painter.line_segment([at - vec2(0.0, v * 8.0), at + vec2(0.0, v * 8.0)], Stroke::new(1.5, look().accent.gamma_multiply(0.45)));
+                }
+            }
+        }
         let mut seconds = 0.0;
         for (b, d) in blocks.iter().zip(&durations) {
             seconds += d;
@@ -157,7 +168,7 @@ impl App {
 
         let pose = timeline::state_before(&self.project, index.map_or(0, |i| i + 1));
         let q = &self.project;
-        let sig = super::thumbs::signature(&(&q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color));
+        let sig = super::thumbs::signature(&(&q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color, q.needs_history().then(|| (&q.keyframes, &q.transform, pose.frame))));
         let picture_w = (rect.height() * 1.375).min(rect.width());
         let picture = Rect::from_min_size(rect.right_top() - vec2(picture_w, 0.0), vec2(picture_w, rect.height()));
         let project = &self.project;
@@ -207,14 +218,112 @@ impl App {
         ui.add_space(12.0);
     }
 
+    /// Choose what the copies melt into during a move.
+    fn becomes(&mut self, ui: &mut Ui, index: usize) {
+        heading(ui, "Shape");
+        let now = self.project.keyframes.items[index].config.transform.becomes;
+        let before = self.project.forms_before(0, index).pop().unwrap_or_default();
+        let title = now.map_or(format!("Stays {}", before.label()), |k| format!("{} becomes {}", before.label(), k.label()));
+        let mut choice = now;
+        let wide = ui.available_width();
+        let button = ui.add_sized([wide, 26.0], Button::selectable(now.is_some(), title)).on_hover_text("Every copy melts into another shape during this move. Use a wave in the Objects tab to let it run through the copies.");
+        Popup::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(wide.max(270.0));
+            if ui.selectable_label(now.is_none(), format!("Stay {}", before.label())).clicked() {
+                choice = None;
+                ui.close();
+            }
+            ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                if let Some(kind) = self.shape_tiles(ui, now) {
+                    choice = Some(kind);
+                    ui.close();
+                }
+            });
+        });
+        self.project.keyframes.items[index].config.transform.becomes = choice;
+    }
+
+    /// Let the copies come apart and together again.
+    fn scatter(&mut self, ui: &mut Ui, selected: Option<usize>) {
+        let before = selected.map_or(0.0, |i| timeline::state_before(&self.project, i).transform.scatter);
+        let t = match selected {
+            None => &mut self.project.transform,
+            Some(i) => &mut self.project.keyframes.items[i].config.transform,
+        };
+        heading(ui, "Scatter and gather");
+        let choices: &[(&str, f32, &str)] = if selected.is_none() {
+            &[("Whole", 0.0, "The animation begins with whole copies"), ("Scattered", 1.0, "The animation begins with dust. Let a later move gather it.")]
+        } else {
+            &[("Leave", 0.0, "Whole copies stay whole, and dust stays dust and drifts"), ("Scatter", 1.0, "Every copy bursts into dust"), ("Gather", -1.0, "The dust comes together again, in whatever form the copies have by then")]
+        };
+        ui.horizontal(|ui| {
+            for (label, value, about) in choices {
+                if ui.selectable_label(t.scatter == 0.0 && *value == 0.0 || t.scatter * value > 0.0, *label).on_hover_text(*about).clicked() {
+                    t.scatter = *value;
+                }
+            }
+        });
+        if t.scatter != 0.0 {
+            let sign = t.scatter.signum();
+            let mut much = t.scatter.abs();
+            if slider(ui, "How much", &mut much, 0.02..=1.0, 1.0, "", "Below 1 only part of the pieces leave, or come back") {
+                t.scatter = much * sign;
+            }
+        }
+        if t.scatter < 0.0 && before <= 0.0 {
+            note(ui, "Nothing is scattered before this move, so there is nothing to gather. Let an earlier move scatter it.");
+        }
+        if !self.project.scatters(0) {
+            return;
+        }
+        let s = &mut self.project.shape.scatter;
+        let d = Scatter::default();
+        let about = ["Out in all directions", "Around the middle like a whirlwind, and it keeps circling", "Blown away to one side", "Crumbles to the ground like sand"];
+        ui.horizontal(|ui| {
+            for (way, about) in ScatterWay::ALL.iter().zip(about) {
+                ui.selectable_value(&mut s.way, *way, way.label()).on_hover_text(about);
+            }
+        });
+        slider(ui, "Reach", &mut s.reach, 0.1..=4.0, d.reach, "x", "How far the pieces go, compared with the whole form");
+        slider(ui, "Grain", &mut s.grain, 0.1..=3.0, d.grain, "x", "Size of the pieces once they fly");
+    }
+
+    /// Switch the chosen magnet on or off.
+    fn magnet_works(&mut self, ui: &mut Ui, selected: Option<usize>) {
+        if self.project.shape.magnet.does == Force::None {
+            return;
+        }
+        let before = selected.map_or(0.0, |i| timeline::state_before(&self.project, i).transform.rest);
+        let t = match selected {
+            None => &mut self.project.transform,
+            Some(i) => &mut self.project.keyframes.items[i].config.transform,
+        };
+        heading(ui, "Magnet");
+        let choices: &[(&str, f32, &str)] = if selected.is_none() {
+            &[("Works", 0.0, "Its force is there from the beginning"), ("Rests", 1.0, "It has no force until a move wakes it")]
+        } else {
+            &[("Leave", 0.0, "It goes on as before"), ("Wake", -1.0, "Its force comes up during this move"), ("Rest", 1.0, "Its force fades during this move, and the copies go back to their places")]
+        };
+        ui.horizontal(|ui| {
+            for (label, value, about) in choices {
+                if ui.selectable_label(t.rest == 0.0 && *value == 0.0 || t.rest * value > 0.0, *label).on_hover_text(*about).clicked() {
+                    t.rest = *value;
+                }
+            }
+        });
+        if t.rest < 0.0 && before <= 0.0 {
+            note(ui, "It works already before this move. Let it rest under Start or in an earlier move.");
+        }
+    }
+
     fn pose_controls(&mut self, ui: &mut Ui) {
         let selected = self.selected;
         let before = (self.project.transform, self.project.camera, self.project.keyframes.items.clone());
         let fractal = self.project.shape.structure != StructureKind::None;
         let warped = self.project.shape.warp != Warp::None;
+        let on_path = self.project.shape.path.points.len() > 1;
         let morphs = warped || crate::equations::morphs(self.project.shape.structure);
         let folds = self.project.shape.fold_mode == FoldMode::PolyFold || self.project.shape.kind == ShapeKind::Petal;
-        let link = &mut self.link_scale;
 
         if let Some(i) = selected {
             let k = &mut self.project.keyframes.items[i];
@@ -235,6 +344,12 @@ impl App {
             });
         }
 
+        if let Some(i) = selected {
+            self.becomes(ui, i);
+        }
+        self.scatter(ui, selected);
+        self.magnet_works(ui, selected);
+        let link = &mut self.link_scale;
         let base = selected.is_none();
         let t = match selected {
             None => &mut self.project.transform,
@@ -278,6 +393,16 @@ impl App {
         if morphs {
             slider(ui, "Morph", &mut t.morph, -720.0..=720.0, 0.0, "°", "Carries the equation through its shapes. 360° comes back to the start.");
         }
+        if on_path {
+            heading(ui, "Along the path");
+            if base {
+                slider(ui, "Begins at", &mut t.travel, 0.0..=1.0, 0.0, "", "Where on the path it is at the start. 1 is the end.");
+            } else {
+                slider(ui, "Travel", &mut t.travel, -2.0..=2.0, 0.0, "", "How far it goes during this move. 1 is the whole path, -1 all the way back.");
+            }
+        }
+        heading(ui, if base { "The whole object" } else { "Turn the whole object" });
+        xyz(ui, "Facing", [&mut t.turn_x, &mut t.turn_y, &mut t.turn_z], 0.5, -36000.0..=36000.0, "°", "Turns all copies together. You can also drag it in the 3D view: choose Object under the ball.");
         if !base {
             slider(ui, "Hue", &mut t.hue, -360.0..=360.0, 0.0, "°", "Shift the colours during this move");
         }
@@ -317,7 +442,8 @@ impl App {
 }
 
 /// The move that takes the scene back to where `k` started.
-fn reversed(k: &Keyframe) -> Keyframe {
+fn reversed(p: &Project, index: usize) -> Keyframe {
+    let k = &p.keyframes.items[index];
     let m = &k.config.camera_motion;
     let inverse = |v: f32| if v.abs() < 1e-4 { 1.0 } else { 1.0 / v };
     let undo = |t: &Transform| Transform {
@@ -339,6 +465,16 @@ fn reversed(k: &Keyframe) -> Keyframe {
         absent: -t.absent,
         raise: -t.raise,
         raise_step: -t.raise_step,
+        turn_x: -t.turn_x,
+        turn_y: -t.turn_y,
+        turn_z: -t.turn_z,
+        grip: -t.grip,
+        scatter: -t.scatter,
+        rest: -t.rest,
+        travel: -t.travel,
+        becomes: None,
+        form: 0.0,
+        beat: Beat::default(),
     };
     let camera_motion = CameraMotion {
         zoom_delta: -m.zoom_delta,
@@ -349,8 +485,9 @@ fn reversed(k: &Keyframe) -> Keyframe {
         pan_z: -m.pan_z,
         fov_delta: -m.fov_delta,
     };
-    let objects = k.config.objects.iter().map(undo).collect();
-    Keyframe { config: KeyframeConfig { transform: undo(&k.config.transform), objects, camera_motion }, ..*k }
+    let undo = |n: usize, t: &Transform| Transform { becomes: t.becomes.and_then(|_| p.forms_before(n, index).pop()), ..undo(t) };
+    let objects = k.config.objects.iter().enumerate().map(|(i, t)| undo(i + 1, t)).collect();
+    Keyframe { config: KeyframeConfig { transform: undo(0, &k.config.transform), objects, camera_motion }, ..*k }
 }
 
 #[cfg(test)]
@@ -358,9 +495,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reversed_move_melts_back() {
+        let mut p = Project::default();
+        p.shape.kind = ShapeKind::Cone;
+        p.keyframes.items = vec![Keyframe::default()];
+        p.keyframes.items[0].config.transform.becomes = Some(ShapeKind::Star);
+        p.keyframes.items.push(reversed(&p, 0));
+        assert_eq!(p.forms_of(0), [ShapeKind::Cone, ShapeKind::Star, ShapeKind::Cone]);
+    }
+
+    #[test]
     fn a_reversed_move_returns_to_the_start() {
         let mut p = crate::presets::starter("Symmetry Burst").unwrap();
-        let back = reversed(&p.keyframes.items[0]);
+        let back = reversed(&p, 0);
         p.keyframes.items.push(back);
         let timeline::Pose { transform: t, camera: c, .. } = timeline::state_before(&p, 2);
         assert!((t.rotate_z - p.transform.rotate_z).abs() < 1e-3);

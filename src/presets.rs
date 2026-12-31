@@ -22,6 +22,9 @@ fn material(m: &mut Material, hollow: bool, color: Rgb, alpha: f32, ambient: f32
         alpha,
         ambient,
         diffuse,
+        surroundings: m.surroundings,
+        shadows: m.shadows,
+        ground: m.ground,
         // Lights and gradients are separate choices.
         lights: std::mem::take(&mut m.lights),
         gradient_enabled: m.gradient_enabled,
@@ -519,9 +522,17 @@ pub fn surprise(rng: &mut Rng, keep: &Project) -> Project {
     p
 }
 
+/// Tails stay where their copies have been, so framing the copies will do.
+fn without_tails(p: &Project) -> Project {
+    let mut p = p.clone();
+    p.shapes_mut().for_each(|s| s.tail = Tail::default());
+    p
+}
+
 /// Aim and move the camera so the whole form at the first frame is in view.
 pub fn frame(p: &Project, camera: &Camera) -> Camera {
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let p = &without_tails(p);
     let built = crate::ifs::build(p, &crate::timeline::pose_at(p, 0), &vec![1; p.objects.len() + 1]);
     for (object, i) in built.groups.iter().flat_map(|g| built.list[g.start..g.end].iter().map(|i| (g.object, i))) {
         let (centre, axes) = axes(p.shape_of(object), &i.rows);
@@ -540,6 +551,51 @@ pub fn frame(p: &Project, camera: &Camera) -> Camera {
     Camera { center_x: centre.x, center_y: centre.y, center_z: centre.z, distance, ..*camera }
 }
 
+/// Lay the ground under everything the animation shows, wide enough for it.
+pub fn lay_ground(p: &mut Project) {
+    const FRAMES: u32 = 9;
+    let last = crate::timeline::total_frames(p) - 1;
+    let q = &without_tails(p);
+    let (mut low, mut wide) = (f32::INFINITY, 0.0f32);
+    for n in 0..FRAMES {
+        let pose = crate::timeline::pose_at(q, last * n / (FRAMES - 1));
+        let built = crate::ifs::build(q, &pose, &vec![1; q.objects.len() + 1]);
+        for g in &built.groups {
+            let shape = q.shape_of(g.object);
+            for i in &built.list[g.start..g.end] {
+                let (centre, axes) = axes(shape, &i.rows);
+                let down = Vec3::from(axes.map(|a| a.z));
+                low = low.min(centre.z - if is_boxy(shape.kind) { down.abs().element_sum() } else { down.length() });
+                wide = wide.max(centre.truncate().length() + axes.iter().map(|a| a.length()).fold(0.0, f32::max));
+            }
+        }
+    }
+    if low.is_finite() && wide > 0.0 {
+        // A hair lower, or faces that lie on it would flicker.
+        p.material.ground.height = low - 0.0015 * wide;
+        p.material.ground.size = wide * 3.5;
+    }
+}
+
+/// One strong lamp from the side, as shadows are clearest then.
+pub fn sunlight(m: &mut Material) {
+    m.lights = default_lights();
+    m.lights.iter_mut().skip(1).for_each(|l| l.enabled = false);
+    m.lights[0] = Light { enabled: true, color: [255, 240, 214], position: [6.0, -5.0, 9.0] };
+    (m.ambient, m.diffuse) = (0.35, 3.6);
+}
+
+/// Lamps turned down, so that what glows can light the scene.
+pub fn night(m: &mut Material) {
+    (m.ambient, m.diffuse, m.glow) = (0.1, 0.4, m.glow.max(0.4));
+}
+
+/// Whether a shape reaches into the corners of its box.
+fn is_boxy(kind: ShapeKind) -> bool {
+    use ShapeKind::*;
+    matches!(kind, Cube | RoundedCube | Frame | Plane | Cylinder | Prism | Column | Arch | Gear | Pyramid | Turret)
+}
+
 /// Centre and half axes of one copy.
 fn axes(s: &Shape, rows: &[[f32; 4]; 3]) -> (Vec3, [Vec3; 3]) {
     let column = |c: usize, by: f32| Vec3::new(rows[0][c], rows[1][c], rows[2][c]) * by;
@@ -551,6 +607,7 @@ fn axes(s: &Shape, rows: &[[f32; 4]; 3]) -> (Vec3, [Vec3; 3]) {
 pub fn frame_animation(p: &Project) -> Camera {
     const FRAMES: u32 = 7;
     const MOST: usize = 4000;
+    let p = &without_tails(p);
     let last = crate::timeline::total_frames(p) - 1;
     let directions: Vec<Vec3> = (0..90)
         .map(|i| {
@@ -567,8 +624,7 @@ pub fn frame_animation(p: &Project) -> Camera {
             let mut outer = vec![(f32::MIN, Vec3::ZERO); directions.len()];
             for g in &built.groups {
                 let shape = p.shape_of(g.object);
-                use ShapeKind::*;
-                let boxy = matches!(shape.kind, Cube | RoundedCube | Frame | Plane | Cylinder | Prism | Column | Arch | Gear | Pyramid | Turret);
+                let boxy = is_boxy(shape.kind);
                 let list = &built.list[g.start..g.end];
                 for i in list.iter().step_by(list.len().div_ceil(MOST).max(1)) {
                     let (centre, axes) = axes(shape, &i.rows);

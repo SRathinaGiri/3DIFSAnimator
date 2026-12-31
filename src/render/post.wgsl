@@ -31,6 +31,11 @@ fn a(uv: vec2f) -> vec4f { return textureSampleLevel(tex_a, linear, uv, 0.0); }
     return c / 16.0;
 }
 
+// v0: share of this picture in the sum
+@fragment fn fs_sum(in: Out) -> @location(0) vec4f {
+    return textureLoad(tex_a, vec2i(in.clip.xy), 0) * params.v[0].x;
+}
+
 // v0: background bottom rgb, glow. v1: background top rgb, dither. v2: transparent
 @fragment fn fs_finish(in: Out) -> @location(0) vec4f {
     let s = a(in.uv);

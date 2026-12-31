@@ -391,7 +391,7 @@ fn system(seed: u32, planets: usize) -> System {
 }
 
 /// A thin stick from one point to another.
-fn stick(a: Vec3, b: Vec3, wide: f32, overlap: f32) -> Affine3A {
+pub(crate) fn stick(a: Vec3, b: Vec3, wide: f32, overlap: f32) -> Affine3A {
     let d = b - a;
     let long = d.length().max(1e-6);
     let x = d / long;

@@ -1,6 +1,6 @@
 ---
 name: 3d-ifs
-description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, random or blooming flower, kaleidoscope, solar system or planetarium, spirograph, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, tiny planet or clockwork, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
+description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, random or blooming flower, kaleidoscope, solar system or planetarium, spirograph, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, tiny planet or clockwork, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .ifs or .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
 ---
 
 # 3D fractal scenes from plain English
@@ -19,14 +19,15 @@ that it has to be built from the IFS Animator source with
 
 ```
 ifs-render --recipe scene.json --sheet -o sheet.png          six frames in one picture
-ifs-render --recipe scene.json -o scene-project.json         project for the IFS Animator app
+ifs-render --recipe scene.json -o scene-project.ifs          project for the IFS Animator app
 ifs-render --recipe scene.json --size 1280x720 -o scene.mp4  video (needs ffmpeg)
 ifs-render --recipe scene.json --size 640x360 -o scene.gif   GIF, no ffmpeg needed
 ifs-render --recipe scene.json --frame 48 -o scene.png       one frame
 ifs-render --recipe scene.json -o scene.stl                  geometry of one frame
-ifs-render --flower new --sheet -o f.png -o f.json           a new random flower
-ifs-render --kaleidoscope new --sheet -o k.png -o k.json     pieces falling between mirrors
-ifs-render --planets new --sheet -o p.png -o p.json          suns, planets, moons, trails
+ifs-render --flower new --sheet -o f.png -o f.ifs            a new random flower
+ifs-render --kaleidoscope new --sheet -o k.png -o k.ifs      pieces falling between mirrors
+ifs-render --planets new --sheet -o p.png -o p.ifs           suns, planets, moons, trails
+ifs-render --song song.mp3                                   length, tempo and loud parts of a song
 ifs-render --names                                           every name you can use
 ```
 
@@ -75,8 +76,23 @@ together. Warnings point at settings that do nothing or were out of range.
 
 Form = one shape × a **structure** (fractal branches) × a **transform** repeated
 copy after copy × a **fold** (symmetry), then bent by a **warp**. **Objects** are
-more forms: they grow on every copy of an earlier form, or stand alone. X and Y lie
-flat and Z points up. The camera frames itself unless you give a `distance`.
+more forms: they grow on every copy of an earlier form, or stand alone. A child turns,
+shrinks and travels with its parent; `takes_turn`, `takes_size` and `takes_moves` set to
+`false` stop that one by one, for upright flowers on a wild spiral or seeds left behind,
+and `lets_go` makes it happen slowly during one move. Any form can draw a glowing `tail`
+as it moves: comet tails, whole paths, string art or echoes. With `glow`, a dark
+background and a turning parent this turns a plain scene into light painting.
+`becomes` in a move melts copies into another shape. `scatter` bursts them
+into dust that a later move gathers, also as another form. A `path` with `travel` in the
+moves makes a form fly along a curve, grow along it like a vine, or crawl like a snake.
+`"shadows": true` with `"ground": "Stage"` and one strong light makes solid forms look real.
+A tail with `"light": 1.5` lights up solid forms and the Stage around it, best in a dark scene;
+with hundreds of tails use 0.1.
+Any object can have the `surface` of a mirror or of glass, which reflect and bend all around them.
+A free object with a `magnet` pulls, pushes, swirls or turns the copies of others as it passes.
+With a song from the user, `music` and `dance` make forms follow its bass, voices and beats.
+A `wave` lets the copies move one after another, like a whip or a peacock opening its tail.
+X and Y lie flat and Z points up. The camera frames itself unless you give a `distance`.
 
 ```json
 {

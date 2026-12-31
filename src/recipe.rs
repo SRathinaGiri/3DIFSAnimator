@@ -32,6 +32,16 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("anaglyph", labels!(AnaglyphKind)),
         ("markings", labels!(Markings)),
         ("part", labels!(OrbitPart)),
+        ("style", labels!(TailStyle)),
+        ("order", labels!(WaveOrder)),
+        ("way", labels!(ScatterWay)),
+        ("to", labels!(MusicPart)),
+        ("does", labels!(Force)),
+        ("look", labels!(Look)),
+        ("seen", labels!(GroundLook)),
+        ("by", labels!(PathWay)),
+        ("face", labels!(PathFace)),
+        ("curve", labels!(PathCurve)),
     ]
 }
 
@@ -68,6 +78,9 @@ impl Notes {
         found.copied()
     }
 }
+
+/// Settings of an object that name a move.
+const STAY: [&str; 4] = ["arrives", "leaves", "lets_go", "holds"];
 
 /// Turn a recipe into a finished project, or list everything wrong with it.
 pub fn cook(text: &str) -> Result<Cooked, String> {
@@ -121,8 +134,9 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     let mut patch = Map::new();
     let mut fit = 1.0;
     let mut placed = [false; 2];
+    let mut grounded = [false; 2];
     // The moves in which each object grows in and shrinks away.
-    let mut stays: Vec<[Option<Value>; 2]> = vec![];
+    let mut stays: Vec<[Option<Value>; 4]> = vec![];
     for (key, value) in recipe {
         match key.as_str() {
             "shape" => drop(patch.insert(key, shape(value))),
@@ -137,6 +151,44 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
                     _ => notes.error("animation", "needs { ... }"),
                 }
             }
+            "music" => {
+                let mut m = if value.is_string() { json!({ "file": value }) } else { value };
+                if let Some(o) = m.as_object_mut() {
+                    if let Some(file) = o.remove("file") {
+                        patch.entry("view").or_insert(json!({}))["audio_file"] = file;
+                    }
+                    for k in ["glow", "zoom"] {
+                        o.get_mut(k).into_iter().for_each(step);
+                    }
+                }
+                patch.insert(key, m);
+            }
+            "shadows" => {
+                patch.entry("material").or_insert(json!({}))["shadows"] = match value {
+                    Value::Bool(on) => json!({ "on": on }),
+                    Value::Object(mut o) => {
+                        o.entry("on").or_insert(json!(true));
+                        Value::Object(o)
+                    }
+                    other => other,
+                };
+            }
+            "ground" => {
+                let mut g = if value.is_string() { json!({ "seen": value }) } else { value };
+                if let Some(o) = g.as_object_mut() {
+                    o.entry("seen").or_insert(json!("Stage"));
+                    grounded = [o.contains_key("height"), o.contains_key("size")];
+                }
+                patch.entry("material").or_insert(json!({}))["ground"] = g;
+            }
+            "material" => match value {
+                Value::Object(o) => {
+                    let slot = patch.entry("material").or_insert(json!({}));
+                    o.into_iter().for_each(|(k, v)| slot[k.as_str()] = v);
+                }
+                _ => drop(patch.insert(key, value)),
+            },
+            "blur" => patch.entry("view").or_insert(json!({}))["blur"] = value,
             "background" => {
                 let view = patch.entry("view").or_insert(json!({}));
                 match value {
@@ -179,7 +231,7 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
                     .into_iter()
                     .enumerate()
                     .map(|(i, mut o)| {
-                        stays.push(["arrives", "leaves"].map(|k| o.as_object_mut().and_then(|o| o.remove(k)).filter(|v| !v.is_null())));
+                        stays.push(STAY.map(|k| o.as_object_mut().and_then(|o| o.remove(k)).filter(|v| !v.is_null())));
                         object(&mut notes, i, o)
                     })
                     .collect();
@@ -215,16 +267,27 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
             let v = stay[k].as_ref()?;
             let n = v.as_u64().filter(|n| (1..=moves as u64).contains(n));
             if n.is_none() {
-                notes.error(&format!("objects[{i}].{}", ["arrives", "leaves"][k]), format!("needs the number of a move, 1 to {moves}"));
+                notes.error(&format!("objects[{i}].{}", STAY[k]), format!("needs the number of a move, 1 to {moves}"));
             }
             n.map(|n| n as usize - 1)
         };
-        let (arrives, leaves) = (which(0), which(1));
+        let [arrives, leaves, lets_go, holds] = [0, 1, 2, 3].map(&mut which);
         if arrives.zip(leaves).is_some_and(|(a, l)| l <= a) {
             notes.error(&format!("objects[{i}].leaves"), "must be a later move than arrives");
         }
         if (arrives.is_some() || leaves.is_some()) && notes.errors.is_empty() {
             project.set_stay(i + 1, arrives, leaves);
+        }
+        if lets_go.zip(holds).is_some_and(|(l, h)| h <= l) {
+            notes.error(&format!("objects[{i}].holds"), "must be a later move than lets_go");
+        }
+        if (lets_go.is_some() || holds.is_some()) && notes.errors.is_empty() {
+            if project.follows(i + 1) {
+                // It lets go of everything unless told what to keep.
+                let o = &mut project.objects[i];
+                (o.takes_turn, o.takes_size, o.takes_moves) = (false, false, false);
+            }
+            project.set_grip(i + 1, lets_go, holds);
         }
     }
     if !notes.errors.is_empty() {
@@ -262,6 +325,17 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
             project.camera.distance = fitted.distance * fit;
         }
         project.sanitize();
+    }
+    if project.material.ground.seen != GroundLook::None && grounded != [true; 2] {
+        let asked = project.material.ground;
+        presets::lay_ground(&mut project);
+        let g = &mut project.material.ground;
+        if grounded[0] {
+            g.height = asked.height;
+        }
+        if grounded[1] {
+            g.size = asked.size;
+        }
     }
     Ok(Cooked { project, warnings: notes.warnings })
 }
@@ -314,11 +388,54 @@ fn triple(notes: &mut Notes, at: &str, o: &mut Map<String, Value>, short: &str, 
     }
 }
 
+/// "glow": 0.5 is short for how much, "glow": "Bass" for what it follows.
+fn step(v: &mut Value) {
+    if v.is_number() {
+        *v = json!({ "amount": v });
+    } else if v.is_string() {
+        *v = json!({ "to": v, "amount": 0.5 });
+    }
+}
+
 fn shape(mut v: Value) -> Value {
     if v.is_string() {
         v = json!({ "type": v });
     }
     if let Some(o) = v.as_object_mut() {
+        if let Some(t) = o.get_mut("tail").filter(|t| t.is_string()) {
+            *t = json!({ "style": t });
+        }
+        if let Some(w) = o.get_mut("wave").filter(|w| w.is_string()) {
+            *w = json!({ "order": w });
+        }
+        if let Some(s) = o.get_mut("scatter").filter(|s| s.is_string()) {
+            *s = json!({ "way": s });
+        }
+        if let Some(m) = o.get_mut("magnet").filter(|m| m.is_string()) {
+            *m = json!({ "does": m });
+        }
+        if let Some(s) = o.get_mut("surface").filter(|s| s.is_string()) {
+            *s = json!({ "look": s });
+        }
+        if let Some(d) = o.get_mut("dance").and_then(Value::as_object_mut) {
+            d.iter_mut().filter(|(k, _)| *k != "ripple").for_each(|(_, v)| step(v));
+        }
+        if let Some(p) = o.get_mut("path") {
+            if p.is_string() || p.is_array() {
+                *p = if p.is_string() { json!({ "curve": p }) } else { json!({ "points": p }) };
+            }
+            let size = p.get("size").map_or(Some(5.0), Value::as_f64);
+            let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+            let kind = p.get("curve").and_then(Value::as_str).and_then(|c| PathCurve::ALL.iter().find(|k| plain(k.label()) == plain(c)));
+            // A wrong name stays and is reported later.
+            if let (Some(kind), Some(size), Some(p)) = (kind, size, p.as_object_mut()) {
+                let (points, closed) = crate::path::curve(*kind, size as f32);
+                p.remove("curve");
+                p.remove("size");
+                p.insert("points".into(), json!(points));
+                p.entry("closed").or_insert(json!(closed));
+            }
+        }
         // A wrong size is reported later, under its own name.
         triple(&mut Notes::default(), "shape", o, "size", ["size_x", "size_y", "size_z"], true);
     }
@@ -330,6 +447,7 @@ fn transform(notes: &mut Notes, at: &str, mut v: Value) -> Value {
         triple(notes, at, o, "scale", ["scale_x", "scale_y", "scale_z"], true);
         triple(notes, at, o, "rotate", ["rotate_x", "rotate_y", "rotate_z"], false);
         triple(notes, at, o, "move", ["add_x", "add_y", "add_z"], false);
+        triple(notes, at, o, "turn", ["turn_x", "turn_y", "turn_z"], false);
         if let Some(n) = o.remove("copies") {
             o.entry("iterations").or_insert(n);
         }
@@ -442,15 +560,23 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                     }
                     continue;
                 }
+                if k == "curve" && at.ends_with(".path") {
+                    if notes.name(&here, k, v).is_some() {
+                        notes.error(&format!("{at}.size"), "needs a number");
+                    }
+                    continue;
+                }
                 let Some(slot) = f.get_mut(k) else {
                     let last = at.rsplit('.').next().unwrap_or("");
                     let shortcuts: &[&str] = match last {
-                        "" => &["about", "scene", "pattern", "palette", "background", "moves", "loop"],
+                        "" => &["about", "scene", "pattern", "palette", "background", "blur", "shadows", "ground", "moves", "loop"],
                         "shape" => &["size"],
-                        "transform" => &["copies", "scale", "rotate", "move"],
+                        "path" => &["curve", "size"],
+                        "music" => &["file"],
+                        "transform" => &["copies", "scale", "rotate", "move", "turn"],
                         "camera" => &["look_at", "fit"],
                         "camera_motion" => &["orbit", "tilt", "zoom", "travel", "lens"],
-                        l if l.starts_with("objects[") => &["pattern", "palette", "stand", "arrives", "leaves"],
+                        l if l.starts_with("objects[") => &["pattern", "palette", "stand", "arrives", "leaves", "lets_go", "holds"],
                         _ => &[],
                     };
                     let known: Vec<&str> = shortcuts.iter().copied().chain(f.keys().map(String::as_str)).collect();
@@ -489,9 +615,22 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 }
             }
         }
+        (f, p) if at.ends_with(".becomes") => {
+            if p.is_null() {
+                *f = p.clone();
+            } else if !at.starts_with("moves[") {
+                notes.error(at, "belongs in the transform of a move");
+            } else if let Some(name) = notes.name(at, "type", p) {
+                *f = json!(name);
+            }
+        }
         // "parent": null stands alone, a number grows on that object.
         (f, p) if at.ends_with(".parent") => {
             if p.is_null() || p.is_u64() { *f = p.clone() } else { notes.error(at, "needs 0 for the main form, 1 for the first object, or null to stand alone") }
+        }
+        (f @ Value::Array(_), Value::Array(p)) if at.ends_with(".path.points") => {
+            let good = |p: &Value| p.as_array().is_some_and(|a| a.len() == 3 && a.iter().all(Value::is_number));
+            if p.len() != 1 && p.iter().all(good) { *f = json!(p) } else { notes.error(at, "needs two or more points: [ [x, y, z], ... ]") }
         }
         (Value::Array(f), Value::Array(p)) if f.len() == p.len() => {
             for (i, (f, p)) in f.iter_mut().zip(p).enumerate() {
@@ -602,6 +741,72 @@ fn idle(notes: &mut Notes, p: &Project) {
             }
         }
     }
+    for n in (0..=p.objects.len()).filter(|n| p.shape_of(*n).wave.order != WaveOrder::None) {
+        let at = if n == 0 { "shape".to_owned() } else { format!("objects[{}].shape", n - 1) };
+        if !p.waves(n) {
+            notes.warnings.push(format!("{at}.wave delays what the moves change about this form itself, and no move changes it"));
+        } else if !crate::ifs::has_order(p, n) {
+            notes.warnings.push(format!("{at}.wave needs more than one copy to run through"));
+        }
+    }
+    for n in (0..=p.objects.len()).filter(|n| p.shape_of(*n).scatter != Scatter::default() && !p.scatters(*n)) {
+        let at = if n == 0 { "shape".to_owned() } else { format!("objects[{}].shape", n - 1) };
+        notes.warnings.push(format!("{at}.scatter only says how it comes apart; give a move \"scatter\": 1 in its transform, and a later one -1 to gather"));
+    }
+    for n in 0..=p.objects.len() {
+        let mut q = p.clone();
+        if p.shape_of(n).path.points.len() > 1 && q.travels_mut(n).all(|t| *t == 0.0) {
+            let at = if n == 0 { "shape".to_owned() } else { format!("objects[{}].shape", n - 1) };
+            notes.warnings.push(format!("{at}.path is not travelled; give the moves \"travel\" in the transform, 1 for the whole way"));
+        }
+    }
+    for n in 0..=p.objects.len() {
+        let at = |what: &str| if n == 0 { what.to_owned() } else { format!("objects[{}].{what}", n - 1) };
+        if crate::magnet::is_magnet(p, n) {
+            if !p.listed().any(|o| crate::magnet::reaches(p, n, o)) {
+                notes.warnings.push(format!("{} moves nothing: it leaves alone what it grows on, what grows on it, and other magnets; give it \"parent\": null", at("shape.magnet")));
+            }
+        } else if p.shape_of(n).magnet != Magnet::default() {
+            notes.warnings.push(format!("{} needs \"does\" and a strength other than 0", at("shape.magnet")));
+        } else if std::iter::once(if n == 0 { &p.transform } else { &p.objects[n - 1].transform }).chain(p.keyframes.items.iter().map(|k| if n == 0 { &k.config.transform } else { &k.config.objects[n - 1] })).any(|t| t.rest != 0.0) {
+            notes.warnings.push(format!("{} only matters for a magnet", at("transform.rest")));
+        }
+    }
+    for n in 0..=p.objects.len() {
+        let at = if n == 0 { "shape.surface".to_owned() } else { format!("objects[{}].shape.surface", n - 1) };
+        let s = p.shape_of(n).surface;
+        if s.look == Look::Plain && s != Surface::default() {
+            notes.warnings.push(format!("{at} needs a \"look\": \"Mirror\" or \"Glass\""));
+        } else if s.look != Look::Plain && p.material.hollow {
+            notes.warnings.push(format!("{at} needs solid forms; choose a finish without lines, such as Porcelain"));
+        }
+    }
+    let (shadows, ground) = (p.material.shadows, p.material.ground);
+    if shadows.on && (p.material.hollow || p.material.additive) {
+        notes.warnings.push("shadows need solid forms that do not add light; choose a finish such as Porcelain or Matte Solid".into());
+    } else if shadows.on && p.material.alpha < 99.5 {
+        notes.warnings.push("see-through forms cast pale shadows but none show on them; for those use a solid finish".into());
+    }
+    if ground.seen == GroundLook::Shadows && !shadows.on {
+        notes.warnings.push("ground \"Shadows\" is invisible without \"shadows\": true".into());
+    }
+    let danced = p.music.glow.amount != 0.0 || p.music.zoom.amount != 0.0 || (0..=p.objects.len()).any(|n| p.shape_of(n).dance.is_on());
+    if danced && p.view.audio_file.is_empty() {
+        notes.warnings.push("nothing dances without a song; add \"music\": \"song.mp3\"".into());
+    } else if !danced && !p.view.audio_file.is_empty() {
+        notes.warnings.push("the song is only heard; add a \"dance\" to a shape, or glow or zoom to the music, to make something follow it".into());
+    }
+    if p.view.blur.motion > 0.0 && p.view.blur.lens == 0.0 && p.keyframes.items.iter().all(|k| k.config == KeyframeConfig { objects: vec![Transform::default(); p.objects.len()], ..KeyframeConfig::default() }) {
+        notes.warnings.push("blur.motion needs moves: nothing moves here".into());
+    }
+    let tails = (0..=p.objects.len()).any(|n| p.shape_of(n).tail.style != TailStyle::None);
+    if (0..=p.objects.len()).any(|n| p.shape_of(n).tail.gives_light()) && (p.material.hollow || p.material.additive || p.material.alpha < 99.5) && ground.seen != GroundLook::Stage {
+        notes.warnings.push("the light of a tail falls only on solid forms and on \"ground\": \"Stage\"; choose a finish such as Porcelain or add the ground".into());
+    }
+    let still = |k: &Keyframe| k.config.transform == Transform::default() && k.config.objects.iter().all(|t| *t == Transform::default());
+    if tails && p.keyframes.items.iter().all(still) {
+        notes.warnings.push("a tail only shows behind copies that move, and only the camera moves here".into());
+    }
     if p.hide_main && p.objects.iter().all(|o| !o.visible) {
         notes.warnings.push("nothing is visible: hide_main is on and there is no visible object".into());
     }
@@ -610,6 +815,69 @@ fn idle(notes: &mut Notes, p: &Project) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn objects_let_go_and_leave_tails() {
+        let recipe = |more: &str| format!(r#"{{"objects": [{{"shape": {{"type": "Cone", "tail": "tail"}}{more}}}], "moves": [{{"transform": {{"rotate": [0, 0, 9]}}}}, {{}}, {{}}]}}"#);
+        let made = cook(&recipe(r#", "lets_go": 1, "holds": 3"#)).unwrap();
+        assert!(made.warnings.is_empty(), "{:?}", made.warnings);
+        let p = made.project;
+        assert_eq!((p.grip_of(1), p.follows(1), p.shape_of(1).tail.style), ((Some(0), Some(2)), false, TailStyle::Tail));
+        assert!(cook(&recipe(r#", "lets_go": 2, "holds": 2"#)).unwrap_err().contains("later move"));
+        assert!(cook(r#"{"shape": {"type": "Cone", "tail": "Smoke"}}"#).unwrap_err().contains("Echoes"));
+        let soft = cook(r#"{"blur": {"motion": 0.5, "lens": 0.3}}"#).unwrap();
+        assert_eq!((soft.project.view.blur.motion, soft.project.view.blur.samples, soft.warnings.len()), (0.5, 48, 0));
+        assert_eq!(cook(r#"{"blur": {"motion": 0.5}}"#).unwrap().warnings.len(), 1);
+        let c = cook(r#"{"shape": "Cube", "objects": [{}], "moves": [{"transform": {"becomes": "sphere"}}, {}, {"transform": {"becomes": "star"}, "objects": [{"becomes": "gem"}]}]}"#).unwrap().project;
+        assert_eq!(c.forms_of(0), [ShapeKind::Cube, ShapeKind::Sphere, ShapeKind::Star]);
+        assert_eq!(c.forms_of(1)[1..], [ShapeKind::Gem]);
+        assert!(cook(r#"{"transform": {"becomes": "Star"}}"#).unwrap_err().contains("a move"));
+        assert!(cook(r#"{"moves": [{"transform": {"becomes": "Blob"}}]}"#).unwrap_err().contains("Blob"));
+        let c = cook(r#"{"shape": {"type": "Cube", "scatter": "swirl"}, "objects": [{}, {"takes_moves": false}], "moves": [{"transform": {"scatter": 1}}, {"transform": {"scatter": -1}}]}"#).unwrap();
+        assert_eq!((c.project.shape.scatter.way, c.warnings.len()), (ScatterWay::Swirl, 0));
+        assert_eq!([0, 1, 2].map(|n| c.project.scattered_by(n)), [Some(0), Some(0), None]);
+        assert_eq!(cook(r#"{"shape": {"type": "Cube", "scatter": "wind"}}"#).unwrap().warnings.len(), 1);
+        let magnet = |m: &str, on: &str| cook(&format!(r#"{{"shape": "Cube", "objects": [{{"parent": {on}, "shape": {{"type": "Sphere", "magnet": {m}}}, "transform": {{"rest": 1}}}}], "moves": [{{"objects": [{{"rest": -1}}]}}]}}"#));
+        let c = magnet(r#""swirl""#, "null").unwrap();
+        assert_eq!((c.project.objects[0].shape.magnet.does, c.warnings.len()), (Force::Swirl, 0), "{:?}", c.warnings);
+        assert_eq!(magnet(r#"{"does": "push", "reach": 2}"#, "0").unwrap().warnings.len(), 1);
+        assert_eq!(magnet(r#"{"reach": 2}"#, "null").unwrap().warnings.len(), 1);
+        assert!(magnet(r#""lick""#, "null").is_err());
+        let surface = |s: &str, m: &str| cook(&format!(r#"{{"shape": {{"type": "Cube", "surface": {s}}}, "material": {m}}}"#));
+        let c = surface(r#""glass""#, r#""Porcelain""#).unwrap();
+        assert_eq!((c.project.shape.surface.look, c.warnings.len()), (Look::Glass, 0), "{:?}", c.warnings);
+        assert_eq!(surface(r#"{"tint": 1}"#, r#""Porcelain""#).unwrap().warnings.len(), 1);
+        assert_eq!(surface(r#""mirror""#, r#""Neon Cyan""#).unwrap().warnings.len(), 1);
+        assert!(surface(r#""mud""#, r#""Porcelain""#).is_err());
+        let c = cook(r#"{"shape": {"type": "Cube", "size": 2}, "shadows": true, "ground": "stage", "material": {"ambient": 0.3}}"#).unwrap();
+        let m = &c.project.material;
+        assert_eq!((m.shadows, m.ground.seen, m.ambient, c.warnings.len()), (Shadows { on: true, ..Shadows::default() }, GroundLook::Stage, 0.3, 0), "{:?}", c.warnings);
+        assert!((m.ground.height + 1.0).abs() < 0.01 && m.ground.size > 2.0, "{:?}", m.ground);
+        let c = cook(r#"{"shadows": {"softness": 0}, "ground": {"seen": "Shadows", "height": -7}, "material": "Porcelain"}"#).unwrap();
+        assert_eq!((c.project.material.shadows.on, c.project.material.shadows.softness, c.project.material.ground.height), (true, 0.0, -7.0));
+        assert_eq!(cook(r#"{"shadows": true, "material": "Neon Cyan"}"#).unwrap().warnings.len(), 1);
+        assert_eq!(cook(r#"{"ground": "Shadows"}"#).unwrap().warnings.len(), 1);
+        assert!(cook(r#"{"ground": "mud"}"#).is_err() && cook(r#"{"shadows": {"soft": 1}}"#).is_err());
+        let lamp = |m: &str| cook(&format!(r#"{{"shape": {{"type": "Cone", "tail": {{"style": "Tail", "light": 1}}}}, "moves": [{{"transform": {{"turn": [0, 0, 90]}}}}], {m}}}"#)).unwrap();
+        assert_eq!((lamp(r#""material": "Porcelain""#).project.shape.tail.light, lamp(r#""material": "Porcelain""#).warnings.len()), (1.0, 0));
+        assert_eq!((lamp(r#""material": "Neon Cyan""#).warnings.len(), lamp(r#""material": "Neon Cyan", "ground": "Stage""#).warnings.len()), (1, 0));
+        let path = |path: &str, travel: f32| cook(&format!(r#"{{"shape": {{"type": "Cube", "path": {path}}}, "moves": [{{"transform": {{"travel": {travel}}}}}]}}"#));
+        let c = path(r#"{"curve": "figure eight", "size": 4, "by": "parade"}"#, 1.0).unwrap();
+        assert_eq!((c.project.shape.path.points.len(), c.project.shape.path.closed, c.project.shape.path.by, c.warnings.len()), (12, true, PathWay::Parade, 0));
+        assert_eq!(path("[[0,0,0],[1,2,3],[4,4,4]]", 0.0).unwrap().warnings.len(), 1);
+        assert!(path(r#""Squiggle""#, 1.0).unwrap_err().contains("Figure Eight") && path("[[0,0],[1,2]]", 1.0).unwrap_err().contains("points"));
+        let dance = |music: &str, dance: &str| cook(&format!(r#"{{"shape": {{"type": "Cube", "dance": {dance}}}, "music": {music}}}"#));
+        let c = dance(r#"{"file": "a.mp3", "start": 3, "glow": 0.7}"#, r#"{"pulse": "treble", "spin": 0.2, "jump": {"to": "Bass", "fade": 1}, "ripple": 1}"#).unwrap();
+        let (m, d) = (c.project.music, c.project.shape.dance);
+        assert_eq!((c.project.view.audio_file.as_str(), m.start, m.glow.amount, m.glow.to, c.warnings.len()), ("a.mp3", 3.0, 0.7, MusicPart::Beat, 0));
+        assert_eq!((d.pulse.to, d.pulse.amount, d.spin.amount, d.spin.to, d.jump.fade, d.ripple), (MusicPart::Treble, 0.5, 0.2, MusicPart::Volume, 1.0, 1.0));
+        assert_eq!((dance(r#""a.mp3""#, "{}").unwrap().warnings.len(), dance("{}", r#"{"size": 1}"#).unwrap().warnings.len()), (1, 1));
+        assert!(dance(r#""a.mp3""#, r#"{"size": "Drums"}"#).unwrap_err().contains("Treble") && dance(r#""a.mp3""#, r#"{"wobble": 1}"#).unwrap_err().contains("ripple"));
+        let wave = |copies: u8, turn: u8| cook(&format!(r#"{{"shape": {{"type": "Cone", "wave": "first to last"}}, "transform": {{"copies": {copies}, "move": [1, 0, 0]}}, "moves": [{{"transform": {{"turn": [0, 0, {turn}]}}}}]}}"#)).unwrap();
+        assert_eq!((wave(9, 90).project.shape.wave.order, wave(9, 90).warnings.len()), (WaveOrder::Outward, 0));
+        assert_eq!((wave(9, 0).warnings.len(), wave(1, 90).warnings.len()), (1, 1));
+        assert_eq!(cook(r#"{"shape": {"type": "Cone", "tail": "Path"}}"#).unwrap().warnings.len(), 1);
+    }
 
     #[test]
     fn objects_arrive_and_leave_with_moves() {
