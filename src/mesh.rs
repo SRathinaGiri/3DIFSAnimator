@@ -677,7 +677,7 @@ pub fn import(path: &Path) -> Result<RawMesh, String> {
 fn parse_obj(text: &str) -> Result<RawMesh, String> {
     let mut m = RawMesh::default();
     for (n, line) in text.lines().enumerate() {
-        let mut words = line.split_whitespace();
+        let mut words = line.split('#').next().unwrap_or("").split_whitespace();
         match words.next() {
             Some("v") => {
                 if m.points.len() == MAX_IMPORT_POINTS {
@@ -793,6 +793,11 @@ mod tests {
         let m = parse_obj("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1/1 2/2 3/3 -1\n").unwrap();
         assert_eq!(m.tris.len(), 2);
         assert!(parse_obj("v 0 0 0\nf 1 2 3\n").is_err());
+        // Notes may follow anything, and lines are still counted right.
+        let noted = "# three\nv 0 0 0 # one\nv 1 0 0#two\n  v 1 1 0\n\nf 1/1/1 2//2 -1 # face\n#f 9 9 9\n";
+        assert_eq!(parse_obj(noted).unwrap().tris, [[0, 1, 2]]);
+        assert!(parse_obj("# a\nv 0 0 0\nf 1 1 x # face\n").unwrap_err().contains("line 3"));
+        assert!(parse_obj("v 0 0 0\nf 1 1 #1\n").unwrap().tris.is_empty());
         let ascii = "solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid";
         assert_eq!(parse_stl(ascii.as_bytes()).unwrap().tris.len(), 1);
         assert!(parse_stl(&[0xff; 60]).is_err());
