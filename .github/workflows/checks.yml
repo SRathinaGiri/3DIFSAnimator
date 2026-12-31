@@ -48,7 +48,9 @@ jobs:
             target
           key: pictures-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: rustup update stable && rustup default stable
-      - run: cargo test --locked --test render
+      # Left out: glass together with shadows, which Windows cannot draw without a
+      # graphics card. It never ends. With a card this test has to pass.
+      - run: cargo test --locked --test render -- --skip shadows_fall_where_light_is_kept_away
 
   release:
     name: Release build
