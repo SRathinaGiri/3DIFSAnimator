@@ -49,7 +49,11 @@ impl App {
                         self.add_move(i + 1, self.project.keyframes.items[i].clone());
                     }
                     if ui.button("Reverse").on_hover_text("Add a move that undoes this one, so the animation returns").clicked() {
+                        let flat = flattens(&self.project, i);
                         self.add_move(i + 1, reversed(&self.project, i));
+                        if flat {
+                            self.say("This move shrinks something to nothing, which the new move cannot undo. Use a small size such as 0.01 instead of 0.", true);
+                        }
                     }
                     if ui.add_enabled(i + 1 < count, Button::new(">")).on_hover_text("Move later").clicked() {
                         self.project.keyframes.items.swap(i, i + 1);
@@ -443,12 +447,22 @@ impl App {
     }
 }
 
+/// Whether a move makes something so flat that no other move can undo it.
+fn flattens(p: &Project, index: usize) -> bool {
+    let c = &p.keyframes.items[index].config;
+    std::iter::once(&c.transform).chain(&c.objects).any(|t| [t.scale_x, t.scale_y, t.scale_z, t.spread].iter().any(|v| v.abs() < 1e-4))
+}
+
 /// The move that takes the scene back to where `k` started.
 fn reversed(p: &Project, index: usize) -> Keyframe {
     let k = &p.keyframes.items[index];
     let m = &k.config.camera_motion;
+    // Some values stop at a limit, so only what really changed is undone.
+    let from = timeline::state_before(p, index);
+    let to = timeline::state_before(p, index + 1);
+    let back = |step: f32, from: f32, to: f32| if (to - from - step).abs() < 1e-3 { -step } else { from - to };
     let inverse = |v: f32| if v.abs() < 1e-4 { 1.0 } else { 1.0 / v };
-    let undo = |t: &Transform| Transform {
+    let undo = |t: &Transform, a: &Transform, b: &Transform| Transform {
         scale_x: inverse(t.scale_x),
         scale_y: inverse(t.scale_y),
         scale_z: inverse(t.scale_z),
@@ -458,21 +472,21 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         add_x: -t.add_x,
         add_y: -t.add_y,
         add_z: -t.add_z,
-        iterations: -t.iterations,
+        iterations: back(t.iterations, a.iterations, b.iterations),
         twist: -t.twist,
         spread: inverse(t.spread),
         hue: -t.hue,
         warp: -t.warp,
         morph: -t.morph,
-        absent: -t.absent,
+        absent: back(t.absent, a.absent, b.absent),
         raise: -t.raise,
         raise_step: -t.raise_step,
         turn_x: -t.turn_x,
         turn_y: -t.turn_y,
         turn_z: -t.turn_z,
-        grip: -t.grip,
-        scatter: -t.scatter,
-        rest: -t.rest,
+        grip: back(t.grip, a.grip, b.grip),
+        scatter: back(t.scatter, a.scatter, b.scatter),
+        rest: back(t.rest, a.rest, b.rest),
         travel: -t.travel,
         becomes: None,
         says: Default::default(),
@@ -480,17 +494,17 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         beat: Beat::default(),
     };
     let camera_motion = CameraMotion {
-        zoom_delta: -m.zoom_delta,
+        zoom_delta: back(m.zoom_delta, from.camera.distance, to.camera.distance),
         pitch_delta: -m.pitch_delta,
         yaw_turns: -m.yaw_turns,
         pan_x: -m.pan_x,
         pan_y: -m.pan_y,
         pan_z: -m.pan_z,
-        fov_delta: -m.fov_delta,
+        fov_delta: back(m.fov_delta, from.camera.fov, to.camera.fov),
     };
     let undo = |n: usize, t: &Transform| {
         let was = p.forms_before(n, index).pop().filter(|_| t.changes_form());
-        Transform { becomes: was.map(|w| w.kind).filter(|_| t.becomes.is_some()), says: was.map(|w| w.says).filter(|_| !t.says.is_empty()).unwrap_or_default(), ..undo(t) }
+        Transform { becomes: was.map(|w| w.kind).filter(|_| t.becomes.is_some()), says: was.map(|w| w.says).filter(|_| !t.says.is_empty()).unwrap_or_default(), ..undo(t, from.of(n), to.of(n)) }
     };
     let objects = k.config.objects.iter().enumerate().map(|(i, t)| undo(i + 1, t)).collect();
     Keyframe { config: KeyframeConfig { transform: undo(0, &k.config.transform), objects, camera_motion }, ..*k }
@@ -499,6 +513,36 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reversed_move_returns_from_every_limit() {
+        for way in [-1.0, 1.0] {
+            let mut p = Project::default();
+            p.add_object(Object::default());
+            p.transform.iterations = 5.0;
+            p.objects[0].transform = Transform { iterations: 7.0, absent: 0.4, grip: 0.3, scatter: 0.6, rest: 0.2, ..Transform::base_default() };
+            p.keyframes.items = vec![Keyframe::default()];
+            let far = Transform { scale_x: 0.5, spread: 3.0, rotate_z: 70.0, iterations: 900.0 * way, absent: way, grip: way, scatter: way, rest: way, ..Transform::default() };
+            let c = &mut p.keyframes.items[0].config;
+            (c.transform, c.objects) = (far, vec![far]);
+            c.camera_motion = CameraMotion { zoom_delta: 20.0 * way, fov_delta: 200.0 * way, pan_x: 3.0, yaw_turns: 0.7, ..CameraMotion::default() };
+            assert!(!flattens(&p, 0));
+            p.keyframes.items.push(reversed(&p, 0));
+            let (a, b) = (timeline::state_before(&p, 0), timeline::state_before(&p, 2));
+            let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
+            for n in 0..2 {
+                let (a, b) = (a.of(n), b.of(n));
+                [(a.scale_x, b.scale_x), (a.spread, b.spread), (a.rotate_z, b.rotate_z), (a.iterations, b.iterations), (a.absent, b.absent), (a.grip, b.grip), (a.scatter, b.scatter), (a.rest, b.rest)].into_iter().for_each(|(a, b)| near(a, b));
+            }
+            let (a, b) = (a.camera, b.camera);
+            [(a.distance, b.distance), (a.fov, b.fov), (a.center_x, b.center_x), (a.azimuth, b.azimuth)].into_iter().for_each(|(a, b)| near(a, b));
+            // Nothing stops at a limit here, so the numbers stay round.
+            p.keyframes.items[0].config = KeyframeConfig { camera_motion: CameraMotion { zoom_delta: -0.1, ..CameraMotion::default() }, ..KeyframeConfig::default() };
+            assert_eq!(reversed(&p, 0).config.camera_motion.zoom_delta, 0.1);
+            p.keyframes.items[0].config.transform.scale_y = 0.0;
+            assert!(flattens(&p, 0));
+        }
+    }
 
     #[test]
     fn a_reversed_move_melts_back() {
