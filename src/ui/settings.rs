@@ -2,6 +2,7 @@
 
 use super::{App, THEMES, data_dir, export_dialog, filetype, style::*};
 use crate::export::Format;
+use crate::graphics;
 use crate::presets::EXPORT_PRESETS;
 use crate::project::*;
 use eframe::egui::*;
@@ -24,7 +25,8 @@ pub struct Settings {
     /// Where the file windows open. Empty leaves it to the system.
     pub projects: String,
     pub exports: String,
-    /// The file the last project was saved to, if any.
+    /// The file the last project was saved to, as versions up to 1.5 kept it.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<PathBuf>,
 }
 impl Default for Settings {
@@ -49,12 +51,16 @@ impl Settings {
     }
 
     pub fn load() -> Option<Self> {
-        serde_json::from_str(&std::fs::read_to_string(Self::path()).ok()?).ok()
+        Self::load_from(&data_dir())
+    }
+
+    pub fn load_from(dir: &Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).ok()?).ok()
     }
 
     pub fn save(&self) {
         let _ = std::fs::create_dir_all(data_dir());
-        let _ = std::fs::write(Self::path(), serde_json::to_string_pretty(self).unwrap_or_default());
+        let _ = crate::store::write(&Self::path(), serde_json::to_string_pretty(self).unwrap_or_default().as_bytes());
     }
 }
 
@@ -71,6 +77,8 @@ pub struct Draft {
     /// Change the open project as well.
     here: bool,
     opens: filetype::State,
+    /// None leaves it to the program.
+    graphics: Option<graphics::System>,
 }
 
 /// Picture size: a list of common ones and two numbers.
@@ -130,6 +138,7 @@ impl App {
                 theme: ctx.options(|o| o.theme_preference),
                 here: true,
                 opens: filetype::state(),
+                graphics: graphics::choice(),
             });
         }
     }
@@ -197,6 +206,20 @@ impl App {
                         ui.radio_value(&mut d.theme, theme, name);
                     }
                 });
+                ui.horizontal(|ui| {
+                    label(ui, "Graphics");
+                    let name = |g: Option<graphics::System>| g.map_or("Automatic", |g| g.label());
+                    ComboBox::from_id_salt("graphics").width(170.0).selected_text(name(d.graphics)).show_ui(ui, |ui| {
+                        for g in std::iter::once(None).chain(graphics::ALL.iter().copied().map(Some)) {
+                            ui.selectable_value(&mut d.graphics, g, name(g));
+                        }
+                    })
+                    .response
+                    .on_hover_text("Try another one if the program crashes or draws wrong pictures");
+                    if let Some(now) = graphics::current() {
+                        ui.label(RichText::new(format!("now {}; changes need a restart", now.label())).color(look().dim));
+                    }
+                });
                 ui.checkbox(&mut s.full_screen, "Start in full screen").on_hover_text("F11 switches it on and off");
 
                 if cfg!(windows) {
@@ -223,6 +246,7 @@ impl App {
                     let old = std::mem::take(&mut d.settings);
                     d.settings = Settings { projects: old.projects, exports: old.exports, last: old.last, ..Settings::default() };
                     d.theme = ThemePreference::Dark;
+                    d.graphics = None;
                 }
                 answer = buttons(ui, "Save", true);
             });
@@ -257,6 +281,7 @@ impl App {
         self.habits = self.project.view.habits();
         self.export = export_dialog::State::new(&self.settings.export);
         self.settings.save();
+        graphics::choose(d.graphics);
         if let Some((theme, name)) = THEMES.into_iter().find(|t| t.0 == d.theme)
             && theme != ctx.options(|o| o.theme_preference)
         {

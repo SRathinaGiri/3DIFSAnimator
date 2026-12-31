@@ -10,7 +10,13 @@ const OPTS: Options = Options { width: 320, height: 180, quality: 100.0, supersa
 /// connections were opened at the same moment.
 fn renderer() -> Option<Renderer> {
     static GPU: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, String>> = std::sync::OnceLock::new();
-    GPU.get_or_init(Gpu::headless).clone().map(Renderer::new).map_err(|e| eprintln!("skipped: {e}")).ok()
+    let system = std::env::var("IFS_GRAPHICS").ok().map(|s| ifs_animator::graphics::System::parse(&s).expect("IFS_GRAPHICS names no system"));
+    let gpu = GPU.get_or_init(|| Gpu::headless(system)).clone();
+    // Where a graphics card is expected, passing without one would mislead.
+    if let (Err(e), true) = (&gpu, std::env::var_os("IFS_NEED_GPU").is_some()) {
+        panic!("no graphics card: {e}");
+    }
+    gpu.map(Renderer::new).map_err(|e| eprintln!("skipped: {e}")).ok()
 }
 
 fn shot(r: &mut Renderer, p: &Project, o: Options) -> Image {
@@ -204,7 +210,9 @@ fn blur_softens_only_what_it_should() {
     let sharp = shot(&mut r, &p, OPTS);
     p.view.blur.lens = 1.0;
     let focused = soft(&mut r, &p, 0);
-    assert_eq!(px(&focused, 160, 90), [200, 100, 50, 255]);
+    // Not every graphics system can add up light exactly.
+    let off = px(&focused, 160, 90).iter().zip([200u8, 100, 50, 255]).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+    assert!(off <= if std::env::var("IFS_GRAPHICS").is_ok_and(|g| g == "gl") { 2 } else { 0 }, "{off}");
     assert!(between(&focused) < between(&sharp) + 900, "{} {}", between(&focused), between(&sharp));
     p.view.blur.focus = 0.5;
     assert!(between(&soft(&mut r, &p, 0)) > between(&focused) * 4);

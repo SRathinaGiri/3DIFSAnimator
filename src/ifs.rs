@@ -9,7 +9,7 @@ use crate::magnet;
 use crate::path::Track;
 use crate::project::*;
 use crate::tails;
-use crate::timeline::{Clock, Pose, state_before};
+use crate::timeline::{Clock, Pose, states};
 use glam::{Affine3A, EulerRot, Mat3, Mat3A, Quat, Vec3, Vec3A, vec3};
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -874,7 +874,7 @@ struct Run {
 impl Run {
     /// The same all through the animation, so that no copy changes its place.
     fn of(p: &Project, n: usize) -> Self {
-        let most = (0..=p.keyframes.items.len()).map(|i| state_before(p, i).of(n).iterations).fold(1.0, f32::max).min(MAX_ITERATIONS as f32);
+        let most = states(p).map(|s| s.of(n).iterations).fold(1.0, f32::max).min(MAX_ITERATIONS as f32);
         let s = p.shape_of(n);
         let maps = structure_maps(s.structure, &s.maps).len();
         let folds = fold_matrices(s.fold_mode, s.fold_count).len();
@@ -1367,6 +1367,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline::state_before;
     use crate::timeline::pose_at;
 
     fn at(i: &Instance) -> Vec3 {

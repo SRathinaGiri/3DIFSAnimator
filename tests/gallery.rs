@@ -5,7 +5,7 @@ use ifs_animator::{export, presets, project::*, render::*, timeline};
 
 fn sheet(name: &str, scenes: Vec<Project>) {
     let dir = std::env::var("GALLERY").expect("GALLERY names a folder");
-    let mut r = Renderer::new(Gpu::headless().unwrap());
+    let mut r = Renderer::new(Gpu::headless(None).unwrap());
     for (i, mut p) in scenes.into_iter().enumerate() {
         (p.view.render_width, p.view.render_height, p.view.show_floor) = (400.0, 300.0, false);
         p.sanitize();
@@ -89,7 +89,7 @@ fn flowers() {
     let from: u64 = std::env::var("FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let film = std::env::var("FLOWER").ok().and_then(|v| v.parse::<u64>().ok());
     let colours = Colours::ALL[std::env::var("COLOURS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0)].0;
-    let mut r = Renderer::new(Gpu::headless().unwrap());
+    let mut r = Renderer::new(Gpu::headless(None).unwrap());
     let (w, h, across, down) = (320usize, 250usize, 6usize, 5usize);
     let mut all = Image { width: (w * across) as u32, height: (h * down) as u32, rgba: vec![0; w * across * h * down * 4] };
     for n in 0..across * down {
@@ -118,7 +118,7 @@ fn worlds() {
     let planets = std::env::var("WORLD").is_ok_and(|w| w == "p");
     let (from, one, kind) = (number("FROM").unwrap_or(1), number("ONE"), number("KIND").unwrap_or(0) as usize);
     let colours = Colours::ALL[number("COLOURS").unwrap_or(0) as usize].0;
-    let mut r = Renderer::new(Gpu::headless().unwrap());
+    let mut r = Renderer::new(Gpu::headless(None).unwrap());
     let (w, h, across, down) = (380usize, 300usize, 5usize, 4usize);
     let mut all = Image { width: (w * across) as u32, height: (h * down) as u32, rgba: vec![0; w * across * h * down * 4] };
     for n in 0..across * down {

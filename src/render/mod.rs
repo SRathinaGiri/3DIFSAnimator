@@ -11,6 +11,7 @@ use crate::{scatter, tails};
 use eframe::wgpu;
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -103,6 +104,8 @@ pub struct Gpu {
     /// See [`Traces`]. Each is made when first needed, as that takes the
     /// graphics card a few seconds.
     traces: [[OnceLock<wgpu::RenderPipeline>; 4]; 2],
+    /// Which of these are being made, or are there already.
+    begun: [[AtomicBool; 4]; 2],
     solid: [wgpu::RenderPipeline; 3],
     sorted: wgpu::RenderPipeline,
     edge: [wgpu::RenderPipeline; 3],
@@ -123,6 +126,7 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
         required_limits: wgpu::Limits {
             max_texture_dimension_2d: have.max_texture_dimension_2d.min(16384),
             max_buffer_size: have.max_buffer_size.min(1 << 30),
+            max_storage_buffer_binding_size: have.max_storage_buffer_binding_size.min(1 << 30),
             ..wgpu::Limits::default()
         },
         required_features: adapter.features() & PRECISE,
@@ -134,16 +138,38 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
 
 impl Gpu {
     /// A device without a window, for the command line and tests.
-    pub fn headless() -> Result<Arc<Self>, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    /// Without a system to use, the driver library chooses one.
+    pub fn headless(system: Option<crate::graphics::System>) -> Result<Arc<Self>, String> {
+        let mut setup = wgpu::InstanceDescriptor::new_without_display_handle();
+        if let Some(s) = system {
+            setup.backends = s.backends();
+        }
+        let instance = wgpu::Instance::new(setup);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: system == Some(crate::graphics::System::Software),
             ..Default::default()
         }))
         .map_err(|e| format!("no usable graphics adapter: {e}"))?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&device_descriptor(&adapter))).map_err(|e| e.to_string())?;
         Ok(Self::new(device, queue))
+    }
+
+    /// Have these made in the background, which takes some graphics drivers half
+    /// a minute. True once all of them are there.
+    fn prepare(self: &Arc<Self>, what: &[(Traces, bool)]) -> bool {
+        // All of them, so that none has to wait for another.
+        what.iter().filter(|(w, shadows)| {
+            let (s, w, shadows) = (*shadows as usize, *w, *shadows);
+            if !self.begun[s][w as usize].swap(true, Relaxed) {
+                let gpu = self.clone();
+                std::thread::spawn(move || {
+                    gpu.traces(w, shadows);
+                });
+            }
+            self.traces[s][w as usize].get().is_none()
+        }).count() == 0
     }
 
     fn traces(&self, what: Traces, shadows: bool) -> &wgpu::RenderPipeline {
@@ -255,7 +281,7 @@ impl Gpu {
         let (down, up, sum) = (screen("fs_down", HDR), screen("fs_up", HDR), screen("fs_sum", sum_format(&device)));
         let (finish, stereo) = (screen("fs_finish", OUT), screen("fs_stereo", OUT));
         let blank = target(&device, 1, 1, HDR, 1).create_view(&Default::default());
-        Arc::new(Self { device, queue, scene_layout, post_layout, ray_layout, traces: Default::default(), sampler, solid, sorted, edge, floor, down, up, sum, finish, stereo, blank })
+        Arc::new(Self { device, queue, scene_layout, post_layout, ray_layout, traces: Default::default(), begun: Default::default(), sampler, solid, sorted, edge, floor, down, up, sum, finish, stereo, blank })
     }
 }
 
@@ -319,22 +345,34 @@ fn target(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat, sa
 struct GrowBuffer {
     buffer: wgpu::Buffer,
     usage: wgpu::BufferUsages,
+    /// Bytes of data that did not fit in one buffer of this graphics card.
+    refused: Option<u64>,
+}
+
+/// How large to make a buffer for so much data, or none if it cannot be bound.
+fn room_for(bytes: u64, limit: u64) -> Option<u64> {
+    (bytes <= limit).then(|| (bytes + bytes / 4).next_multiple_of(256).min(limit).max(bytes))
 }
 
 impl GrowBuffer {
     fn new(device: &wgpu::Device, usage: wgpu::BufferUsages) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST;
-        Self { buffer: Self::alloc(device, usage, 1024), usage }
+        Self { buffer: Self::alloc(device, usage, 1024), usage, refused: None }
     }
     fn alloc(device: &wgpu::Device, usage: wgpu::BufferUsages, size: u64) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false })
     }
     fn write(&mut self, gpu: &Gpu, data: &[u8]) {
         if data.len() as u64 > self.buffer.size() {
-            let limit = gpu.device.limits().max_storage_buffer_binding_size;
-            let size = (data.len() as u64 * 5 / 4).next_multiple_of(256);
-            self.buffer = Self::alloc(&gpu.device, self.usage, size.min(limit).max(data.len() as u64));
+            let limits = gpu.device.limits();
+            let bytes = data.len() as u64;
+            let Some(size) = room_for(bytes, limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)) else {
+                self.refused = Some(bytes);
+                return;
+            };
+            self.buffer = Self::alloc(&gpu.device, self.usage, size);
         }
+        self.refused = None;
         gpu.queue.write_buffer(&self.buffer, 0, data);
     }
 }
@@ -374,6 +412,8 @@ pub struct Stats {
     pub limited: bool,
     /// The imported mesh could not be loaded; a cube is shown instead.
     pub mesh_error: Option<String>,
+    /// Shadows, mirrors and glass are still missing. See [`Renderer::hurried`].
+    pub preparing: bool,
 }
 
 pub struct Image {
@@ -664,6 +704,9 @@ pub struct Renderer {
     built: Instances,
     built_key: Option<BuiltKey>,
     is_stereo: bool,
+    /// Rather leave out shadows, mirrors and glass than wait until the graphics
+    /// card is ready for them.
+    pub hurried: bool,
 }
 
 impl Renderer {
@@ -692,6 +735,7 @@ impl Renderer {
             built: Instances::default(),
             built_key: None,
             is_stereo: false,
+            hurried: false,
             gpu,
         }
     }
@@ -828,14 +872,29 @@ impl Renderer {
         if p.material.gradient_cycles == 0.0 && !(0..=p.objects.len()).any(|n| p.scatters(n)) {
             pose.progress = 0.0;
         }
-        let history = p.needs_history().then(|| (p.transform, p.keyframes.clone(), p.animation.clone()));
-        if history.is_none() {
+        let historic = p.needs_history();
+        if !historic {
             pose.frame = 0.0;
         }
-        let key = BuiltKey { shape: p.shape.clone(), objects: p.objects.clone(), hide_main: p.hide_main, material: Material { shadows: Shadows::default(), ground: Ground::default(), ..p.material.clone() }, history, forms: (0..=p.objects.len()).map(|n| p.forms_of(n)).collect(), pose };
-        if self.built_key.as_ref() == Some(&key) {
+        let material = Material { shadows: Shadows::default(), ground: Ground::default(), ..p.material.clone() };
+        let forms = (0..=p.objects.len()).map(|n| p.forms_of(n)).collect();
+        // Compared piece by piece, as copying long scenes takes longer.
+        if self.built_key.as_ref().is_some_and(|k| {
+            k.pose == pose
+                && k.hide_main == p.hide_main
+                && k.material == material
+                && k.shape == p.shape
+                && k.objects == p.objects
+                && k.forms == forms
+                && match &k.history {
+                    Some((t, k, a)) => historic && *t == p.transform && *k == p.keyframes && *a == p.animation,
+                    None => !historic,
+                }
+        }) {
             return false;
         }
+        let history = historic.then(|| (p.transform, p.keyframes.clone(), p.animation.clone()));
+        let key = BuiltKey { shape: p.shape.clone(), objects: p.objects.clone(), hide_main: p.hide_main, material, history, forms, pose };
         let mut triangles: Vec<usize> = self.slots.iter().take(p.objects.len() + 1).map(|s| s.mesh().triangle_count()).collect();
         for s in self.slots.iter().skip(p.objects.len() + 2) {
             let t = &mut triangles[s.look.object];
@@ -930,10 +989,10 @@ impl Renderer {
     }
 
     /// Fill the order buffer with every triangle, farthest first.
-    fn sort_triangles(&mut self, cam: &CameraFrame) -> u32 {
+    fn sort_triangles(&mut self, cam: &CameraFrame, all: bool) -> u32 {
         let mut keys: Vec<(f32, u32, u32)> = Vec::new();
         let f = cam.forward;
-        for g in self.built.groups.iter().filter(|g| !self.shines(g)) {
+        for g in self.built.groups.iter().filter(|g| all || !self.shines(g)) {
             let slot = &self.slots[g.mesh];
             let first = slot.first_vertex as usize / 3;
             let count = slot.mesh().triangle_count();
@@ -1060,6 +1119,11 @@ impl Renderer {
         if w.max(h).max(layout.out.0).max(layout.out.1) > max {
             return Err(format!("a {}x{} picture exceeds this graphics card's limit of {max} pixels per side", layout.out.0, layout.out.1));
         }
+        // It has to come back to memory in one piece as well.
+        let bytes = (layout.out.0 as u64 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64) * layout.out.1 as u64;
+        if bytes > self.gpu.device.limits().max_buffer_size {
+            return Err(format!("a {}x{} picture is too large for this graphics card", layout.out.0, layout.out.1));
+        }
         let fits = w.max(h) * 2 <= max && w as u64 * h as u64 * 4 <= MAX_SCENE_PIXELS;
         let scale = if o.supersample && fits && samples.len() < 8 { 2 } else { 1 };
 
@@ -1076,21 +1140,30 @@ impl Renderer {
         let mut sorted = 0;
         let mut sorted_for = None;
         let mut waiting = std::collections::VecDeque::new();
+        let mut preparing = false;
         for (number, sample) in samples.iter().enumerate() {
             let pose = &sample.pose;
             let moved = self.update_instances(p, pose);
             triangles = self.parts().iter().map(|(m, list)| m.triangle_count() * list.len()).sum::<usize>();
             let cam = CameraFrame::new(&pose.camera);
-            if moved || sorted_for != Some(cam.forward) {
-                sorted = if !m.hollow && blend == Blend::Alpha && triangles <= MAX_SORTED_TRIANGLES { self.sort_triangles(&cam) } else { 0 };
-                sorted_for = Some(cam.forward);
-            }
 
             let shiny = !m.hollow && self.built.groups.iter().any(|g| self.shines(g));
-            let many = shiny && self.shiny_copies() > MANY_SHINY;
             // Light that adds up casts no shadows, and lines are too thin to.
             let cast = !m.hollow && !m.additive && m.shadows.on;
             let ground = m.ground.seen != GroundLook::None;
+            // What else has to wait for the light.
+            let shaded = !m.hollow && blend == Blend::Opaque && (cast || self.glowing > 0);
+            let needed = [(shiny || shaded, Traces::Depth, false), (shiny, Traces::Shiny, cast), (shaded, Traces::Shaded, cast), (ground, Traces::Ground, cast)];
+            let needed: Vec<_> = needed.into_iter().filter(|n| n.0).map(|n| (n.1, n.2)).collect();
+            // Those who wait may as well have them made side by side.
+            preparing = !gpu.prepare(&needed) && self.hurried;
+            let [shiny, cast, ground, shaded] = [shiny, cast, ground, shaded].map(|on| on && !preparing);
+            if moved || sorted_for != Some(cam.forward) {
+                sorted = if !m.hollow && blend == Blend::Alpha && triangles <= MAX_SORTED_TRIANGLES { self.sort_triangles(&cam, preparing) } else { 0 };
+                sorted_for = Some(cam.forward);
+            }
+
+            let many = shiny && self.shiny_copies() > MANY_SHINY;
             self.casts = cast;
             if shiny || cast {
                 self.trace();
@@ -1139,6 +1212,7 @@ impl Renderer {
                 };
                 buffer.write(&self.gpu, bytemuck::bytes_of(&uniform));
         }
+            self.check_size()?;
 
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         let t = self.targets.as_ref().expect("targets were just created");
@@ -1171,13 +1245,11 @@ impl Renderer {
                 .forget_lifetime()
             };
             let copies = |pass: &mut wgpu::RenderPass, shiny: bool| {
-                for g in self.built.groups.iter().filter(|g| (!m.hollow && self.shines(g)) == shiny) {
+                for g in self.built.groups.iter().filter(|g| (!m.hollow && !preparing && self.shines(g)) == shiny) {
                     let s = &self.slots[g.mesh];
                     pass.draw(s.first_vertex..s.first_vertex + s.mesh().vertices.len() as u32, g.start as u32..g.end as u32);
                 }
             };
-            // What else has to wait for the light.
-            let shaded = !m.hollow && blend == Blend::Opaque && (cast || self.glowing > 0);
             let light = shiny || shaded || ground;
             let mut pass = start(&mut enc, true, !light);
             pass.set_bind_group(0, &group, &[]);
@@ -1287,6 +1359,7 @@ impl Renderer {
             triangles,
             limited: self.built.limited,
             mesh_error: self.slots.iter().find_map(|s| s.error.clone()),
+            preparing,
         })
     }
 
@@ -1315,6 +1388,21 @@ impl Renderer {
         let bloom = t.bloom.first().unwrap_or(&gpu.blank);
         let to = t.eyes[eye].create_view(&Default::default());
         self.post_pass(enc, &gpu.finish, light, bloom, params, &to, false);
+    }
+
+    /// Say so if the scene needs more than the graphics card can take in one
+    /// piece, instead of asking it to. Everything is then sent anew next time.
+    fn check_size(&mut self) -> Result<(), String> {
+        let all = [&mut self.vertices, &mut self.edges, &mut self.instances, &mut self.order, &mut self.glows].into_iter().chain(&mut self.rays);
+        let Some(most) = all.filter_map(|b| b.refused.take()).max() else { return Ok(()) };
+        self.slots.clear();
+        self.roots.clear();
+        self.built.groups.clear();
+        self.built.list.clear();
+        self.built_key = None;
+        self.traced = false;
+        let limit = self.gpu.device.limits().max_storage_buffer_binding_size;
+        Err(format!("this scene is too heavy for the graphics card: one part has {} MB and the limit is {} MB. Use smaller meshes, less mesh detail or fewer copies", most.div_ceil(1 << 20), limit >> 20))
     }
 
     /// The most recently rendered picture.

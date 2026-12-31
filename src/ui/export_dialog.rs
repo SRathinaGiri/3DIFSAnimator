@@ -243,6 +243,18 @@ impl App {
         self.keep(&self.project);
         let (start, end) = self.export.range.unwrap_or((0, timeline::total_frames(&self.project) - 1));
         let job = Job { project: self.project.clone(), format, path, start, end };
+        let there = export::in_the_way(&job);
+        if there > 0
+            && rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("Replace pictures?")
+                .set_description(format!("This folder already holds {there} of these pictures. Replace them?"))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                != rfd::MessageDialogResult::Yes
+        {
+            return;
+        }
         self.job = Some(export::start(self.renderer.gpu.clone(), job));
         self.export.open = false;
     }

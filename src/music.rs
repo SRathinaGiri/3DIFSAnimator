@@ -4,7 +4,7 @@ use crate::project::{Animation, MusicPart, Project, Step};
 use rayon::prelude::*;
 use std::f32::consts::{PI, TAU};
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// Moments listened to in every second.
 const RATE: f32 = 100.0;
@@ -38,14 +38,41 @@ pub enum State {
     Failed(String),
 }
 
+/// Songs an export needs, which stay until it is done.
+static HELD: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+/// Keeps a song from being forgotten.
+pub struct Hold(String);
+
+impl Hold {
+    pub fn new(file: &str) -> Self {
+        HELD.lock().unwrap_or_else(|e| e.into_inner()).push(file.into());
+        Self(file.into())
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = held.iter().position(|h| *h == self.0) {
+            held.swap_remove(i);
+        }
+    }
+}
+
 static HEARD: RwLock<Vec<(String, State)>> = RwLock::new(vec![]);
 
 fn put(file: &str, state: State) {
     let mut heard = HEARD.write().unwrap_or_else(|e| e.into_inner());
     heard.retain(|h| h.0 != file);
     // Sound takes room, so only the latest songs stay.
-    let extra = heard.len().saturating_sub(2);
-    heard.drain(..extra);
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let mut extra = heard.iter().filter(|h| !held.contains(&h.0)).count().saturating_sub(2);
+    heard.retain(|h| {
+        let goes = extra > 0 && !held.contains(&h.0);
+        extra -= goes as usize;
+        !goes
+    });
     heard.push((file.to_owned(), state));
 }
 

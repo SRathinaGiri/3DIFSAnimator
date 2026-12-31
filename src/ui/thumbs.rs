@@ -81,7 +81,9 @@ pub fn studio(p: &mut Project) {
 
 impl Thumbs {
     pub fn new(gpu: Arc<Gpu>) -> Self {
-        Self { renderer: Renderer::new(gpu), entries: HashMap::new(), budget: PER_FRAME, frozen: false, subject: None }
+        let mut renderer = Renderer::new(gpu);
+        renderer.hurried = true;
+        Self { renderer, entries: HashMap::new(), budget: PER_FRAME, frozen: false, subject: None }
     }
 
     pub fn begin_frame(&mut self, frozen: bool) {
@@ -122,8 +124,12 @@ impl Thumbs {
                 ctx.request_repaint();
             }
             let o = Options { width: WIDTH, height: HEIGHT, quality: 100.0, supersample: true, transparent: false, draft: true };
-            if self.renderer.render(p, &pose, &o).is_ok() {
+            if let Ok(stats) = self.renderer.render(p, &pose, &o) {
                 self.store(state, key, signature, hovered);
+                if stats.preparing && let Some(e) = self.entries.get_mut(key) {
+                    e.outdated = true;
+                    ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                }
             }
             if hovered {
                 self.subject = Some(subject);

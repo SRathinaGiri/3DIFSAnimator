@@ -11,7 +11,8 @@ only describes what they want to see; never ask them for numbers or JSON.
 
 ## The tool
 
-`bin/ifs-render.exe` in this skill's folder (Windows, needs a graphics card).
+`bin/ifs-render.exe` in this skill's folder (Windows, needs a graphics card;
+if pictures come out wrong, try `--graphics vulkan`, `dx12` or `opengl`).
 Quote the path. If it is missing or will not run on this system, look for
 `ifs-render` on the PATH or in the user's IFS Animator folder. Failing that, say
 that it has to be built from the IFS Animator source with

@@ -1492,18 +1492,15 @@ impl Project {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut p = Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        // Imported meshes are stored relative to the project when possible.
+        // Imported meshes are stored relative to the project when possible. From
+        // here on they are found from any folder.
+        let dir = folder_of(path);
         for s in p.shapes_mut() {
-            if !s.mesh_path.is_empty()
-                && Path::new(&s.mesh_path).is_relative()
-                && let Some(dir) = path.parent()
-            {
+            if !s.mesh_path.is_empty() && Path::new(&s.mesh_path).is_relative() {
                 s.mesh_path = dir.join(&s.mesh_path).to_string_lossy().into_owned();
             }
         }
-        if let Some(dir) = path.parent() {
-            p.find_song(dir);
-        }
+        p.find_song(&dir);
         Ok(p)
     }
 
@@ -1702,10 +1699,7 @@ impl Project {
         }
         loop {
             // Count at every pose, as copies may only be added by a later move.
-            let most = (0..=self.keyframes.items.len()).map(|i| {
-                let pose = crate::timeline::state_before(self, i);
-                crate::ifs::requested_copies(self, &pose).iter().sum::<usize>()
-            });
+            let most = crate::timeline::states(self).map(|pose| crate::ifs::requested_copies(self, &pose).iter().sum::<usize>());
             if most.max().unwrap_or(0) <= limit {
                 return n;
             }
@@ -1976,17 +1970,19 @@ impl Project {
     /// Write through a temporary file so a crash never truncates a project.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let mut copy = self.clone();
-        for s in copy.shapes_mut() {
-            if let Some(dir) = path.parent()
-                && let Ok(rel) = Path::new(&s.mesh_path).strip_prefix(dir)
+        let folder = folder_of(path);
+        let shorter = |file: &mut String| {
+            // A file that is not there may be meant relative to the project.
+            if !file.is_empty()
+                && let Ok(full) = std::path::absolute(&*file)
+                && (Path::new(&*file).is_absolute() || full.exists())
             {
-                s.mesh_path = rel.to_string_lossy().into_owned();
+                *file = full.strip_prefix(&folder).unwrap_or(&full).to_string_lossy().into_owned();
             }
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, copy.to_json())
-            .and_then(|_| std::fs::rename(&tmp, path))
-            .map_err(|e| format!("{}: {e}", path.display()))
+        };
+        copy.shapes_mut().for_each(|s| shorter(&mut s.mesh_path));
+        shorter(&mut copy.view.audio_file);
+        crate::store::write(path, copy.to_json().as_bytes())
     }
 
     /// Clamp everything to ranges the renderer can handle.
@@ -2177,6 +2173,12 @@ impl Project {
     }
 }
 
+/// The full name of the folder a file is in.
+fn folder_of(path: &Path) -> std::path::PathBuf {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    full.parent().unwrap_or(&full).to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2203,6 +2205,31 @@ mod tests {
         p.join();
         assert_eq!(p.shape.chance.seed, p.objects[0].shape.chance.seed);
         assert_eq!(p.keyframes.items[0].config.transform.morph, 104.0);
+    }
+
+    #[test]
+    fn files_are_found_wherever_the_project_goes() {
+        let root = std::env::temp_dir().join(format!("ifs-links-{}", std::process::id()));
+        for d in ["src/songs", "dest"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let (mesh, song) = (root.join("src").join("model.obj"), root.join("src").join("songs").join("a.wav"));
+        std::fs::write(&mesh, "v 0 0 0").unwrap();
+        std::fs::write(&song, "").unwrap();
+        std::fs::write(root.join("src/in.ifs"), r#"{"shape":{"type":"Imported Mesh","mesh_path":"model.obj"},"view":{"audio_file":"songs/a.wav"}}"#).unwrap();
+        // Saved elsewhere, next to its files, and then all moved together.
+        for to in ["dest/out.ifs", "src/again.ifs"] {
+            Project::load(&root.join("src/in.ifs")).unwrap().save(&root.join(to)).unwrap();
+            let p = Project::load(&root.join(to)).unwrap();
+            for (found, file) in [(&p.shape.mesh_path, &mesh), (&p.view.audio_file, &song)] {
+                assert_eq!(std::fs::canonicalize(found).unwrap(), std::fs::canonicalize(file).unwrap(), "{to}");
+            }
+        }
+        let moved = root.join("moved");
+        std::fs::rename(root.join("src"), &moved).unwrap();
+        let p = Project::load(&moved.join("again.ifs")).unwrap();
+        assert!(Path::new(&p.shape.mesh_path).exists() && Path::new(&p.view.audio_file).exists(), "{} {}", p.shape.mesh_path, p.view.audio_file);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

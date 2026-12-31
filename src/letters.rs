@@ -31,6 +31,8 @@ impl Words {
 
     pub fn new(text: &str) -> Self {
         static ALL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+        // These are kept for good, so nothing long may get in.
+        let text = text.char_indices().nth(LONGEST).map_or(text, |(end, _)| &text[..end]);
         if text.is_empty() {
             return Self::NONE;
         }

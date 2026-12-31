@@ -744,6 +744,9 @@ impl App {
         });
         let hint = if let Some(e) = &self.stats.mesh_error {
             format!("Imported mesh: {e}")
+        } else if self.stats.preparing {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+            "Preparing shadows, mirrors and glass. This may take a minute…".to_owned()
         } else if self.playing || self.show == Show::Frame {
             String::new()
         } else {

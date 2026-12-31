@@ -63,7 +63,8 @@ pub fn segment_frames(p: &Project, index: usize) -> u32 {
 }
 
 pub fn segment_start(p: &Project, index: usize) -> u32 {
-    (0..index).map(|i| segment_frames(p, i)).sum()
+    // Nobody lives to see the end of what this cuts off.
+    (0..index).fold(0, |all, i| all.saturating_add(segment_frames(p, i)))
 }
 
 pub fn total_frames(p: &Project) -> u32 {
@@ -74,7 +75,7 @@ pub fn total_frames(p: &Project) -> u32 {
 pub fn segment_at(p: &Project, frame: u32) -> usize {
     let mut start = 0;
     for i in 0..p.keyframes.items.len() {
-        start += segment_frames(p, i);
+        start = segment_frames(p, i).saturating_add(start);
         if frame < start {
             return i;
         }
@@ -93,6 +94,17 @@ pub fn state_before(p: &Project, index: usize) -> Pose {
         frame: segment_start(p, index) as f32,
     };
     p.keyframes.items[..index].iter().fold(start, |s, k| s.then(&k.config))
+}
+
+/// The state at the start of every move and at the end of the last one.
+pub fn states(p: &Project) -> impl Iterator<Item = Pose> + '_ {
+    let mut now = state_before(p, 0);
+    let mut moves = p.keyframes.items.iter().enumerate();
+    std::iter::once(now.clone()).chain(std::iter::from_fn(move || {
+        let (i, k) = moves.next()?;
+        now = Pose { frame: (now.frame as f64 + segment_frames(p, i) as f64) as f32, ..now.then(&k.config) };
+        Some(now.clone())
+    }))
 }
 
 impl Pose {
@@ -281,6 +293,23 @@ mod tests {
         let end = pose_at(&p, 29);
         assert!((end.transform.rotate_z - 101.0).abs() < 1e-4);
         assert_eq!(end.progress, 1.0);
+    }
+
+    #[test]
+    fn states_in_a_row_are_the_same_as_one_by_one() {
+        let p = two_segments();
+        assert_eq!(states(&p).collect::<Vec<_>>(), (0..=2).map(|i| state_before(&p, i)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn endless_animations_do_not_overflow() {
+        let mut p = two_segments();
+        p.animation.fps = 240.0;
+        p.keyframes.items = vec![Keyframe { duration: 600.0, ..Keyframe::default() }; 29_827];
+        p.sanitize();
+        assert_eq!(total_frames(&p), u32::MAX);
+        assert_eq!(segment_at(&p, u32::MAX), 29_826);
+        assert_eq!(segment_start(&p, 2), 288_000);
     }
 
     #[test]

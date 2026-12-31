@@ -16,16 +16,18 @@ pub fn save(path: &Path, parts: Parts) -> Result<usize, String> {
         return Err("choose a file name ending in .stl, .obj or .ply".into());
     }
     let count = parts.iter().map(|(m, list)| m.triangle_count() * list.len()).sum();
-    let write = || -> std::io::Result<()> {
-        let mut w = BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
+    if count > u32::MAX as usize / 3 {
+        return Err("this is too much for one model file".into());
+    }
+    crate::store::write_with(path, |file| {
+        let mut w = BufWriter::with_capacity(1 << 20, file);
         match ext.as_str() {
             "stl" => write_stl(&mut w, parts, count)?,
             "obj" => write_obj(&mut w, parts)?,
             _ => write_ply(&mut w, parts, count)?,
         }
         w.flush()
-    };
-    write().map_err(|e| format!("{}: {e}", path.display()))?;
+    })?;
     Ok(count)
 }
 

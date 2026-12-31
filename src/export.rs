@@ -3,6 +3,7 @@
 
 use crate::project::Project;
 use crate::render::{Gpu, Image, Options, Renderer};
+use crate::store::{Draft, Workshop};
 use crate::timeline;
 use rayon::prelude::*;
 use std::collections::VecDeque;
@@ -102,17 +103,20 @@ pub fn ffmpeg() -> Option<PathBuf> {
 }
 
 pub fn write_png(path: &Path, image: &Image) -> Result<(), String> {
-    let write = || -> Result<(), Box<dyn std::error::Error>> {
-        let mut enc = png::Encoder::new(BufWriter::new(std::fs::File::create(path)?), image.width, image.height);
+    let (draft, file) = Draft::new(path)?;
+    let write = move || -> Result<(), Box<dyn std::error::Error>> {
+        let mut out = BufWriter::new(file);
+        let mut enc = png::Encoder::new(&mut out, image.width, image.height);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         enc.set_compression(png::Compression::Fast);
         let mut w = enc.write_header()?;
         w.write_image_data(&image.rgba)?;
         w.finish()?;
-        Ok(())
+        Ok(out.flush()?)
     };
-    write().map_err(|e| format!("{}: {e}", path.display()))
+    write().map_err(|e| format!("{}: {e}", path.display()))?;
+    draft.finish()
 }
 
 /// Expand `{frame}` or `{frame:04d}`, the notation the Qt version stored.
@@ -132,18 +136,61 @@ pub fn frame_name(pattern: &str, frame: u32) -> String {
     name
 }
 
-/// Render the range in order, keeping one frame in flight on the GPU.
-fn frames(gpu: Arc<Gpu>, job: &Job, progress: &Progress, mut sink: impl FnMut(u32, Image) -> Result<(), String>) -> Result<(), String> {
+/// More than a day of animation, and more than anyone waits for.
+const MOST_FRAMES: usize = 2_500_000;
+
+/// Names of the files an image sequence consists of that exist already.
+pub fn in_the_way(job: &Job) -> usize {
+    if job.format != Format::Sequence {
+        return 0;
+    }
+    let there: std::collections::HashSet<_> = std::fs::read_dir(&job.path).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+    if there.is_empty() || (job.end - job.start) as usize >= MOST_FRAMES {
+        return 0;
+    }
+    (job.start..=job.end).filter(|f| there.contains(std::ffi::OsStr::new(&frame_name(&job.project.view.sequence_pattern, *f)))).count()
+}
+
+/// Which frames to draw, and for a GIF how long each is shown, in hundredths of
+/// a second. A GIF shows at most 50 pictures a second, so that faster
+/// animations leave some out rather than slow down.
+fn schedule(format: Format, start: u32, end: u32, fps: f32) -> Vec<(u32, u16)> {
+    let count = (end - start) as u64 + 1;
+    if format != Format::Gif {
+        return (start..=end).map(|f| (f, 0)).collect();
+    }
+    let fps = fps.max(0.01) as f64;
+    let shown = if fps > 50.0 { ((count as f64 * 50.0 / fps).round() as u64).max(1) } else { count };
+    let speed = fps.min(50.0);
+    let tick = |n: u64| (n as f64 * 100.0 / speed).round() as u64;
+    (0..shown)
+        .map(|n| {
+            let frame = if shown == count { n } else { ((n as f64 * fps / 50.0).round() as u64).min(count - 1) };
+            (start + frame as u32, (tick(n + 1) - tick(n)).min(u16::MAX as u64) as u16)
+        })
+        .collect()
+}
+
+/// How many pictures may wait to be packed. Large ones fill the memory fast.
+fn batch(p: &Project) -> usize {
+    const ROOM: u64 = 256 << 20;
+    let (w, h) = crate::render::output_size(&p.view, p.view.render_width as u32, p.view.render_height as u32);
+    let fits = ROOM / (w as u64 * h as u64 * 4).max(1);
+    rayon::current_num_threads().clamp(2, 8).min(fits.max(1) as usize)
+}
+
+/// Render the frames in order, keeping one frame in flight on the GPU.
+fn frames(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, mut sink: impl FnMut((u32, u16), Image) -> Result<(), String>) -> Result<(), String> {
     let mut renderer = Renderer::new(gpu);
     let mut opts = options(&job.project);
     opts.transparent &= job.format.supports_alpha();
     let mut pending = VecDeque::new();
-    let mut deliver = |(frame, image): (u32, crate::render::PendingImage)| {
+    let mut deliver = |(frame, image): ((u32, u16), crate::render::PendingImage)| {
         sink(frame, image.finish()?)?;
         progress.done.fetch_add(1, Relaxed);
         Ok::<_, String>(())
     };
-    for frame in job.start..=job.end {
+    for &(frame, long) in list {
         if progress.cancel.load(Relaxed) {
             return Err("cancelled".into());
         }
@@ -151,7 +198,7 @@ fn frames(gpu: Arc<Gpu>, job: &Job, progress: &Progress, mut sink: impl FnMut(u3
         if let Some(e) = stats.mesh_error {
             return Err(format!("imported mesh: {e}"));
         }
-        pending.push_back((frame, renderer.begin_read()));
+        pending.push_back(((frame, long), renderer.begin_read()));
         if pending.len() > 1 {
             deliver(pending.pop_front().expect("just checked"))?;
         }
@@ -164,65 +211,76 @@ pub fn run(gpu: Arc<Gpu>, job: &Job, progress: &Progress) -> Result<String, Stri
     if job.end < job.start {
         return Err("the frame range is empty".into());
     }
+    // The editor may listen to other songs meanwhile.
+    let _song = crate::music::Hold::new(&job.project.view.audio_file);
     crate::music::ready(&job.project)?;
-    let total = job.end - job.start + 1;
+    if (job.end - job.start) as usize >= MOST_FRAMES {
+        return Err(format!("{} frames are too many for one export; choose a part of the animation", job.end as u64 - job.start as u64 + 1));
+    }
+    let list = schedule(job.format, job.start, job.end, job.project.animation.fps);
+    let total = list.len() as u32;
     progress.total.store(total, Relaxed);
     if job.format == Format::Sequence {
         std::fs::create_dir_all(&job.path).map_err(|e| format!("{}: {e}", job.path.display()))?;
-        sequence(gpu, job, progress)?;
+        sequence(gpu, job, &list, progress)?;
     } else {
         // Work beside the target so a failed or cancelled export never
         // destroys a file that was already there.
-        let stem = job.path.file_stem().and_then(|s| s.to_str()).unwrap_or("animation");
-        let partial = job.path.with_file_name(format!("{stem}.partial.{}", job.format.extension()));
-        let result = if job.format == Format::Gif { gif(gpu, job, progress, &partial) } else { video(gpu, job, progress, &partial) };
-        let result = result.and_then(|_| std::fs::rename(&partial, &job.path).map_err(|e| format!("{}: {e}", job.path.display())));
-        if result.is_err() {
-            let _ = std::fs::remove_file(&partial);
+        let (draft, file) = Draft::new(&job.path)?;
+        if job.format == Format::Gif {
+            gif(gpu, job, &list, progress, file)?;
+        } else {
+            drop(file);
+            video(gpu, job, &list, progress, draft.temporary())?;
         }
-        result?;
+        draft.finish()?;
     }
     Ok(format!("{total} frames written to {}", job.path.display()))
 }
 
-fn sequence(gpu: Arc<Gpu>, job: &Job, progress: &Progress) -> Result<(), String> {
-    let batch = rayon::current_num_threads().clamp(2, 8);
+fn sequence(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress) -> Result<(), String> {
+    let batch = batch(&job.project);
+    // Set aside until all are there, so that a cancelled export never leaves
+    // old and new pictures mixed.
+    let shop = Workshop::new(&job.path)?;
+    let name = |f: u32| frame_name(&job.project.view.sequence_pattern, f);
     let mut waiting: Vec<(u32, Image)> = Vec::new();
     let write = |batch: &mut Vec<(u32, Image)>| {
         batch
             .par_iter()
-            .try_for_each(|(f, image)| write_png(&job.path.join(frame_name(&job.project.view.sequence_pattern, *f)), image))
+            .try_for_each(|(f, image)| write_png(&shop.path().join(name(*f)), image))
             .map(|_| batch.clear())
     };
-    frames(gpu, job, progress, |frame, image| {
+    frames(gpu, job, list, progress, |(frame, _), image| {
         waiting.push((frame, image));
         if waiting.len() >= batch { write(&mut waiting) } else { Ok(()) }
     })?;
-    write(&mut waiting)
+    write(&mut waiting)?;
+    list.iter().try_for_each(|(f, _)| {
+        let to = job.path.join(name(*f));
+        std::fs::rename(shop.path().join(name(*f)), &to).map_err(|e| format!("{}: {e}", to.display()))
+    })
 }
 
-fn gif(gpu: Arc<Gpu>, job: &Job, progress: &Progress, path: &Path) -> Result<(), String> {
+fn gif(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, file: std::fs::File) -> Result<(), String> {
     let fail = |e: gif::EncodingError| e.to_string();
     let mut encoder: Option<gif::Encoder<BufWriter<std::fs::File>>> = None;
-    let batch = rayon::current_num_threads().clamp(2, 8);
-    let mut waiting: Vec<(u32, Image)> = Vec::new();
-    let fps = job.project.animation.fps;
-    let tick = |n: u32| (n as f32 * 100.0 / fps).round() as u32;
-    let mut flush = |waiting: &mut Vec<(u32, Image)>| -> Result<(), String> {
+    let batch = batch(&job.project);
+    let mut waiting: Vec<(u16, Image)> = Vec::new();
+    let mut file = Some(file);
+    let mut flush = |waiting: &mut Vec<(u16, Image)>| -> Result<(), String> {
         let encoded: Vec<gif::Frame> = waiting
             .par_drain(..)
-            .map(|(f, mut image)| {
-                let n = f - job.start;
+            .map(|(long, mut image)| {
                 let mut frame = gif::Frame::from_rgba_speed(image.width as u16, image.height as u16, &mut image.rgba, 10);
-                frame.delay = (tick(n + 1) - tick(n)).max(2) as u16;
+                frame.delay = long;
                 frame.dispose = gif::DisposalMethod::Background;
                 frame
             })
             .collect();
         for frame in encoded {
             if encoder.is_none() {
-                let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let mut e = gif::Encoder::new(BufWriter::new(file), frame.width, frame.height, &[]).map_err(fail)?;
+                let mut e = gif::Encoder::new(BufWriter::new(file.take().expect("only once")), frame.width, frame.height, &[]).map_err(fail)?;
                 e.set_repeat(gif::Repeat::Infinite).map_err(fail)?;
                 encoder = Some(e);
             }
@@ -230,14 +288,17 @@ fn gif(gpu: Arc<Gpu>, job: &Job, progress: &Progress, path: &Path) -> Result<(),
         }
         Ok(())
     };
-    frames(gpu, job, progress, |frame, image| {
-        waiting.push((frame, image));
+    frames(gpu, job, list, progress, |(_, long), image| {
+        waiting.push((long, image));
         if waiting.len() >= batch { flush(&mut waiting) } else { Ok(()) }
     })?;
-    flush(&mut waiting)
+    flush(&mut waiting)?;
+    // Dropping it would hide a full disk.
+    let encoder = encoder.ok_or("there were no frames")?;
+    encoder.into_inner().map_err(fail)?.flush().map_err(|e| e.to_string())
 }
 
-fn video(gpu: Arc<Gpu>, job: &Job, progress: &Progress, path: &Path) -> Result<(), String> {
+fn video(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, path: &Path) -> Result<(), String> {
     let exe = ffmpeg().ok_or("video export needs ffmpeg. Install it, or put ffmpeg.exe next to this program. GIF and PNG sequence work without it.")?;
     let v = &job.project.view;
     let (w, h) = crate::render::output_size(v, v.render_width as u32, v.render_height as u32);
@@ -283,7 +344,7 @@ fn video(gpu: Arc<Gpu>, job: &Job, progress: &Progress, path: &Path) -> Result<(
     });
     let mut stdin = child.stdin.take().expect("piped");
     let mut broken = false;
-    let rendered = frames(gpu, job, progress, |_, image| {
+    let rendered = frames(gpu, job, list, progress, |_, image| {
         stdin.write_all(&image.rgba).map_err(|e| {
             broken = true;
             e.to_string()
@@ -303,7 +364,29 @@ fn video(gpu: Arc<Gpu>, job: &Job, progress: &Progress, path: &Path) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::frame_name;
+    use super::*;
+
+    #[test]
+    fn a_gif_lasts_as_long_as_the_animation() {
+        for (fps, start, count) in [(24.0, 0, 24), (29.97, 7, 90), (50.0, 0, 50), (60.0, 0, 60), (60.0, 31, 61), (120.0, 3, 240), (240.0, 0, 1)] {
+            let list = schedule(Format::Gif, start, start + count - 1, fps);
+            let (long, want) = (list.iter().map(|l| l.1 as f32).sum::<f32>(), count as f32 * 100.0 / fps);
+            assert!((long - want).abs() <= 1.01 || list.len() == 1, "{fps} fps: {long} for {want}");
+            assert!(list.iter().all(|l| l.1 >= 2 && (start..start + count).contains(&l.0)), "{fps}");
+            assert!(list.windows(2).all(|w| w[0].0 < w[1].0) && list[0].0 == start);
+            assert!(fps > 50.0 || list.len() == count as usize);
+        }
+        assert_eq!(schedule(Format::H264, 5, 9, 120.0).len(), 5);
+    }
+
+    #[test]
+    fn large_pictures_do_not_pile_up() {
+        let mut p = Project::default();
+        (p.view.render_width, p.view.render_height) = (8192.0, 8192.0);
+        assert_eq!(batch(&p), 1);
+        (p.view.render_width, p.view.render_height) = (320.0, 180.0);
+        assert!(batch(&p) >= 2);
+    }
 
     #[test]
     fn sequence_names() {

@@ -5,7 +5,7 @@
 
 use crate::ifs::{Part, copies_at, directions, number, size_of};
 use crate::project::*;
-use crate::timeline::{Pose, state_before};
+use crate::timeline::{Pose, states};
 use glam::{Affine3A, Mat3A, Quat, Vec3A};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -157,7 +157,7 @@ fn carrier(p: &Project, n: usize) -> Option<usize> {
     let (o, s) = (&p.objects[n - 1], p.shape_of(n));
     let alone = s.structure == StructureKind::None && s.fold_mode == FoldMode::None && directions(o).len() == 1;
     let same = || (0..=p.objects.len()).filter(|m| is_magnet(p, *m)).all(|m| reaches(p, m, n) == reaches(p, m, above));
-    let single = || (0..=p.keyframes.items.len()).all(|i| state_before(p, i).of(n).iterations <= 1.0);
+    let single = || states(p).all(|s| s.of(n).iterations <= 1.0);
     (alone && o.takes_moves && same() && single()).then_some(above)
 }
 
@@ -202,6 +202,7 @@ pub(crate) fn felt_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline::state_before;
 
     /// A row of 21 spheres along X, one apart, and a small magnet above its start.
     fn row(does: Force, strength: f32) -> Project {

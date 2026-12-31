@@ -27,7 +27,8 @@
 2. Start `ifs-animator.exe`. There is nothing to install.
 3. If Windows asks, choose *More info*, then *Run anyway*. The program is free and not code-signed.
 
-You need Windows 10 or 11 and a graphics card with DirectX 12 or Vulkan.
+You need Windows 10 or 11 and a graphics card with DirectX 12, Vulkan or OpenGL. The program
+finds out by itself which of them works on your computer, and *Settings > Graphics* lets you choose.
 To save **MP4 videos**, also get [ffmpeg](https://ffmpeg.org) and put `ffmpeg.exe` next to the
 program. GIFs, pictures and 3D models work without it.
 

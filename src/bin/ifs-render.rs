@@ -1,5 +1,6 @@
 //! Render projects without opening the editor.
 
+use ifs_animator::graphics;
 use ifs_animator::export::{self, Format, Job, Progress};
 use ifs_animator::render::{Gpu, Image, Options, Renderer};
 use ifs_animator::flower::{self, Colours};
@@ -42,6 +43,7 @@ options:
   --frame N        frame for a still or geometry (default 0)
   --frames A-B     range for animations (default: all)
   --size WxH       size per eye
+  --graphics WHICH vulkan, dx12 or opengl (default: whatever works here)
   --h265           use H.265 for .mp4
   --transparent    leave out the background where the format allows
   --list           list built-in scenes
@@ -75,8 +77,30 @@ fn finish(code: u32) -> ! {
     std::process::exit(code as i32)
 }
 
+/// Opened when first needed, and then used for all files.
+struct Card {
+    wanted: Option<graphics::System>,
+    gpu: Option<Arc<Gpu>>,
+}
+
+impl Card {
+    fn get(&mut self) -> Result<Arc<Gpu>, String> {
+        if self.gpu.is_none() {
+            let program = std::env::current_exe().map_err(|e| e.to_string())?;
+            let (system, news) = graphics::settle(&program, self.wanted);
+            if let Some(news) = news {
+                eprintln!("note: {news}");
+            }
+            let _starting = graphics::Starting::new();
+            self.gpu = Some(Gpu::headless(system)?);
+        }
+        Ok(self.gpu.clone().expect("it was just opened"))
+    }
+}
+
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
+    let mut card = Card { wanted: None, gpu: None };
     let mut recipe = None;
     let (mut project, mut outputs, mut frame, mut range, mut size) = (None, vec![], 0u32, None, None);
     let (mut h265, mut transparent, mut sheet) = (false, false, false);
@@ -88,6 +112,14 @@ fn run() -> Result<(), String> {
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
+            graphics::CHECK => return graphics::run_check(&value()?),
+            "--graphics" => {
+                let which = value()?;
+                card.wanted = match which.as_str() {
+                    "auto" => None,
+                    _ => Some(graphics::System::parse(&which).ok_or("--graphics is auto, vulkan, dx12 or opengl")?),
+                };
+            }
             "-h" | "--help" => return Ok(println!("{USAGE}")),
             "--list" => {
                 presets::STARTERS.iter().for_each(|s| println!("{:<18} {}", s.name, s.about));
@@ -187,14 +219,14 @@ fn run() -> Result<(), String> {
     project.view.transparent_export |= transparent;
     project.sanitize();
 
-    outputs.into_iter().try_for_each(|output| write(project.clone(), output, frame, range, h265, sheet))
+    outputs.into_iter().try_for_each(|output| write(&mut card, project.clone(), output, frame, range, h265, sheet))
 }
 
 /// Six frames from start to end in one picture, with what can be measured.
-fn contact_sheet(project: &Project, output: &Path) -> Result<(), String> {
+fn contact_sheet(gpu: Arc<Gpu>, project: &Project, output: &Path) -> Result<(), String> {
     const COLUMNS: usize = 3;
     const SHOWN: u32 = 6;
-    let mut r = Renderer::new(Gpu::headless()?);
+    let mut r = Renderer::new(gpu);
     let last = timeline::total_frames(project) - 1;
     println!("{:.1} s, {} frames, {} objects", (last + 1) as f32 / project.animation.fps, last + 1, project.objects.len() + 1);
     let mut o = export::options(project);
@@ -202,7 +234,7 @@ fn contact_sheet(project: &Project, output: &Path) -> Result<(), String> {
     (o.width, o.height) = (((o.width as f32 * scale) as u32).max(2), ((o.height as f32 * scale) as u32).max(2));
     let mut sheet: Option<Image> = None;
     for n in 0..SHOWN {
-        let frame = last * n / (SHOWN - 1);
+        let frame = (last as u64 * n as u64 / (SHOWN - 1) as u64) as u32;
         let pose = timeline::pose_at(project, frame);
         // Without a background, opacity shows what the scene covers.
         let stats = r.render(project, &pose, &Options { transparent: true, ..o })?;
@@ -238,7 +270,7 @@ fn contact_sheet(project: &Project, output: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write(project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)>, h265: bool, sheet: bool) -> Result<(), String> {
+fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)>, h265: bool, sheet: bool) -> Result<(), String> {
     let last = timeline::total_frames(&project) - 1;
     if output.extension().is_some_and(|e| e.eq_ignore_ascii_case("ifs") || e.eq_ignore_ascii_case("json")) {
         project.save(&output)?;
@@ -247,15 +279,18 @@ fn write(project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)
     }
     ifs_animator::music::ready(&project)?;
     if sheet && output.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
-        return contact_sheet(&project, &output);
+        return contact_sheet(card.get()?, &project, &output);
     }
-    let gpu = Gpu::headless()?;
+    let gpu = card.get()?;
     let ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let format = match ext.as_str() {
         "png" | "stl" | "obj" | "ply" => {
             let mut r = Renderer::new(gpu);
-            
-            let (pose, o) = (timeline::pose_at(&project, frame.min(last)), export::options(&project));
+            let (pose, mut o) = (timeline::pose_at(&project, frame.min(last)), export::options(&project));
+            if ext != "png" {
+                // Only the forms count, not the picture.
+                (o.width, o.height, o.supersample) = (16, 16, false);
+            }
             let stats = if ext == "png" { r.render_blurred(&project, &pose, &o, usize::MAX)? } else { r.render(&project, &pose, &o)? };
             if let Some(e) = stats.mesh_error {
                 return Err(format!("imported mesh: {e}"));
@@ -282,15 +317,17 @@ fn write(project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)
     }
     let progress = Arc::new(Progress::default());
     let shown = progress.clone();
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+    let (over, waits) = std::sync::mpsc::channel::<()>();
+    let teller = std::thread::spawn(move || {
+        while waits.recv_timeout(std::time::Duration::from_millis(500)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
             eprint!("\rframe {} / {}", shown.done.load(Relaxed), shown.total.load(Relaxed));
         }
     });
     let began = std::time::Instant::now();
-    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last) }, &progress)?;
+    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last) }, &progress);
+    drop(over);
+    let _ = teller.join();
     eprintln!();
-    println!("{message} in {:.1} s", began.elapsed().as_secs_f32());
+    println!("{} in {:.1} s", message?, began.elapsed().as_secs_f32());
     Ok(())
 }

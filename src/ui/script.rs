@@ -15,6 +15,7 @@ enum Step {
     Events(Vec<Event>),
     Shot(String),
     Close,
+    Crash,
     Quit,
 }
 
@@ -86,6 +87,8 @@ impl Script {
                 Some("shot") => steps.push_back(Step::Shot(w[1..].join(" "))),
                 Some("close") => steps.push_back(Step::Close),
                 Some("quit") => steps.push_back(Step::Quit),
+                // Like a graphics driver does.
+                Some("crash") => steps.push_back(Step::Crash),
                 _ => {}
             }
         }
@@ -136,6 +139,7 @@ impl Script {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 self.steps.pop_front();
             }
+            Some(Step::Crash) => crate::graphics::crash(),
             Some(Step::Quit) => {
                 self.steps.pop_front();
                 return true;

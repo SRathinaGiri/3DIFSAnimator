@@ -636,10 +636,27 @@ pub fn build(shape: &Shape, quality: f32) -> Result<Mesh, String> {
 }
 
 const MAX_IMPORT_TRIANGLES: usize = 1_000_000;
+const MAX_IMPORT_BYTES: u64 = 512 << 20;
+
+/// Stop as soon as a mesh has too many triangles, before they take up memory.
+fn within_limit(count: usize) -> Result<(), String> {
+    if count > MAX_IMPORT_TRIANGLES { Err(format!("the mesh has more than {MAX_IMPORT_TRIANGLES} triangles, which is the limit")) } else { Ok(()) }
+}
+
+/// Three numbers and nothing else.
+fn point<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<Vec3> {
+    let mut next = || words.next()?.parse().ok();
+    Some(vec3(next()?, next()?, next()?))
+}
 
 /// Load a Wavefront OBJ or an STL file and fit it into a unit cube.
 pub fn import(path: &Path) -> Result<RawMesh, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let size = std::fs::metadata(path).map_err(fail)?.len();
+    if size > MAX_IMPORT_BYTES {
+        return Err(format!("the file has {} MB; the limit is {} MB", size >> 20, MAX_IMPORT_BYTES >> 20));
+    }
+    let bytes = std::fs::read(path).map_err(fail)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let mesh = match ext.as_str() {
         "obj" => parse_obj(&String::from_utf8_lossy(&bytes))?,
@@ -648,9 +665,6 @@ pub fn import(path: &Path) -> Result<RawMesh, String> {
     };
     if mesh.tris.is_empty() {
         return Err("the file contains no triangles".into());
-    }
-    if mesh.tris.len() > MAX_IMPORT_TRIANGLES {
-        return Err(format!("the mesh has {} triangles; the limit is {MAX_IMPORT_TRIANGLES}", mesh.tris.len()));
     }
     if mesh.points.iter().any(|p| !p.is_finite()) {
         return Err("the file contains invalid coordinates".into());
@@ -664,9 +678,8 @@ fn parse_obj(text: &str) -> Result<RawMesh, String> {
         let mut words = line.split_whitespace();
         match words.next() {
             Some("v") => {
-                let v: Vec<f32> = words.take(3).filter_map(|w| w.parse().ok()).collect();
-                let [x, y, z] = v[..] else { return Err(format!("bad vertex on line {}", n + 1)) };
-                m.points.push(vec3(x, y, z));
+                // Colours may follow.
+                m.points.push(point(words).ok_or_else(|| format!("bad vertex on line {}", n + 1))?);
             }
             Some("f") => {
                 let count = m.points.len() as i64;
@@ -677,7 +690,9 @@ fn parse_obj(text: &str) -> Result<RawMesh, String> {
                         (0..count).contains(&i).then_some(i as u32)
                     })
                     .collect();
-                m.polygon(&ids.ok_or_else(|| format!("bad face on line {}", n + 1))?);
+                let ids = ids.ok_or_else(|| format!("bad face on line {}", n + 1))?;
+                within_limit(m.tris.len() + ids.len().saturating_sub(2))?;
+                m.polygon(&ids);
             }
             _ => {}
         }
@@ -692,6 +707,7 @@ fn parse_stl(bytes: &[u8]) -> Result<RawMesh, String> {
     if let Some(count) = count
         && bytes.len() as u64 == 84 + count as u64 * 50
     {
+        within_limit(count)?;
         for record in bytes[84..].chunks_exact(50) {
             let f = |i: usize| f32::from_le_bytes(record[i..i + 4].try_into().unwrap());
             for v in 0..3 {
@@ -700,12 +716,20 @@ fn parse_stl(bytes: &[u8]) -> Result<RawMesh, String> {
         }
     } else {
         let text = std::str::from_utf8(bytes).map_err(|_| "damaged STL file".to_string())?;
-        for line in text.lines() {
-            if let Some(rest) = line.trim_start().strip_prefix("vertex") {
-                let v: Vec<f32> = rest.split_whitespace().filter_map(|w| w.parse().ok()).collect();
-                let [x, y, z] = v[..] else { return Err("damaged STL file".into()) };
-                m.points.push(vec3(x, y, z));
+        let mut whole = true;
+        for (n, line) in text.lines().enumerate() {
+            let mut words = line.split_whitespace();
+            match words.next() {
+                Some("vertex") => {
+                    m.points.push(point(&mut words).filter(|_| words.next().is_none()).ok_or_else(|| format!("bad vertex on line {}", n + 1))?);
+                    within_limit(m.points.len() / 3)?;
+                }
+                Some("endloop" | "endfacet") => whole &= m.points.len().is_multiple_of(3),
+                _ => {}
             }
+        }
+        if !whole || !m.points.len().is_multiple_of(3) {
+            return Err("damaged STL file: a triangle is incomplete".into());
         }
     }
     m.tris = (0..m.points.len() as u32 / 3).map(|t| [t * 3, t * 3 + 1, t * 3 + 2]).collect();
@@ -767,5 +791,16 @@ mod tests {
         let ascii = "solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid";
         assert_eq!(parse_stl(ascii.as_bytes()).unwrap().tris.len(), 1);
         assert!(parse_stl(&[0xff; 60]).is_err());
+        // Cut off in the middle, or with something else among the numbers.
+        let cut = ascii.replace("endsolid", "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0");
+        assert!(parse_stl(cut.as_bytes()).unwrap_err().contains("incomplete"));
+        assert!(parse_stl(ascii.replace("vertex 1 0 0", "vertex 1 x 0 0").as_bytes()).is_err());
+        assert!(parse_obj("v 0 0 x 0\n").is_err());
+        assert_eq!(parse_obj("v 0 0 0 0.5 0.5 0.5\n").unwrap().points.len(), 1);
+        // One polygon just within the limit, and one just over it.
+        for (corners, fine) in [(MAX_IMPORT_TRIANGLES + 2, true), (MAX_IMPORT_TRIANGLES + 3, false)] {
+            let face = "v 0 0 0\nf".to_owned() + &" 1".repeat(corners);
+            assert_eq!(parse_obj(&face).is_ok(), fine);
+        }
     }
 }

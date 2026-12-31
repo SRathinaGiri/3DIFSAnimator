@@ -57,102 +57,108 @@ var<private> anything: bool = false;
 // And trails that give light are in nobody's way.
 var<private> shading: bool = false;
 
-fn through_mesh(number: u32, o: vec3f, d: vec3f, hit: ptr<function, Hit>) {
-    let c = traced[number];
-    if shading && c.info.w == 1u { return; }
-    if counting && instances[c.info.y].surface.x < 4.0 { return; }
-    let h = vec4f(o, 1.0);
-    let p = vec3f(dot(c.i0, h), dot(c.i1, h), dot(c.i2, h));
-    let q = vec3f(dot(c.i0.xyz, d), dot(c.i1.xyz, d), dot(c.i2.xyz, d));
-    let inv = inverse_of(q);
-    let melted = instances[c.info.y].accent.w;
-    let shift = select(0u, c.info.z, melted > 0.0);
-    var stack: array<u32, 48>;
+fn box_at(inside: bool, at: u32, shift: u32, melted: f32, o: vec3f, inv: vec3f, most: f32) -> f32 {
+    if inside { return mesh_box(at, shift, melted, o, inv, most); }
+    return into_box(copies[at].low, copies[at].high, o, inv, most);
+}
+
+// The first thing a line meets. One loop goes through the boxes of all copies
+// and, on reaching one, through those of its mesh. That it is a single loop
+// matters: DirectX takes minutes to prepare the same in nested ones.
+fn nearest(o: vec3f, d: vec3f, most: f32) -> Hit {
+    var hit = Hit(most, 0u, 0u, 0.0, 0.0);
+    // The line, and later what it is in the space of a mesh.
+    let straight = inverse_of(d);
+    var p = o;
+    var q = d;
+    var inv = straight;
+    var melted = 0.0;
+    var shift = 0u;
+    var number = 0u;
+    var inside = false;
+    // The part of the stack below this belongs to the copies.
+    var floor = 0;
+    var stack: array<u32, 96>;
     var size = 0;
-    var at = c.info.x;
-    if mesh_box(at, shift, melted, p, inv, (*hit).t) == FAR { return; }
+    var at = 0u;
+    var tri = 0u;
+    var end = 0u;
+    // Skip what lies behind the best so far.
+    var check = true;
     loop {
-        let n = meshes[at];
-        if n.b == 0u {
-            var near = at + 1u;
-            var far = n.a;
-            var a = mesh_box(near, shift, melted, p, inv, (*hit).t);
-            var b = mesh_box(far, shift, melted, p, inv, (*hit).t);
-            if b < a {
-                let s = near; near = far; far = s;
-                let r = a; a = b; b = r;
-            }
-            if a < FAR {
-                if b < FAR && size < 48 { stack[size] = far; size++; }
-                at = near;
-                continue;
-            }
-        } else {
-            for (var i = n.a; i < n.a + n.b; i++) {
-                let triangle = triangles[i];
-                let a = corner(triangle * 3u, melted);
-                let e = corner(triangle * 3u + 1u, melted) - a;
-                let f = corner(triangle * 3u + 2u, melted) - a;
-                let s = cross(q, f);
-                let det = dot(e, s);
-                if det == 0.0 { continue; }
-                let w = p - a;
-                let u = dot(w, s) / det;
-                let r = cross(w, e);
-                let v = dot(q, r) / det;
-                let t = dot(f, r) / det;
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < (*hit).t {
-                    if counting {
-                        let g = cross(e, f);
-                        count -= i32(sign(dot(g, q)) * sign(dot(g, vertices[triangle * 3u].normal.xyz)));
-                    } else {
-                        *hit = Hit(t, number, triangle, u, v);
-                        if anything { return; }
-                    }
+        if tri < end {
+            let triangle = triangles[tri];
+            tri++;
+            let a = corner(triangle * 3u, melted);
+            let e = corner(triangle * 3u + 1u, melted) - a;
+            let f = corner(triangle * 3u + 2u, melted) - a;
+            let s = cross(q, f);
+            let det = dot(e, s);
+            let w = p - a;
+            let u = dot(w, s) / det;
+            let r = cross(w, e);
+            let v = dot(q, r) / det;
+            let t = dot(f, r) / det;
+            if det != 0.0 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < hit.t {
+                if counting {
+                    let g = cross(e, f);
+                    count -= i32(sign(dot(g, q)) * sign(dot(g, vertices[triangle * 3u].normal.xyz)));
+                } else {
+                    hit = Hit(t, number, triangle, u, v);
+                    if anything { break; }
                 }
             }
+            if tri < end { continue; }
+        } else if !check || box_at(inside, at, shift, melted, p, inv, hit.t) < FAR {
+            check = false;
+            var n: Node;
+            if inside { n = meshes[at]; } else { n = copies[at]; }
+            if n.b == 0u {
+                var near = at + 1u;
+                var far = n.a;
+                var a = box_at(inside, near, shift, melted, p, inv, hit.t);
+                var b = box_at(inside, far, shift, melted, p, inv, hit.t);
+                if b < a {
+                    let s = near; near = far; far = s;
+                    let r = a; a = b; b = r;
+                }
+                if a < FAR {
+                    if b < FAR && size < floor + 48 { stack[size] = far; size++; }
+                    at = near;
+                    continue;
+                }
+            } else if inside {
+                tri = n.a;
+                end = n.a + n.b;
+                continue;
+            } else {
+                let c = traced[n.a];
+                if !(shading && c.info.w == 1u) && !(counting && instances[c.info.y].surface.x < 4.0) {
+                    number = n.a;
+                    let h = vec4f(o, 1.0);
+                    p = vec3f(dot(c.i0, h), dot(c.i1, h), dot(c.i2, h));
+                    q = vec3f(dot(c.i0.xyz, d), dot(c.i1.xyz, d), dot(c.i2.xyz, d));
+                    inv = inverse_of(q);
+                    melted = instances[c.info.y].accent.w;
+                    shift = select(0u, c.info.z, melted > 0.0);
+                    inside = true;
+                    floor = size;
+                    at = c.info.x;
+                    check = true;
+                    continue;
+                }
+            }
+        }
+        if inside && size == floor {
+            inside = false;
+            floor = 0;
+            p = o;
+            inv = straight;
         }
         if size == 0 { break; }
         size--;
         at = stack[size];
-    }
-}
-
-fn nearest(o: vec3f, d: vec3f, most: f32) -> Hit {
-    var hit = Hit(most, 0u, 0u, 0.0, 0.0);
-    let inv = inverse_of(d);
-    var stack: array<u32, 48>;
-    var size = 0;
-    var at = 0u;
-    if into_box(copies[0].low, copies[0].high, o, inv, most) == FAR { return hit; }
-    loop {
-        let n = copies[at];
-        if n.b == 0u {
-            var near = at + 1u;
-            var far = n.a;
-            var a = into_box(copies[near].low, copies[near].high, o, inv, hit.t);
-            var b = into_box(copies[far].low, copies[far].high, o, inv, hit.t);
-            if b < a {
-                let s = near; near = far; far = s;
-                let r = a; a = b; b = r;
-            }
-            if a < FAR {
-                if b < FAR && size < 48 { stack[size] = far; size++; }
-                at = near;
-                continue;
-            }
-        } else {
-            for (var i = n.a; i < n.a + n.b; i++) { through_mesh(i, o, d, &hit); }
-            if anything && hit.t < most { return hit; }
-        }
-        // Skip what lies behind the best so far.
-        var found = false;
-        while size > 0 {
-            size--;
-            at = stack[size];
-            if into_box(copies[at].low, copies[at].high, o, inv, hit.t) < FAR { found = true; break; }
-        }
-        if !found { break; }
+        check = !inside;
     }
     return hit;
 }
@@ -639,8 +645,9 @@ struct GroundOut {
         if i == 0 {
             back = one.rgb;
         } else if split {
-            seen[i - 1] = one[i - 1];
-            seen.a = max(seen.a, one.a);
+            // Written this way as DirectX would otherwise prepare everything for
+            // each colour anew.
+            seen = vec4f(select(seen.rgb, one.rgb, vec3i(i) == vec3i(1, 2, 3)), max(seen.a, one.a));
         } else {
             seen = one;
         }

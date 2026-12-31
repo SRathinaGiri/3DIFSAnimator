@@ -21,6 +21,8 @@ use crate::presets;
 use crate::project::*;
 use crate::render::{Gpu, Options, Renderer, Stats};
 use crate::timeline::{self, Pose};
+use crate::graphics;
+use crate::store::{self, data_dir};
 use eframe::{egui, egui_wgpu, wgpu};
 use egui::*;
 use std::path::{Path, PathBuf};
@@ -273,7 +275,7 @@ pub struct App {
     job: Option<Arc<Progress>>,
     message: Option<(String, Instant, bool)>,
     recent: Vec<PathBuf>,
-    autosaved: (Instant, Project),
+    autosaved: Kept,
     settings: Settings,
     draft: Option<settings::Draft>,
     asking: Option<After>,
@@ -284,25 +286,44 @@ pub struct App {
     /// The view settings last seen, to notice when they are changed by hand.
     habits: View,
     title: String,
+    /// Until the first pictures are on the screen.
+    starting: Option<(graphics::Starting, u32)>,
     #[cfg(debug_assertions)]
     script: script::Script,
 }
 
-/// Where autosave, recent files and earlier versions live.
-fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("IFS_ANIMATOR_DATA") {
-        return dir.into();
-    }
-    let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
-    };
-    base.unwrap_or_else(std::env::temp_dir).join("IFS Animator")
+/// There is no console, so say what went wrong instead of vanishing. In other
+/// threads the program goes on, and it is only written down.
+pub fn report_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        before(info);
+        let file = data_dir().join("error.log");
+        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::write(&file, format!("IFS Animator {}, {:?}\n{info}\n", env!("CARGO_PKG_VERSION"), graphics::current()));
+        if std::thread::current().name() == Some("main") {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("IFS Animator")
+                .set_description(format!("The program has to stop because of an internal error. Your work is offered again at the next start, under \"Continue last work\".\n\n{info}\n\nThis was also written to {}", file.display()))
+                .show();
+        }
+    }));
 }
 
-pub fn run(open: Option<PathBuf>) -> eframe::Result {
+pub fn run(open: Option<PathBuf>, wanted: Option<graphics::System>) -> eframe::Result {
+    let program = std::env::current_exe().unwrap_or_default();
+    let (system, news) = graphics::settle(&program, wanted);
+    let starting = graphics::Starting::new();
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    if let Some(s) = system {
+        setup.instance_descriptor.backends = s.backends();
+    }
+    if system == Some(graphics::System::Software) {
+        setup.native_adapter_selector = Some(Arc::new(|all: &[wgpu::Adapter], _: Option<&wgpu::Surface<'_>>| {
+            all.iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu).cloned().ok_or_else(|| "Windows cannot draw without a graphics card here".to_owned())
+        }));
+    }
     setup.power_preference = wgpu::PowerPreference::HighPerformance;
     setup.device_descriptor = Arc::new(crate::render::device_descriptor);
     let mut viewport = ViewportBuilder::default().with_title("IFS Animator").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 620.0]).with_maximized(true).with_fullscreen(Settings::load().is_some_and(|s| s.full_screen));
@@ -315,7 +336,100 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
         wgpu_options: egui_wgpu::WgpuConfiguration { wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup), ..Default::default() },
         ..Default::default()
     };
-    eframe::run_native("IFS Animator", options, Box::new(|cc| Ok(Box::new(App::new(cc, open)?))))
+    eframe::run_native("IFS Animator", options, Box::new(|cc| Ok(Box::new({
+        let mut app = App::new(cc, open)?;
+        app.starting = Some((starting, 0));
+        if let Some(news) = news {
+            app.say(news, true);
+        }
+        app
+    }))))
+}
+
+/// What a crash or a closed window leaves for the next start. The work and the
+/// file it belongs to are written as one, so that they can never be mixed up.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Recovery {
+    version: u32,
+    path: Option<PathBuf>,
+    project: serde_json::Value,
+}
+
+impl Recovery {
+    fn save(dir: &Path, project: &Project, path: Option<&Path>) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let project = serde_json::from_str(&project.to_json()).map_err(|e| e.to_string())?;
+        let all = Recovery { version: 1, path: path.map(Path::to_path_buf), project };
+        store::write(&dir.join("recovery.json"), serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?.as_bytes())
+    }
+
+    fn load(dir: &Path) -> Option<(Project, Option<PathBuf>)> {
+        if let Ok(text) = std::fs::read_to_string(dir.join("recovery.json")) {
+            let all: Self = serde_json::from_str(&text).ok()?;
+            return Some((Project::from_json(&all.project.to_string()).ok()?, all.path));
+        }
+        // Up to 1.5 the two were kept apart, so the name may be another one's.
+        // Trust it only where the file holds the same work.
+        let project = Project::load(&dir.join("autosave.json")).ok()?;
+        let path = Settings::load_from(dir).and_then(|s| s.last).filter(|p| Project::load(p).is_ok_and(|q| q == project));
+        Some((project, path))
+    }
+}
+
+/// What was written down last, and when to do so again.
+struct Kept {
+    at: Instant,
+    wait: Duration,
+    project: Project,
+    path: Option<PathBuf>,
+}
+
+impl Kept {
+    const PAUSE: Duration = Duration::from_secs(20);
+
+    fn new(project: Project) -> Self {
+        Self { at: Instant::now(), wait: Self::PAUSE, project, path: None }
+    }
+
+    /// Write down what changed. After a failure it waits longer every time.
+    fn update(&mut self, dir: &Path, project: &Project, path: Option<&Path>) -> Result<(), String> {
+        self.at = Instant::now();
+        if self.project == *project && self.path.as_deref() == path {
+            return Ok(());
+        }
+        if let Err(e) = Recovery::save(dir, project, path) {
+            self.wait = (self.wait * 2).min(Duration::from_secs(300));
+            return Err(e);
+        }
+        *self = Self { path: path.map(Path::to_path_buf), ..Self::new(project.clone()) };
+        Ok(())
+    }
+}
+
+/// Keep a copy among the earlier versions, unless it is there already.
+fn keep_version(dir: &Path, project: &Project) -> Result<(), String> {
+    let versions = versions_in(dir);
+    if versions.first().and_then(|p| Project::load(p).ok()).as_ref() == Some(project) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Always later than the last one, also within a second or when the clock was wrong.
+    let newest = versions.first().and_then(|p| p.file_stem()?.to_str()?.parse::<u64>().ok()).map_or(0, |s| s.saturating_add(1));
+    let seconds = std::time::UNIX_EPOCH.elapsed().map(|d| d.as_secs()).unwrap_or(0).max(newest);
+    project.save(&dir.join(format!("{seconds:012}.json")))?;
+    for old in versions.iter().skip(VERSIONS_KEPT - 1) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
+}
+
+/// Newest first.
+fn versions_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json") && p.file_stem().is_some_and(|s| s.to_string_lossy().bytes().all(|b| b.is_ascii_digit()))).collect())
+        .unwrap_or_default();
+    files.sort_by(|a, b| b.cmp(a));
+    files
 }
 
 impl App {
@@ -326,7 +440,7 @@ impl App {
         let theme = std::fs::read_to_string(dir.join("theme.txt")).unwrap_or_default();
         let theme = THEMES.into_iter().find(|t| t.1 == theme.trim());
         style::install(&cc.egui_ctx, theme.map_or(ThemePreference::Dark, |t| t.0));
-        let last = Project::load(&dir.join("autosave.json")).ok();
+        let last = Recovery::load(&dir);
         let first_run = last.is_none() && !Settings::path().exists();
         let recent = std::fs::read_to_string(dir.join("recent.json"))
             .ok()
@@ -337,9 +451,8 @@ impl App {
             .collect();
         let seed = std::time::UNIX_EPOCH.elapsed().map(|d| d.as_nanos() as u64).unwrap_or(1);
         // Without settings yet, the last project shows what is liked.
-        let settings = Settings::load().unwrap_or_else(|| Settings { view: last.as_ref().map(|p| p.view.habits()).unwrap_or_default(), ..Settings::default() });
+        let settings = Settings::load().unwrap_or_else(|| Settings { view: last.as_ref().map(|(p, _)| p.view.habits()).unwrap_or_default(), ..Settings::default() });
         settings.save();
-        let last = last.map(|p| (p, settings.last.clone()));
         let project = Project::default();
         let mut app = Self {
             habits: project.view.habits(),
@@ -351,7 +464,7 @@ impl App {
             leaving: false,
             icon: toolbar::app_icon(&cc.egui_ctx),
             committed: project.clone(),
-            autosaved: (Instant::now(), project.clone()),
+            autosaved: Kept::new(project.clone()),
             frame: 0,
             saved: Some(project.clone()),
             last,
@@ -384,7 +497,11 @@ impl App {
             play_from: (Instant::now(), 0),
             speaker: Default::default(),
             state,
-            renderer: Renderer::new(gpu.clone()),
+            renderer: {
+                let mut r = Renderer::new(gpu.clone());
+                r.hurried = true;
+                r
+            },
             view_texture: None,
             drawn: None,
             soft_view: true,
@@ -398,6 +515,7 @@ impl App {
             message: None,
             recent,
             title: String::new(),
+            starting: None,
             #[cfg(debug_assertions)]
             script: script::Script::from_env(),
         };
@@ -557,43 +675,24 @@ impl App {
         self.recent.truncate(10);
         let dir = data_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("recent.json"), serde_json::to_string_pretty(&self.recent).unwrap_or_default());
+        let _ = store::write(&dir.join("recent.json"), serde_json::to_string_pretty(&self.recent).unwrap_or_default().as_bytes());
     }
 
     fn versions() -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(data_dir().join("history"))
-            .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect())
-            .unwrap_or_default();
-        files.sort_by(|a, b| b.cmp(a));
-        files
+        versions_in(&data_dir().join("history"))
     }
 
     /// Keep a copy of the current project before it is replaced or exported.
     fn keep(&self, project: &Project) {
-        let versions = Self::versions();
-        if versions.first().and_then(|p| Project::load(p).ok()).as_ref() == Some(project) {
-            return;
-        }
-        let dir = data_dir().join("history");
-        let _ = std::fs::create_dir_all(&dir);
-        let seconds = std::time::UNIX_EPOCH.elapsed().map(|d| d.as_secs()).unwrap_or(0);
-        let _ = project.save(&dir.join(format!("{seconds:012}.json")));
-        for old in versions.iter().skip(VERSIONS_KEPT - 1) {
-            let _ = std::fs::remove_file(old);
+        if let Err(e) = keep_version(&data_dir().join("history"), project) {
+            eprintln!("no copy was kept: {e}");
         }
     }
 
     fn autosave(&mut self) {
-        if self.autosaved.1 != self.project {
-            let _ = std::fs::create_dir_all(data_dir());
-            let _ = self.project.save(&data_dir().join("autosave.json"));
-            self.autosaved.1 = self.project.clone();
-            if self.settings.last != self.path {
-                self.settings.last = self.path.clone();
-                self.settings.save();
-            }
+        if let Err(e) = self.autosaved.update(&data_dir(), &self.project, self.path.as_deref()) {
+            self.say(format!("Your work could not be backed up, so please save it: {e}"), true);
         }
-        self.autosaved.0 = Instant::now();
     }
 
     fn import_mesh(&mut self, path: PathBuf) {
@@ -758,7 +857,7 @@ impl App {
             self.stats = if most > 1 { self.renderer.render_blurred(&self.project, pose, &o, most)? } else { self.renderer.render(&self.project, pose, &o)? };
             // Averaged, so that one slow picture does not make it flicker.
             self.picture_time += (began.elapsed().as_secs_f32() * 1000.0 / most as f32 - self.picture_time) * 0.3;
-            self.drawn = Some((self.project.clone(), pose.clone(), key));
+            self.drawn = (!self.stats.preparing).then(|| (self.project.clone(), pose.clone(), key));
             if let Some(out) = self.renderer.output()
                 && self.view_texture.as_ref().is_none_or(|(_, t)| t != out)
             {
@@ -866,7 +965,7 @@ impl App {
 
     fn set_theme(&mut self, ctx: &Context, theme: ThemePreference, name: &str) {
         ctx.set_theme(theme);
-        let saved = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(data_dir().join("theme.txt"), name));
+        let saved = std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string()).and_then(|_| store::write(&data_dir().join("theme.txt"), name.as_bytes()));
         if let Err(e) = saved {
             self.say(format!("The theme could not be remembered: {e}"), true);
         }
@@ -920,8 +1019,16 @@ impl eframe::App for App {
             self.commit();
             self.learn();
         }
-        if self.autosaved.0.elapsed() > Duration::from_secs(20) {
+        if self.autosaved.at.elapsed() > self.autosaved.wait {
             self.autosave();
+        }
+        if self.starting.as_mut().is_some_and(|s| {
+            s.1 += 1;
+            s.1 > 5
+        }) {
+            self.starting = None;
+        } else if self.starting.is_some() {
+            ctx.request_repaint();
         }
         let title = format!("{}{} - IFS Animator", if self.unsaved() { "*" } else { "" }, self.name());
         if title != self.title {
@@ -948,6 +1055,80 @@ impl eframe::App for App {
         self.autosave();
         if let Some(job) = &self.job {
             job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            // A moment to clean up what is half finished.
+            let began = Instant::now();
+            while job.result.lock().is_ok_and(|r| r.is_none()) && began.elapsed() < Duration::from_secs(4) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ifs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn named(size: f32) -> Project {
+        let mut p = Project::default();
+        p.shape.size_x = size;
+        p
+    }
+
+    #[test]
+    fn recovered_work_keeps_its_own_name() {
+        let dir = folder("recovery");
+        let (a, b) = (named(1.5), named(2.5));
+        let (at, bt) = (dir.join("a.ifs"), dir.join("b.ifs"));
+        let mut kept = Kept::new(Project::default());
+        kept.update(&dir, &a, Some(&at)).unwrap();
+        assert_eq!(Recovery::load(&dir), Some((a.clone(), Some(at.clone()))));
+        // Saved under another name without a change.
+        kept.update(&dir, &a, Some(&bt)).unwrap();
+        assert_eq!(Recovery::load(&dir), Some((a.clone(), Some(bt.clone()))));
+        // It cannot be written: the old pair stays together, and it tries again.
+        let file = dir.join("recovery.json");
+        std::fs::rename(&file, dir.join("aside")).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(kept.update(&dir, &b, Some(&at)).is_err());
+        assert!(kept.wait > Kept::PAUSE);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(dir.join("aside"), &file).unwrap();
+        assert_eq!(Recovery::load(&dir), Some((a, Some(bt))));
+        kept.update(&dir, &b, Some(&at)).unwrap();
+        assert_eq!((Recovery::load(&dir), kept.wait), (Some((b, Some(at))), Kept::PAUSE));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn work_of_older_versions_gets_a_name_only_if_it_fits() {
+        let dir = folder("older");
+        let (a, b) = (named(1.5), named(2.5));
+        let file = dir.join("b.ifs");
+        b.save(&file).unwrap();
+        a.save(&dir.join("autosave.json")).unwrap();
+        std::fs::write(dir.join("settings.json"), serde_json::to_string(&Settings { last: Some(file.clone()), ..Settings::default() }).unwrap()).unwrap();
+        assert_eq!(Recovery::load(&dir), Some((a, None)));
+        b.save(&dir.join("autosave.json")).unwrap();
+        assert_eq!(Recovery::load(&dir), Some((b, Some(file))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn versions_of_one_second_are_all_kept() {
+        let dir = folder("versions");
+        for n in 0..VERSIONS_KEPT + 3 {
+            keep_version(&dir, &named(1.0 + n as f32 * 0.1)).unwrap();
+        }
+        let all = versions_in(&dir);
+        assert_eq!(all.len(), VERSIONS_KEPT);
+        assert_eq!(Project::load(&all[0]).unwrap(), named(1.0 + (VERSIONS_KEPT + 2) as f32 * 0.1));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
