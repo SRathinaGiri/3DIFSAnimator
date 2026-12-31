@@ -278,6 +278,13 @@ fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: 
                 // Only the forms count, not the picture.
                 (o.width, o.height, o.supersample) = (16, 16, false);
             }
+            if ext == "png" {
+                let coarser;
+                (o, coarser) = export::within_memory(&mut r, &project, &pose, o)?;
+                if coarser {
+                    eprintln!("note: {}.", export::COARSER);
+                }
+            }
             let stats = if ext == "png" { r.render_blurred(&project, &pose, &o, usize::MAX)? } else { r.render(&project, &pose, &o)? };
             if let Some(e) = stats.mesh_error {
                 return Err(format!("imported mesh: {e}"));
@@ -311,7 +318,7 @@ fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: 
         }
     });
     let began = std::time::Instant::now();
-    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last) }, &progress);
+    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last), replace: export::Replace::Any }, &progress);
     drop(over);
     let _ = teller.join();
     eprintln!();

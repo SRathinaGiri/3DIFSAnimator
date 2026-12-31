@@ -71,10 +71,12 @@ impl App {
             return;
         }
         let (done, total) = (job.done.load(Relaxed), job.total.load(Relaxed).max(1));
-        if ui.button("Cancel").clicked() {
-            job.cancel.store(true, Relaxed);
+        let finishing = job.finishing();
+        if ui.add_enabled(!finishing, Button::new("Cancel")).on_disabled_hover_text("The files are being put in place").clicked() {
+            job.cancel();
         }
-        ui.add(ProgressBar::new(done as f32 / total as f32).desired_width(170.0).text(format!("Exporting {done} / {total}")));
+        let text = if finishing { "Finishing".to_owned() } else { format!("Exporting {done} / {total}") };
+        ui.add(ProgressBar::new(done as f32 / total as f32).desired_width(170.0).text(text));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
 
@@ -242,20 +244,28 @@ impl App {
         let Some(path) = path else { return };
         self.keep(&self.project);
         let (start, end) = self.export.range.unwrap_or((0, timeline::total_frames(&self.project) - 1));
-        let job = Job { project: self.project.clone(), format, path, start, end };
-        let there = export::in_the_way(&job);
-        if there > 0
+        let mut job = Job { project: self.project.clone(), format, path, start, end, replace: export::Replace::Any };
+        let there = match export::in_the_way(&job) {
+            Ok(there) => there,
+            Err(e) => return self.say(format!("Export failed: {e}"), true),
+        };
+        // For a single file, choosing its name has asked already.
+        if format == Format::Sequence
+            && !there.is_empty()
             && rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title("Replace pictures?")
-                .set_description(format!("This folder already holds {there} of these pictures. Replace them?"))
+                .set_description(format!("This folder already holds {} of these pictures. Replace them?", there.len()))
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()
                 != rfd::MessageDialogResult::Yes
         {
             return;
         }
+        job.replace = export::Replace::These(there);
         self.free_picture();
+        let p = &job.project;
+        self.job_bytes = self.renderer.picture_bytes(&export::options(p), p.view.blur.is_on(), p.view.mode.is_stereo());
         self.job = Some(export::start(self.renderer.gpu.clone(), job));
         self.export.open = false;
     }
@@ -276,13 +286,18 @@ impl App {
             (options.width, options.height) = (16, 16);
         }
         let pose = self.current_pose();
+        let mut coarser = false;
+        if picture {
+            (options, coarser) = export::within_memory(&mut renderer, &self.project, &pose, options)?;
+        }
         let stats = if picture { renderer.render_blurred(&self.project, &pose, &options, usize::MAX)? } else { renderer.render(&self.project, &pose, &options)? };
         if let Some(e) = stats.mesh_error {
             return Err(e);
         }
         if picture {
             export::write_png(path, &renderer.read()?)?;
-            Ok(format!("Saved {}", path.display()))
+            let remark = if coarser { format!(". {}", export::COARSER) } else { String::new() };
+            Ok(format!("Saved {}{remark}", path.display()))
         } else {
             let n = mesh_export::save(path, &renderer.parts())?;
             Ok(format!("Saved {} triangles to {}", super::viewport::thousands(n), path.display()))

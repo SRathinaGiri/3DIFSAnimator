@@ -1,6 +1,6 @@
 //! Renders on the real GPU and checks pixels. Skipped where there is none.
 
-use ifs_animator::export::{self, Format, Job, Progress};
+use ifs_animator::export::{self, Format, Job, Progress, Replace};
 use ifs_animator::project::*;
 use ifs_animator::render::{Gpu, Image, Options, Renderer, output_size};
 use ifs_animator::timeline::pose_at;
@@ -245,7 +245,7 @@ fn copies_melt_into_another_shape() {
     let mut covered = |p: &Project, frame: u32| {
         r.render(p, &pose_at(p, frame), &OPTS).unwrap();
         let i = r.read().unwrap();
-        (i.rgba.chunks(4).filter(|c| c[0] > 100).count() as f32, i.rgba, r.parts().iter().map(|(m, l)| m.triangle_count() * l.len()).sum::<usize>())
+        (i.rgba.chunks(4).filter(|c| c[0] > 100).count() as f32, i.rgba, r.parts().iter().map(|(m, l, _)| m.triangle_count() * l.len()).sum::<usize>())
     };
     let plainly = |kind| Project { shape: Shape { kind, ..Shape::default() }, ..plain() };
     // Both ends and the stop on the way are exactly the shapes themselves.
@@ -273,7 +273,7 @@ fn copies_scatter_and_gather() {
         p.sanitize();
         let mut at = |p: &Project, frame: u32| {
             r.render(p, &pose_at(p, frame), &OPTS).unwrap();
-            let solid: usize = r.parts().iter().map(|(_, l)| l.len()).sum();
+            let solid: usize = r.parts().iter().map(|(_, l, _)| l.len()).sum();
             (r.read().unwrap(), solid)
         };
         let whole = |kind| Project { shape: Shape { kind, ..Shape::default() }, camera: p.camera, ..plain() };
@@ -526,7 +526,7 @@ fn second() -> Project {
 fn everything_can_be_exported() {
     let Some(mut r) = renderer() else { return };
     let (dir, p) = (folder("exports"), second());
-    let job = |format, name: &str| Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 11 };
+    let job = |format, name: &str| Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 11, replace: Replace::Any };
     let progress = Progress::default();
     export::run(r.gpu.clone(), &job(Format::Gif, "a.gif"), &progress).unwrap();
     assert_eq!((progress.done.into_inner(), progress.total.into_inner()), (12, 12));
@@ -551,8 +551,8 @@ fn exports_that_fail_leave_everything_as_it_was() {
     }
     let run = |p: Project, format, name: &str, cancel: bool| {
         let progress = Progress::default();
-        progress.cancel.store(cancel, std::sync::atomic::Ordering::Relaxed);
-        export::run(r.gpu.clone(), &Job { project: p, format, path: dir.join(name), start: 0, end: 11 }, &progress).unwrap_err()
+        assert!(!cancel || progress.cancel());
+        export::run(r.gpu.clone(), &Job { project: p, format, path: dir.join(name), start: 0, end: 11, replace: Replace::Any }, &progress).unwrap_err()
     };
     assert_eq!(run(second(), Format::Gif, "a.gif", true), "cancelled");
     assert_eq!(run(second(), Format::Sequence, "frames", true), "cancelled");
@@ -565,5 +565,71 @@ fn exports_that_fail_leave_everything_as_it_was() {
     for name in ["a.gif", "a.mp4", "a.partial.gif", "frames/frame_0000.png"] {
         assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), "mine", "{name}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Whenever an export is cancelled, it either leaves the old file or completes.
+#[test]
+fn late_cancelling_is_honest() {
+    let Some(r) = renderer() else { return };
+    let dir = folder("late");
+    let mut p = second();
+    (p.view.render_width, p.view.render_height) = (640.0, 480.0);
+    let mut formats = vec![(Format::Gif, "a.gif"), (Format::Sequence, "frames")];
+    if export::ffmpeg().is_some() {
+        formats.push((Format::H264, "a.mp4"));
+    }
+    std::fs::create_dir(dir.join("frames")).unwrap();
+    for (format, name) in formats {
+        let file = if format == Format::Sequence { dir.join("frames/frame_0000.png") } else { dir.join(name) };
+        for wait in [0, 5, 60] {
+            std::fs::write(&file, "mine").unwrap();
+            let progress = export::start(r.gpu.clone(), Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 0, replace: Replace::Any });
+            // The only picture has just been handed over.
+            while progress.done.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                assert!(progress.result.lock().unwrap().is_none(), "{name} ended early");
+                std::thread::yield_now();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            let stopped = progress.cancel();
+            let result = loop {
+                if let Some(r) = progress.result.lock().unwrap().take() {
+                    break r;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            };
+            assert_eq!(result.is_err(), stopped, "{name} after {wait} ms: {result:?}");
+            assert_eq!(std::fs::read(&file).unwrap() == b"mine", stopped, "{name} after {wait} ms");
+            let left = std::fs::read_dir(&dir).unwrap().chain(std::fs::read_dir(dir.join("frames")).unwrap()).filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("partial")).count();
+            assert_eq!(left, 0, "{name} left something behind");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn files_nobody_agreed_to_replace_stay() {
+    let Some(r) = renderer() else { return };
+    let dir = folder("agreed");
+    for name in ["FRAME_0001.PNG", "a.gif"] {
+        std::fs::write(dir.join(name), "mine").unwrap();
+    }
+    let job = |format, path: std::path::PathBuf, replace| Job { project: second(), format, path, start: 0, end: 2, replace };
+    let frames = |replace| job(Format::Sequence, dir.clone(), replace);
+    let there = export::in_the_way(&frames(Replace::Any)).unwrap();
+    // Whether these names are the same is up to the disk.
+    assert_eq!(there, if dir.join("frame_0001.png").exists() { vec![1] } else { vec![] });
+    assert_eq!(export::in_the_way(&job(Format::Gif, dir.join("a.gif"), Replace::Any)).unwrap(), [0]);
+    assert_eq!(export::in_the_way(&job(Format::Gif, dir.join("b.gif"), Replace::Any)).unwrap(), Vec::<u32>::new());
+    std::fs::write(dir.join("frame_0001.png"), "mine").unwrap();
+    let run = |job: Job| export::run(r.gpu.clone(), &job, &Progress::default());
+    let before = names(&dir);
+    assert!(run(frames(Replace::These(vec![0]))).unwrap_err().contains("not replaced"));
+    assert!(run(job(Format::Gif, dir.join("a.gif"), Replace::These(vec![]))).unwrap_err().contains("not replaced"));
+    assert_eq!(names(&dir), before);
+    assert_eq!(std::fs::read(dir.join("frame_0001.png")).unwrap(), b"mine");
+    assert_eq!(std::fs::read(dir.join("a.gif")).unwrap(), b"mine");
+    run(frames(Replace::These(vec![1]))).unwrap();
+    assert!(std::fs::read(dir.join("frame_0001.png")).unwrap().starts_with(b"\x89PNG"));
     std::fs::remove_dir_all(&dir).unwrap();
 }

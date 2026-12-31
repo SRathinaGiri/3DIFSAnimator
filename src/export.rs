@@ -3,14 +3,14 @@
 
 use crate::project::Project;
 use crate::render::{Gpu, Image, Options, Renderer};
-use crate::store::{Draft, Workshop};
+use crate::store::{Draft, Move, Workshop};
 use crate::timeline;
 use rayon::prelude::*;
 use std::collections::VecDeque;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -63,15 +63,66 @@ pub struct Job {
     /// Inclusive frame range.
     pub start: u32,
     pub end: u32,
+    pub replace: Replace,
+}
+
+/// Which files an export may take the place of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Replace {
+    Any,
+    /// Those of these frames, in order, as found by [`in_the_way`]. A single
+    /// file counts as its first frame.
+    These(Vec<u32>),
+}
+
+impl Replace {
+    fn allows(&self, frame: u32) -> bool {
+        match self {
+            Replace::Any => true,
+            Replace::These(frames) => frames.binary_search(&frame).is_ok(),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Progress {
     pub done: AtomicU32,
     pub total: AtomicU32,
-    pub cancel: AtomicBool,
+    /// Smooth edges had to be left out. See [`COARSER`].
+    pub coarser: AtomicBool,
+    /// Whether it goes on, is cancelled, or is past cancelling.
+    phase: AtomicU8,
     /// Set once, when the job ends.
     pub result: Mutex<Option<Result<String, String>>>,
+}
+
+impl Progress {
+    const CANCELLED: u8 = 1;
+    const FINISHING: u8 = 2;
+
+    /// Stop it, unless its files are being put in place already. If this gives
+    /// true, no file is touched.
+    pub fn cancel(&self) -> bool {
+        self.settle(Self::CANCELLED)
+    }
+
+    /// Whether it is too late to cancel.
+    pub fn finishing(&self) -> bool {
+        self.phase.load(SeqCst) == Self::FINISHING
+    }
+
+    /// Only the first of the two decisions counts.
+    fn settle(&self, phase: u8) -> bool {
+        self.phase.compare_exchange(0, phase, SeqCst, SeqCst).is_ok() || self.phase.load(SeqCst) == phase
+    }
+
+    fn go_on(&self) -> Result<(), String> {
+        if self.phase.load(SeqCst) == Self::CANCELLED { Err("cancelled".into()) } else { Ok(()) }
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        if self.settle(Self::FINISHING) { Ok(()) } else { Err("cancelled".into()) }
+    }
 }
 
 /// Held while an export sends work to the graphics card.
@@ -113,6 +164,40 @@ pub fn options(p: &Project) -> Options {
         transparent: p.view.transparent_export,
         draft: false,
     }
+}
+
+/// What to tell where [`within_memory`] had to draw more simply.
+pub const COARSER: &str = "Extra smooth edges were left out, as the graphics card has too little memory for them at this size";
+
+/// Make sure that the graphics card has the memory for the pictures of an
+/// export. Gives the options to draw them with, and whether smooth edges had to
+/// go. Running out would end the program, or lose the graphics card.
+pub fn within_memory(r: &mut Renderer, p: &Project, pose: &timeline::Pose, o: Options) -> Result<(Options, bool), String> {
+    /// More than the forms of nearly every scene take.
+    const FORMS: u64 = 256 << 20;
+    let pictures = if p.view.blur.is_on() { p.view.blur.samples.max(2) as usize } else { 1 };
+    let fits = |m: &crate::graphics::Memory, bytes| crate::graphics::spare_for_export(m, bytes, crate::graphics::has_window());
+    if crate::graphics::memory().is_none_or(|m| fits(&m, r.export_bytes(p, &o, pictures).0 + FORMS)) {
+        return Ok((o, false));
+    }
+    // It may get tight, so draw a tiny picture to count the forms exactly.
+    r.render(p, pose, &Options { width: 16, height: 16, supersample: false, ..o })?;
+    r.let_go();
+    let Some(m) = crate::graphics::memory() else { return Ok((o, false)) };
+    fitted(o, |o| r.export_bytes(p, o, pictures), |bytes| fits(&m, bytes))
+}
+
+fn fitted(o: Options, needs: impl Fn(&Options) -> (u64, bool), fits: impl Fn(u64) -> bool) -> Result<(Options, bool), String> {
+    let (bytes, fine) = needs(&o);
+    if fits(bytes) {
+        return Ok((o, false));
+    }
+    let plain = Options { supersample: false, ..o };
+    let least = needs(&plain).0;
+    if fine && fits(least) {
+        return Ok((plain, true));
+    }
+    Err(format!("pictures of {} x {} need about {} MB on the graphics card, which is more than it can spare. Choose a smaller size", o.width, o.height, least >> 20))
 }
 
 // Otherwise one failed export would end the whole program, with all unsaved work.
@@ -173,16 +258,26 @@ pub fn frame_name(pattern: &str, frame: u32) -> String {
 /// More than a day of animation, and more than anyone waits for.
 const MOST_FRAMES: usize = 2_500_000;
 
-/// Names of the files an image sequence consists of that exist already.
-pub fn in_the_way(job: &Job) -> usize {
+/// The frames of an export whose files exist already.
+pub fn in_the_way(job: &Job) -> Result<Vec<u32>, String> {
+    let fail = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     if job.format != Format::Sequence {
-        return 0;
+        return Ok(if job.path.try_exists().map_err(|e| fail(&job.path, e))? { vec![job.start] } else { vec![] });
     }
-    let there: std::collections::HashSet<_> = std::fs::read_dir(&job.path).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
-    if there.is_empty() || (job.end - job.start) as usize >= MOST_FRAMES {
-        return 0;
+    let empty = match std::fs::read_dir(&job.path) {
+        Ok(mut all) => all.next().is_none(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => return Err(fail(&job.path, e)),
+    };
+    if empty || (job.end - job.start) as usize >= MOST_FRAMES {
+        return Ok(vec![]);
     }
-    (job.start..=job.end).filter(|f| there.contains(std::ffi::OsStr::new(&frame_name(&job.project.view.sequence_pattern, *f)))).count()
+    // Ask for each one, as only the disk knows which names are the same to it.
+    let there = (job.start..=job.end).into_par_iter().filter_map(|f| {
+        let path = job.path.join(frame_name(&job.project.view.sequence_pattern, f));
+        path.try_exists().map_err(|e| fail(&path, e)).map(|there| there.then_some(f)).transpose()
+    });
+    there.collect()
 }
 
 /// Which frames to draw, and for a GIF how long each is shown, in hundredths of
@@ -218,16 +313,21 @@ fn frames(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, mu
     let mut renderer = Renderer::new(gpu);
     let mut opts = options(&job.project);
     opts.transparent &= job.format.supports_alpha();
+    if let Some(first) = list.first() {
+        let coarser;
+        (opts, coarser) = within_memory(&mut renderer, &job.project, &timeline::pose_at(&job.project, first.0), opts)?;
+        progress.coarser.store(coarser, Relaxed);
+    }
     let mut pending = VecDeque::new();
     let mut deliver = |(frame, image): ((u32, u16), crate::render::PendingImage)| {
-        sink(frame, image.finish()?)?;
+        let image = image.finish()?;
+        progress.go_on()?;
+        sink(frame, image)?;
         progress.done.fetch_add(1, Relaxed);
         Ok::<_, String>(())
     };
     for &(frame, long) in list {
-        if progress.cancel.load(Relaxed) {
-            return Err("cancelled".into());
-        }
+        progress.go_on()?;
         let stats = renderer.render_blurred(&job.project, &timeline::pose_at(&job.project, frame), &opts, usize::MAX)?;
         if let Some(e) = stats.mesh_error {
             return Err(format!("imported mesh: {e}"));
@@ -267,9 +367,11 @@ pub fn run(gpu: Arc<Gpu>, job: &Job, progress: &Progress) -> Result<String, Stri
             drop(file);
             video(gpu, job, &list, progress, draft.temporary())?;
         }
-        draft.finish()?;
+        progress.finish()?;
+        if job.replace.allows(job.start) { draft.finish()? } else { draft.finish_new()? }
     }
-    Ok(format!("{total} frames written to {}", job.path.display()))
+    let remark = if progress.coarser.load(Relaxed) { format!(". {COARSER}") } else { String::new() };
+    Ok(format!("{total} frames written to {}{remark}", job.path.display()))
 }
 
 fn sequence(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress) -> Result<(), String> {
@@ -290,10 +392,9 @@ fn sequence(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress) 
         if waiting.len() >= batch { write(&mut waiting) } else { Ok(()) }
     })?;
     write(&mut waiting)?;
-    list.iter().try_for_each(|(f, _)| {
-        let to = job.path.join(name(*f));
-        std::fs::rename(shop.path().join(name(*f)), &to).map_err(|e| format!("{}: {e}", to.display()))
-    })
+    progress.finish()?;
+    let moves: Vec<Move> = list.iter().map(|(f, _)| Move { from: shop.path().join(name(*f)), to: job.path.join(name(*f)), replace: job.replace.allows(*f) }).collect();
+    shop.publish(&moves)
 }
 
 fn gif(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, file: std::fs::File) -> Result<(), String> {
@@ -388,8 +489,18 @@ fn video(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, pat
     if rendered.is_err() && !broken {
         let _ = child.kill();
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    // It may have much left to do, and can still be cancelled.
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        if progress.go_on().is_err() {
+            let _ = child.kill();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     let log = log.join().unwrap_or_default();
+    progress.go_on()?;
     if broken || (rendered.is_ok() && !status.success()) {
         return Err(format!("ffmpeg failed: {}", log.lines().last().unwrap_or("no details given")));
     }
@@ -426,6 +537,27 @@ mod tests {
             assert!(fps > 50.0 || list.len() == count as usize);
         }
         assert_eq!(schedule(Format::H264, 5, 9, 120.0).len(), 5);
+    }
+
+    #[test]
+    fn exports_stay_within_the_memory() {
+        let o = Options { width: 3840, height: 2160, quality: 100.0, supersample: true, transparent: false, draft: false };
+        let needs = |o: &Options| if o.supersample { (1800, true) } else { (450, false) };
+        let with = |room: u64| fitted(o, needs, |bytes| bytes <= room);
+        assert!(with(2000).is_ok_and(|(o, coarser)| o.supersample && !coarser));
+        assert!(with(1000).is_ok_and(|(o, coarser)| !o.supersample && coarser && o.width == 3840));
+        assert!(with(400).unwrap_err().contains("smaller size"));
+        // Where they were never drawn smoother, there is nothing to leave out.
+        assert!(fitted(o, |_| (1800, false), |bytes| bytes <= 1000).is_err());
+    }
+
+    #[test]
+    fn only_the_first_decision_counts() {
+        let p = Progress::default();
+        assert!(p.go_on().is_ok() && p.cancel() && p.cancel());
+        assert!(p.finish().is_err() && p.go_on().is_err() && !p.finishing());
+        let p = Progress::default();
+        assert!(p.finish().is_ok() && !p.cancel() && p.finishing() && p.go_on().is_ok());
     }
 
     #[test]

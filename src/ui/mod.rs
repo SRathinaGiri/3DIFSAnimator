@@ -264,6 +264,8 @@ pub struct App {
     changed: Instant,
     /// Whether the card has the memory for a fine picture of this size, and since when.
     fits: Option<((u32, u32, bool, bool), bool, Instant)>,
+    /// Bytes on the graphics card for the pictures of the running export.
+    job_bytes: u64,
     /// Show the camera's blur while editing, where that is quick enough.
     soft_view: bool,
     /// Something is being dragged.
@@ -545,6 +547,7 @@ impl App {
             drawn: None,
             changed: Instant::now(),
             fits: None,
+            job_bytes: 0,
             soft_view: true,
             busy: false,
             picture_time: 10.0,
@@ -886,22 +889,21 @@ impl App {
 
     /// Whether the graphics card has the memory to draw at double size.
     fn fine_fits(&mut self, o: &Options, blurred: bool) -> bool {
-        let key = (o.width, o.height, blurred, self.job.is_some());
-        // Yes stays yes, so that the picture does not flicker. After a no, there
-        // may be more memory later, such as when an export is over.
-        if let Some((k, fits, since)) = self.fits
-            && k == key
-            && (fits || since.elapsed().as_secs() < 1)
-        {
+        let stereo = self.project.view.mode.is_stereo();
+        let key = (o.width, o.height, blurred, stereo);
+        // Other programs and exports come and go, so ask again now and then.
+        let before = self.fits.filter(|f| f.0 == key);
+        if let Some((_, fits, _)) = before.filter(|f| f.2.elapsed().as_secs() < 1) {
             return fits;
         }
-        let fits = graphics::memory().is_none_or(|(size, used)| {
-            let mut more = self.renderer.picture_bytes(o, blurred, self.project.view.mode.is_stereo());
-            if self.job.is_some() {
-                let p = &self.project;
-                more += self.renderer.picture_bytes(&crate::export::options(p), p.view.blur.is_on(), p.view.mode.is_stereo());
+        let fits = graphics::memory().is_none_or(|m| {
+            let mut more = self.renderer.picture_bytes(o, blurred, stereo);
+            // An export has all its memory once the first picture is done.
+            if self.job.as_ref().is_some_and(|j| j.done.load(std::sync::atomic::Ordering::Relaxed) == 0) {
+                more += self.job_bytes;
             }
-            graphics::spare(size, used.saturating_sub(self.renderer.held_bytes()), more)
+            let others = graphics::Memory { used: m.used.saturating_sub(self.renderer.held_bytes()), ..m };
+            graphics::spare(&others, more, before.is_some_and(|f| f.1))
         });
         self.fits = Some((key, fits, Instant::now()));
         fits
@@ -952,7 +954,7 @@ impl App {
         let same = still && self.drawn.as_ref().is_some_and(|d| d.2 == key);
         if !same {
             if graphics::trial().is_some() {
-                graphics::note(&format!("large picture {}x{}, fine {}, memory {:?} MB", o.width, o.height, o.supersample, graphics::memory().map(|(all, used)| (all >> 20, used >> 20))));
+                graphics::note(&format!("large picture {}x{}, fine {}, memory {:?} MB", o.width, o.height, o.supersample, graphics::memory().map(|m| (m.size >> 20, m.used >> 20))));
             }
             let began = Instant::now();
             self.renderer.plain = plain;
@@ -1191,10 +1193,11 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.autosave();
         if let Some(job) = &self.job {
-            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            job.cancel();
             // A moment to clean up what is half finished.
             let began = Instant::now();
-            while job.result.lock().is_ok_and(|r| r.is_none()) && began.elapsed() < Duration::from_secs(4) {
+            let most = Duration::from_secs(if job.finishing() { 60 } else { 4 });
+            while job.result.lock().is_ok_and(|r| r.is_none()) && began.elapsed() < most {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }

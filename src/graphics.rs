@@ -151,6 +151,9 @@ pub fn current() -> Option<System> {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Variables that ask for a graphics system.
+const WISHES: [&str; 2] = ["IFS_GRAPHICS", "WGPU_BACKEND"];
+
 /// Settle which system to use. `program` is one that understands [`CHECK`].
 /// Also gives what to tell the user, if something went wrong last time.
 pub fn settle(program: &Path, wanted: Option<System>) -> (Option<System>, Option<String>) {
@@ -160,7 +163,7 @@ pub fn settle(program: &Path, wanted: Option<System>) -> (Option<System>, Option
     }
     let dir = store::data_dir();
     let crashed = crashes(&dir);
-    let wanted = wanted.or_else(|| ["IFS_GRAPHICS", "WGPU_BACKEND"].iter().find_map(|v| System::parse(&std::env::var(v).ok()?)));
+    let wanted = wanted.or_else(|| WISHES.iter().find_map(|v| System::parse(&std::env::var(v).ok()?)));
     let old = Known::load(&dir);
     let mut known = old.clone();
     let found = match wanted {
@@ -419,9 +422,17 @@ pub fn listen(device: &wgpu::Device, about: &wgpu::AdapterInfo, wake: impl Fn() 
 #[cfg(windows)]
 static RAW: Mutex<Option<windows::Win32::Graphics::Direct3D12::ID3D12Device>> = Mutex::new(None);
 
-/// How many bytes of memory the graphics card has, and how many this program
-/// uses. None where that is not known.
-pub fn memory() -> Option<(u64, u64)> {
+/// Bytes on the graphics card.
+#[derive(Clone, Copy, Debug)]
+pub struct Memory {
+    pub size: u64,
+    /// What Windows lets this program have just now.
+    pub budget: u64,
+    pub used: u64,
+}
+
+/// None where that is not known.
+pub fn memory() -> Option<Memory> {
     #[cfg(windows)]
     {
         use windows::Win32::Graphics::Dxgi::*;
@@ -435,7 +446,7 @@ pub fn memory() -> Option<(u64, u64)> {
             // What Windows allows shrinks once a window is open. But a card that
             // shares the computer's memory has next to none of its own.
             let size = (card.GetDesc().ok()?.DedicatedVideoMemory as u64).max(info.Budget);
-            (size > 0).then_some((size, info.CurrentUsage))
+            (size > 0).then_some(Memory { size, budget: info.Budget, used: info.CurrentUsage })
         }
     }
     #[cfg(not(windows))]
@@ -443,9 +454,29 @@ pub fn memory() -> Option<(u64, u64)> {
 }
 
 /// Whether the window can take so many more bytes. A GeForce GT 710 with 2 GB was
-/// lost as soon as the program used about half of it, so stay well below.
-pub fn spare(size: u64, used: u64, more: u64) -> bool {
-    used + more <= size / 5 * 2
+/// lost as soon as the program used about half of it, so stay well below. What
+/// it has already it may `keep` a little longer, or the picture would flicker.
+pub fn spare(m: &Memory, more: u64, keep: bool) -> bool {
+    let all = m.used + more;
+    all <= m.size / 100 * if keep { 45 } else { 40 } && all <= m.budget / 100 * if keep { 95 } else { 85 }
+}
+
+/// Whether an export can take so many more bytes. Without a window the same card
+/// managed 1300 MB but not 1800, and with one it was fine up to 965 MB. Larger
+/// cards were not measured, but have more to spare for the window.
+pub fn spare_for_export(m: &Memory, more: u64, window: bool) -> bool {
+    let all = m.used + more;
+    let part = match window {
+        true if m.size < 3 << 30 => 47,
+        true => 65,
+        false => 75,
+    };
+    all <= m.size / 100 * part && all <= m.budget
+}
+
+/// Whether this program has a window.
+pub fn has_window() -> bool {
+    BEGAN.get().is_some()
 }
 
 /// Have Windows keep track of what the graphics card is doing. It costs some
@@ -587,30 +618,42 @@ pub fn restart() -> ! {
     }
     let starting = SINCE.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     let early = BEGAN.get().is_none_or(|b| b.elapsed() < Duration::from_secs(120));
-    if let Some(s) = current().filter(|_| starting || early || restarts() > 0) {
+    let blamed = current().filter(|_| starting || early || restarts() > 0);
+    if let Some(s) = blamed {
         blame(s, "the graphics card stopped answering");
     }
     note("starting again");
     if restarts() < 5
         && let Ok(program) = std::env::current_exe()
     {
-        let mut cmd = Command::new(program);
-        if starting {
-            // Nothing was done yet, so just the same once more.
-            let mut args = std::env::args_os().skip(1);
-            while let Some(a) = args.next() {
-                if a == "--graphics" {
-                    args.next();
-                } else {
-                    cmd.arg(a);
-                }
-            }
-        } else {
-            cmd.arg(CONTINUE);
-        }
-        let _ = cmd.env(RESTARTS, (restarts() + 1).to_string()).spawn();
+        let _ = successor(&program, std::env::args_os().skip(1), starting, blamed.is_some()).spawn();
     }
     end(1)
+}
+
+/// The command that starts the program again.
+fn successor(program: &Path, mut args: impl Iterator<Item = std::ffi::OsString>, starting: bool, blamed: bool) -> Command {
+    let mut cmd = Command::new(program);
+    if starting {
+        // Nothing was done yet, so just the same once more.
+        while let Some(a) = args.next() {
+            if a == "--graphics" {
+                args.next();
+            } else {
+                cmd.arg(a);
+            }
+        }
+    } else {
+        cmd.arg(CONTINUE);
+    }
+    if blamed {
+        // Or it would insist on what has just failed.
+        WISHES.iter().for_each(|w| {
+            cmd.env_remove(w);
+        });
+    }
+    cmd.env(RESTARTS, (restarts() + 1).to_string());
+    cmd
 }
 
 /// End at once. The ordinary way out unloads the graphics driver, which may
@@ -815,9 +858,37 @@ mod tests {
     fn large_pictures_stay_within_the_card() {
         let mb = |n: u64| n << 20;
         // Measured on a card with 2 GB: 728 MB in all worked, 1000 MB did not.
-        assert!(spare(mb(2048), mb(173), mb(555)));
-        assert!(!spare(mb(2048), mb(173), mb(827)));
-        assert!(spare(mb(8192), mb(173), mb(2000)));
+        let card = |size, budget, used| Memory { size: mb(size), budget: mb(budget), used: mb(used) };
+        assert!(spare(&card(2048, 1706, 173), mb(555), false));
+        assert!(!spare(&card(2048, 1706, 173), mb(827), false) && !spare(&card(2048, 1706, 173), mb(827), true));
+        assert!(spare(&card(8192, 7000, 173), mb(2000), false));
+        // Close to the limit nothing changes, whichever way it was.
+        assert!(!spare(&card(2048, 1706, 173), mb(690), false) && spare(&card(2048, 1706, 173), mb(690), true));
+        // Other programs need the memory.
+        assert!(!spare(&card(2048, 500, 173), mb(555), true));
+
+        // Exports with smooth edges: Full HD, 2560x1440 and 4K.
+        let [hd, qhd, uhd] = [443, 788, 1772].map(mb);
+        let small = card(2007, 1706, 173);
+        assert!(spare_for_export(&small, hd, true) && !spare_for_export(&small, qhd, true));
+        assert!(spare_for_export(&card(2007, 1706, 50), qhd, false) && !spare_for_export(&card(2007, 1706, 50), uhd, false));
+        assert!(spare_for_export(&card(4096, 3500, 173), uhd, true) && spare_for_export(&card(8192, 7300, 173), uhd, true));
+        assert!(!spare_for_export(&card(8192, 1000, 173), uhd, true));
+    }
+
+    #[test]
+    fn what_failed_is_not_asked_for_again() {
+        let args = || ["a.ifs", "--graphics", "dx12", "--continue"].map(std::ffi::OsString::from).into_iter();
+        let removed = |c: &Command| c.get_envs().filter(|e| e.1.is_none()).map(|e| e.0.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let given = |c: &Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let c = successor(Path::new("a.exe"), args(), true, true);
+        assert_eq!(given(&c), ["a.ifs", "--continue"]);
+        assert_eq!(removed(&c), ["IFS_GRAPHICS", "WGPU_BACKEND"]);
+        // It ran well for long, so it is as good as any.
+        let c = successor(Path::new("a.exe"), args(), false, false);
+        assert_eq!(given(&c), [CONTINUE]);
+        assert!(removed(&c).is_empty());
+        assert!(c.get_envs().any(|e| e.0 == RESTARTS && e.1.is_some()));
     }
 
     #[test]

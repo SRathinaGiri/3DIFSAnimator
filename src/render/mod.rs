@@ -2,7 +2,7 @@
 
 use crate::bvh::{self, Bounds, Node};
 use crate::glow;
-use crate::ifs::{self, Group, Instance, Instances, MeshLook};
+use crate::ifs::{self, Group, Instances, MeshLook};
 use crate::mesh::{self, Mesh};
 use crate::morph;
 use crate::project::*;
@@ -779,8 +779,8 @@ impl Renderer {
     }
 
     /// The mesh and copies of every visible object.
-    pub fn parts(&self) -> Vec<(&Mesh, &[Instance])> {
-        self.built.groups.iter().map(|g| (self.slots[g.mesh].mesh(), &self.built.list[g.start..g.end])).collect()
+    pub fn parts(&self) -> Vec<crate::mesh_export::Part<'_>> {
+        self.built.groups.iter().map(|g| (self.slots[g.mesh].mesh(), &self.built.list[g.start..g.end], self.slots[g.mesh].first_vertex / 3)).collect()
     }
 
     /// Everything placed in the most recent frame.
@@ -1070,6 +1070,26 @@ impl Renderer {
         self.bytes_for((o.width, o.height), if o.supersample { 2 } else { 1 }, sums)
     }
 
+    /// The same for an export from so many pictures a frame, with all that comes
+    /// on top, and whether it is drawn at double size.
+    pub fn export_bytes(&self, p: &Project, o: &Options, pictures: usize) -> (u64, bool) {
+        let fine = self.scale_of(o, pictures) == 2;
+        let stereo = p.view.mode.is_stereo();
+        let one = o.width as u64 * o.height as u64;
+        let out = stereo_layout(&p.view, o.width, o.height, o.transparent).out;
+        let shown = 4 * (one * if stereo { 2 } else { 1 } + if stereo { out.0 as u64 * out.1 as u64 } else { 0 });
+        // Each level of the glow has a quarter of the one before.
+        let glow = one * 8 / 3;
+        (self.picture_bytes(&Options { supersample: fine, ..*o }, pictures > 1, stereo) + shown + glow, fine)
+    }
+
+    /// How much larger than asked for it is drawn, for smooth edges.
+    fn scale_of(&self, o: &Options, pictures: usize) -> u32 {
+        let (w, h) = (o.width, o.height);
+        let fits = w.max(h) * 2 <= self.gpu.device.limits().max_texture_dimension_2d && w as u64 * h as u64 * 4 <= MAX_SCENE_PIXELS;
+        if o.supersample && fits && pictures < 8 { 2 } else { 1 }
+    }
+
     /// The same for what is there now.
     pub fn held_bytes(&self) -> u64 {
         self.targets.as_ref().map_or(0, |t| self.bytes_for(t.eye, t.scale, t.sums.len() as u64))
@@ -1201,8 +1221,7 @@ impl Renderer {
         if bytes > self.gpu.device.limits().max_buffer_size {
             return Err(format!("a {}x{} picture is too large for this graphics card", layout.out.0, layout.out.1));
         }
-        let fits = w.max(h) * 2 <= max && w as u64 * h as u64 * 4 <= MAX_SCENE_PIXELS;
-        let scale = if o.supersample && fits && samples.len() < 8 { 2 } else { 1 };
+        let scale = self.scale_of(&Options { width: w, height: h, ..*o }, samples.len());
 
         self.update_meshes(p, o.quality, &ifs::requested_copies(p, pose));
         let m = &p.material;
@@ -1221,7 +1240,7 @@ impl Renderer {
         for (number, sample) in samples.iter().enumerate() {
             let pose = &sample.pose;
             let moved = self.update_instances(p, pose);
-            triangles = self.parts().iter().map(|(m, list)| m.triangle_count() * list.len()).sum::<usize>();
+            triangles = self.parts().iter().map(|(m, list, _)| m.triangle_count() * list.len()).sum::<usize>();
             let cam = CameraFrame::new(&pose.camera);
 
             let shiny = !m.hollow && self.built.groups.iter().any(|g| self.shines(g));
