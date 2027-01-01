@@ -207,7 +207,7 @@ pub fn start(gpu: Arc<Gpu>, job: Job) -> Arc<Progress> {
     let progress = Arc::new(Progress::default());
     let shared = progress.clone();
     std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(gpu, &job, &shared)))
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(gpu.for_another_thread()?, &job, &shared)))
             .unwrap_or_else(|_| Err("the export stopped unexpectedly".into()));
         *shared.result.lock().unwrap() = Some(result);
     });

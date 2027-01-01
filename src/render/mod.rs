@@ -171,9 +171,41 @@ impl Gpu {
         Ok(Self::new(device, queue))
     }
 
+    /// Wait until the card has done this. With OpenGL wgpu itself gives up after
+    /// two seconds, which a large picture can take.
+    fn wait_for(&self, index: wgpu::SubmissionIndex) -> Result<(), String> {
+        let began = Instant::now();
+        loop {
+            match self.device.poll(wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: None }) {
+                Err(wgpu::PollError::Timeout) if began.elapsed().as_secs() < 300 && !crate::graphics::lost() => std::thread::sleep(std::time::Duration::from_millis(2)),
+                end => return end.map(|_| ()).map_err(|e| e.to_string()),
+            }
+        }
+    }
+
+    fn is_opengl(&self) -> bool {
+        self.device.adapter_info().backend == wgpu::Backend::Gl
+    }
+
+    /// For another thread that draws for long, like an export beside the window.
+    /// With OpenGL it gets a connection of its own: of two threads on the same one
+    /// only one can go on, and wgpu ends the program when the other has to wait for
+    /// more than a second.
+    pub fn for_another_thread(self: &Arc<Self>) -> Result<Arc<Self>, String> {
+        if self.is_opengl() { Self::headless(Some(crate::graphics::System::OpenGl)) } else { Ok(self.clone()) }
+    }
+
     /// Have these made in the background, which takes some graphics drivers half
     /// a minute. True once all of them are there.
+    ///
+    /// With OpenGL they are made here and now, see [`Gpu::for_another_thread`].
     fn prepare(self: &Arc<Self>, what: &[(Traces, bool)]) -> bool {
+        if self.is_opengl() {
+            for (w, shadows) in what {
+                self.traces(*w, *shadows);
+            }
+            return true;
+        }
         // All of them, so that none has to wait for another.
         what.iter().filter(|(w, shadows)| {
             let (s, w, shadows) = (*shadows as usize, *w, *shadows);
@@ -1461,7 +1493,7 @@ impl Renderer {
                     while running.len() > most
                         && let Some((index, pixels)) = running.pop_front()
                     {
-                        gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).map_err(|e| e.to_string())?;
+                        gpu.wait_for(index)?;
                         let took = clock.elapsed().as_secs_f32() * 1000.0;
                         clock = Instant::now();
                         drawn += pixels;
@@ -1567,10 +1599,11 @@ impl Renderer {
             self.pace.set((0.0, 1.0));
         }
         waiting.push_back(self.send(enc));
-        while waiting.len() > WAITING {
+        while waiting.len() > WAITING
+            && let Some(index) = waiting.pop_front()
+        {
             // Or hundreds of pictures would pile up in memory.
-            let index = waiting.pop_front();
-            gpu.device.poll(wgpu::PollType::Wait { submission_index: index, timeout: None }).map_err(|e| e.to_string())?;
+            gpu.wait_for(index)?;
         }
         }
 
@@ -1687,10 +1720,7 @@ pub struct PendingImage {
 
 impl PendingImage {
     pub fn finish(self) -> Result<Image, String> {
-        self.gpu
-            .device
-            .poll(wgpu::PollType::Wait { submission_index: Some(self.index), timeout: None })
-            .map_err(|e| e.to_string())?;
+        self.gpu.wait_for(self.index)?;
         self.rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         let mapped = self.buffer.get_mapped_range(..).map_err(|e| format!("{e:?}"))?;
         let row = self.width as usize * 4;

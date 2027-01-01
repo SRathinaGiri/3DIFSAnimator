@@ -643,6 +643,41 @@ fn everything_can_be_exported() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With OpenGL the one who had to wait for the other once ended the program.
+#[test]
+fn the_window_goes_on_during_an_export() {
+    let Some(mut window) = renderer() else { return };
+    let dir = folder("beside");
+    let mut p = wall(Surface { look: Look::Glass, ..Surface::default() });
+    (p.view.render_width, p.view.render_height) = (1280.0, 720.0);
+    p.sanitize();
+    let progress = export::start(window.gpu.clone(), Job { project: p.clone(), format: Format::Sequence, path: dir.join("frames"), start: 0, end: 2, replace: Replace::Any });
+    window.hurried = true;
+    let result = loop {
+        window.render(&p, &pose_at(&p, 0), &OPTS).unwrap();
+        // Like a window, which waits for the screen.
+        window.read().unwrap();
+        if let Some(r) = progress.result.lock().unwrap().take() {
+            break r;
+        }
+    };
+    result.unwrap();
+    // Both draw the same, each in its own size.
+    let whole = export_picture(&dir.join("frames/frame_0000.png"));
+    window.hurried = false;
+    let here = shot(&mut window, &p, Options { width: 1280, height: 720, supersample: p.view.supersample, ..OPTS });
+    let apart = whole.iter().zip(&here.rgba).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+    assert!(whole.len() == here.rgba.len() && apart < whole.len() / 1000, "{apart} of {}", whole.len());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn export_picture(path: &std::path::Path) -> Vec<u8> {
+    let mut r = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap())).read_info().unwrap();
+    let mut all = vec![0; r.output_buffer_size().unwrap()];
+    r.next_frame(&mut all).unwrap();
+    all
+}
+
 #[test]
 fn exports_that_fail_leave_everything_as_it_was() {
     let Some(r) = renderer() else { return };
