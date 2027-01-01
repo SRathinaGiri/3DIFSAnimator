@@ -346,7 +346,8 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     for n in 0..=project.objects.len() {
         let first = project.keyframes.items.iter().enumerate().find_map(|(i, _)| {
             let t = project.step_of(n, i);
-            (t.enters.is_some() || t.leaves.is_some()).then_some(t.enters.is_some())
+            // What goes or is hidden was there before.
+            (t.enters.is_some() || t.leaves.is_some() || t.hidden).then_some(t.enters.is_some())
         });
         let said = n.checked_sub(1).map_or(&patch["transform"], |o| &patch["objects"][o]["transform"]);
         if first == Some(true) && said.get("absent").is_none() {
@@ -1278,6 +1279,18 @@ mod tests {
             assert_eq!([0, 1, 2, 3].map(|i| short.eye(1, Some(i))), [true, true, false, true]);
             assert_eq!((short.transform, &short.objects, &short.keyframes), (long.transform, &long.objects, &long.keyframes));
         }
+        // A move that hides it means that it was there, unless it comes in there.
+        let eyes = |own: &str, second: &str| {
+            let c = both(own, &format!(r#"{{}}, {{"objects": [{second}]}}, {{}}, {{"objects": [{{"enters": "Fade"}}]}}"#)).unwrap();
+            assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+            [0, 1, 2, 3].map(|i| c.project.eye(1, Some(i)))
+        };
+        let plain = r#""size": 1"#;
+        assert_eq!(eyes(plain, r#"{"hidden": true}"#), [true, false, false, true]);
+        assert_eq!(eyes(plain, r#"{"hidden": true, "leaves": "Shrink"}"#), [true, false, false, true]);
+        assert_eq!(eyes(plain, r#"{"hidden": true, "enters": "Grow"}"#), [false, false, false, true]);
+        assert_eq!(eyes(r#""transform": {"absent": 0}"#, r#"{"hidden": true, "enters": "Grow"}"#), [true, false, false, true]);
+        assert_eq!(eyes(r#""transform": {"absent": 1}"#, r#"{"hidden": true}"#), [false, false, false, true]);
         // Later than its first entry, it is still away before that.
         let c = both(r#""leaves": 3"#, r#"{}, {"objects": [{"enters": "Fade"}]}, {}"#).unwrap();
         assert_eq!([0, 1, 2].map(|i| c.project.eye(1, Some(i))), [false, true, true]);

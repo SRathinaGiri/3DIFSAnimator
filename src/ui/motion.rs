@@ -346,7 +346,7 @@ impl App {
 
     fn pose_controls(&mut self, ui: &mut Ui) {
         let selected = self.selected;
-        let before = (self.project.transform, self.project.camera, self.project.keyframes.items.clone());
+        let (pose, moves) = ((self.project.transform, self.project.camera), self.project.keyframes.items.clone());
         if let Some(i) = selected {
             let k = &mut self.project.keyframes.items[i];
             heading(ui, "Timing");
@@ -377,7 +377,7 @@ impl App {
         }
         self.camera_controls(ui, selected);
         // Edits here are about the selected pose, so bring it into view.
-        if before != (self.project.transform, self.project.camera, self.project.keyframes.items.clone()) {
+        if pose != (self.project.transform, self.project.camera) || moves != self.project.keyframes.items {
             self.show_selection();
         }
     }
@@ -653,8 +653,15 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         hue: 0.0 - t.hue,
         warp: 0.0 - t.warp,
         morph: 0.0 - t.morph,
-        absent: if t.hidden || enters.is_some() || leaves.is_some() { 0.0 } else { back(t.absent, a.absent, b.absent) },
-        enters: leaves.map(|l| Passage { turn: -l.turn, ..l }),
+        absent: if t.hidden && a.absent > 1e-3 {
+            a.absent - b.absent
+        } else if t.hidden || enters.is_some() || leaves.is_some() {
+            0.0
+        } else {
+            back(t.absent, a.absent, b.absent)
+        },
+        // What a closed eye took away is there again.
+        enters: if t.hidden { (a.absent <= 1e-3).then_some(Passage::CUT) } else { leaves.map(|l| Passage { turn: -l.turn, ..l }) },
         leaves: enters.map(|e| Passage { turn: -e.turn, ..e }),
         raise: 0.0 - t.raise,
         raise_step: 0.0 - t.raise_step,
@@ -788,6 +795,32 @@ mod tests {
         p.keyframes.items.push(reversed(&p, 0));
         p.sanitize();
         assert!(stays_changed(&p, 0));
+    }
+
+    #[test]
+    fn a_reversed_move_brings_back_what_was_hidden() {
+        let own = Passage { turn: 90.0, ..Passage::GROW };
+        // The main form, one that grows on it and one that stands alone.
+        for n in 0..3 {
+            for (enters, leaves) in [(None, None), (Some(own), None), (None, Some(own)), (Some(own), Some(own))] {
+                for absent in [0.0, 0.4, 1.0] {
+                    let mut p = Project::default();
+                    p.objects = vec![Object::default(), Object { parent: None, ..Object::default() }];
+                    p.keyframes.items = vec![Keyframe::default(); 3];
+                    p.sanitize();
+                    p.start_mut(n).absent = absent;
+                    *p.step_mut(n, 1) = Transform { rotate_z: 70.0, enters, leaves, hidden: true, ..Transform::default() };
+                    p.keyframes.items.insert(2, reversed(&p, 1));
+                    p.sanitize();
+                    let at = |i| {
+                        let t = *timeline::state_before(&p, i).of(n);
+                        (t.rotate_z, (t.absent * 1000.0).round())
+                    };
+                    assert_eq!((at(1).1, at(2).1, at(3)), ((absent * 1000.0).round(), 1000.0, at(1)), "{n} {absent}");
+                    assert_eq!([1, 2, 3].map(|i| p.eye(n, Some(i))), [false, absent < 1.0, absent < 1.0], "{n} {absent}");
+                }
+            }
+        }
     }
 
     #[test]

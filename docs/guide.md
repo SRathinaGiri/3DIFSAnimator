@@ -207,7 +207,7 @@ paths until the moons have made a spirograph, or stretch threads between two nei
 
 *Start* is the first pose and every *Move* leads to a new one.
 Click a pose to edit it in the 3D view, drag its right edge to make it longer, and
-use *Reverse* to come back to where you were.
+use *Reverse* to come back to where you were, also for what the move hid.
 
 | Key | Does |
 | --- | --- |

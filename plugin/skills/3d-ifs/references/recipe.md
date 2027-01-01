@@ -377,6 +377,8 @@ or `"leaves": { "fly": "Above", "far": 1 }`.
   it starts or ends just out of the picture.
 - `turn` is in degrees, `dust` is written like `flies`.
 - One by one needs copies, or the letters of a text.
+- `"hidden": true` is the closed eye of the editor: the form is gone from the first picture of
+  this move on, until a later entry. `"leaves": "Just hide"` in the move before does the same.
 
 Without `leaves` a form stays for the next move. It can come back in any later move, in the
 state it left in, and both may stand in one move. A form that is away takes what grows on it
