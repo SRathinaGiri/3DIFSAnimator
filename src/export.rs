@@ -313,9 +313,10 @@ fn frames(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, mu
     let mut renderer = Renderer::new(gpu);
     let mut opts = options(&job.project);
     opts.transparent &= job.format.supports_alpha();
+    let film = timeline::Film::of(&job.project);
     if let Some(first) = list.first() {
         let coarser;
-        (opts, coarser) = within_memory(&mut renderer, &job.project, &timeline::pose_at(&job.project, first.0), opts)?;
+        (opts, coarser) = within_memory(&mut renderer, &job.project, &film.pose_at(first.0), opts)?;
         progress.coarser.store(coarser, Relaxed);
     }
     let mut pending = VecDeque::new();
@@ -328,7 +329,7 @@ fn frames(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, mu
     };
     for &(frame, long) in list {
         progress.go_on()?;
-        let stats = renderer.render_blurred(&job.project, &timeline::pose_at(&job.project, frame), &opts, usize::MAX)?;
+        let stats = renderer.render_blurred(&job.project, &film.pose_at(frame), &opts, usize::MAX)?;
         if let Some(e) = stats.mesh_error {
             return Err(format!("imported mesh: {e}"));
         }

@@ -153,7 +153,8 @@ the timeline stay as they are; tick *Flows on* for a wave that never stops, in a
 **Every move has its own list of objects**, on the right, with an eye for each, like the
 layers of a picture. What was there in one move is there in the next, as that move left it.
 Close an eye and the object is gone from that move on; open it in a later move and it comes
-back, as often as you like. A closed object hides what grows on it, and what grows on it has
+back, as often as you like. Its entry and exit are kept meanwhile, so opening the same eye
+again undoes it exactly. A closed object hides what grows on it, and what grows on it has
 eyes of its own. When you change earlier moves, an entry or exit that no longer fits is not
 lost: it waits, the move tells you so, and it is used again as soon as it fits.
 

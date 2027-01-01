@@ -66,7 +66,8 @@ impl App {
         if let Some(i) = (now..p.keyframes.items.len()).find(|i| p.passages(n, *i).0.is_some()) {
             return format!("Comes in Move {}", i + 1);
         }
-        match (0..now).rev().find(|i| p.passages(n, *i).1.is_some()) {
+        match (0..now).rev().find(|i| p.step_of(n, *i).hidden || p.passages(n, *i).1.is_some()) {
+            Some(i) if p.step_of(n, i).hidden => format!("Hidden from Move {}", i + 1),
             Some(i) => format!("Left in Move {}", i + 1),
             None => "In no move yet".into(),
         }

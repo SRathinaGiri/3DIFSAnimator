@@ -368,7 +368,9 @@ impl App {
 
         if let Some(i) = selected.filter(|i| !self.project.eye(0, Some(*i))) {
             ui.add_space(8.0);
-            note(ui, &format!("This object is not in Move {}. Open its eye above to bring it in.", i + 1));
+            let t = self.project.step_of(0, i);
+            let kept = if t.hidden && (t.enters.is_some() || t.leaves.is_some()) { " Its entry and exit are kept until then." } else { "" };
+            note(ui, &format!("This object is not in Move {}. Open its eye above to bring it in.{kept}", i + 1));
             self.waiting(ui, i);
         } else {
             self.object_controls(ui, selected);
@@ -651,7 +653,7 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         hue: 0.0 - t.hue,
         warp: 0.0 - t.warp,
         morph: 0.0 - t.morph,
-        absent: if enters.is_some() || leaves.is_some() { 0.0 } else { back(t.absent, a.absent, b.absent) },
+        absent: if t.hidden || enters.is_some() || leaves.is_some() { 0.0 } else { back(t.absent, a.absent, b.absent) },
         enters: leaves.map(|l| Passage { turn: -l.turn, ..l }),
         leaves: enters.map(|e| Passage { turn: -e.turn, ..e }),
         raise: 0.0 - t.raise,
@@ -664,6 +666,7 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         // Whatever was in the air already flies as it did.
         flies: (a.scatter > 0.0 && a.flight() != b.flight()).then(|| a.flight()),
         flew: None,
+        hidden: false,
         passing: Passing::default(),
         veered: 0.0,
         rest: back(t.rest, a.rest, b.rest),

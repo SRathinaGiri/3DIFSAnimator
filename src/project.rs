@@ -1071,6 +1071,9 @@ pub struct Transform {
     /// how it goes at the end, or none if it stays. Only for moves.
     pub enters: Option<Passage>,
     pub leaves: Option<Passage>,
+    /// Its eye was closed in this move: it is gone from its first picture on,
+    /// whatever its entry and exit say. They are kept for when it opens again.
+    pub hidden: bool,
     #[serde(skip)]
     pub passing: Passing,
     /// Degrees each copy is lifted out of the flat plane about the centre, from
@@ -1159,6 +1162,7 @@ impl Transform {
         absent: 0.0,
         enters: None,
         leaves: None,
+        hidden: false,
         passing: Passing { away: 0.0, fade: 0.0, fewer: 0.0, off: [0.0; 3] },
         raise: 0.0,
         raise_step: 0.0,
@@ -1225,6 +1229,9 @@ impl Transform {
     /// so much absent before: what is there cannot come in, and what is not
     /// cannot go. Those wait until the moves before them change.
     pub fn passages(&self, absent: f32) -> (Option<Passage>, Option<Passage>) {
+        if self.hidden {
+            return (None, None);
+        }
         let away = absent > 0.999;
         let enters = self.enters.filter(|_| away);
         (enters, self.leaves.filter(|_| !away || enters.is_some()))
@@ -1232,6 +1239,7 @@ impl Transform {
 
     fn absent_after(&self, absent: f32) -> f32 {
         match self.passages(absent) {
+            _ if self.hidden => 1.0,
             (_, Some(_)) => 1.0,
             (Some(_), None) => 0.0,
             _ => (absent + self.absent).clamp(0.0, 1.0),
@@ -1262,6 +1270,7 @@ impl Transform {
             absent: step.absent_after(self.absent),
             enters: None,
             leaves: None,
+            hidden: false,
             passing: Passing::default(),
             raise: self.raise + step.raise,
             raise_step: self.raise_step + step.raise_step,
@@ -1314,6 +1323,7 @@ impl Transform {
             absent: l(self.absent, o.absent),
             enters: None,
             leaves: None,
+            hidden: false,
             passing: Passing::default(),
             raise: l(self.raise, o.raise),
             raise_step: l(self.raise_step, o.raise_step),
@@ -2280,11 +2290,14 @@ impl Project {
     /// Whether a move has an entry or an exit that waits, see [`Transform::passages`].
     pub fn waits(&self, object: usize, index: usize) -> (bool, bool) {
         let (t, now) = (self.step_of(object, index), self.passages(object, index));
-        (t.enters.is_some() && now.0.is_none(), t.leaves.is_some() && now.1.is_none())
+        (!t.hidden && t.enters.is_some() && now.0.is_none(), !t.hidden && t.leaves.is_some() && now.1.is_none())
     }
 
     /// Take away what waits in a move.
     pub fn drop_waiting(&mut self, object: usize, index: usize) {
+        if self.step_of(object, index).hidden {
+            return;
+        }
         let (enters, leaves) = self.passages(object, index);
         let t = self.step_mut(object, index);
         (t.enters, t.leaves) = (enters, leaves);
@@ -2297,7 +2310,9 @@ impl Project {
             let t = self.step_mut(object, i);
             let (enters, leaves) = t.passages(absent);
             let away = absent > 0.999;
-            if enters.is_none() && away && t.absent < -0.999 {
+            if t.hidden {
+                // Nothing comes or goes behind a closed eye.
+            } else if enters.is_none() && away && t.absent < -0.999 {
                 t.enters = Some(Passage::GROW);
             } else if leaves.is_none() && (!away || enters.is_some()) && t.absent > 0.999 {
                 t.leaves = Some(Passage::GROW);
@@ -2317,7 +2332,7 @@ impl Project {
     /// Whether the eye of an object is open in a move, or at the start.
     pub fn eye(&self, object: usize, index: Option<usize>) -> bool {
         let step = index.map(|i| self.step_of(object, i));
-        step.is_some_and(|t| t.enters.is_some() || t.absent < 0.0) || self.there_before(object, index.unwrap_or(0))
+        !step.is_some_and(|t| t.hidden) && (step.is_some_and(|t| t.enters.is_some() || t.absent < 0.0) || self.there_before(object, index.unwrap_or(0)))
     }
 
     /// What it grows on that is not there in a move and hides it too.
@@ -2327,31 +2342,29 @@ impl Project {
     }
 
     /// Bring an object into a move, or take it away from there on, until a later
-    /// move brings it back.
+    /// move brings it back. Entries and exits stay, so that it can be undone.
     pub fn set_eye(&mut self, object: usize, index: Option<usize>, open: bool) {
         self.sanitize();
         if self.eye(object, index) == open {
             return;
         }
-        match (index, open) {
-            (None | Some(0), true) => self.start_mut(object).absent = 0.0,
-            (Some(i), true) => {
-                // Without the cut before it, it simply goes on.
-                if self.passages(object, i - 1).1 == Some(Passage::CUT) {
-                    self.step_mut(object, i - 1).leaves = None;
-                } else {
-                    self.step_mut(object, i).enters = Some(Passage::CUT);
-                }
+        if open {
+            if let Some(i) = index {
+                self.step_mut(object, i).hidden = false;
             }
-            (None, false) => self.start_mut(object).absent = 1.0,
-            (Some(i), false) => {
-                let came = self.passages(object, i).0.is_some();
-                self.step_mut(object, i).enters = None;
-                match i.checked_sub(1) {
-                    _ if came => {}
-                    None => self.start_mut(object).absent = 1.0,
-                    Some(last) => self.step_mut(object, last).leaves = Some(Passage::CUT),
-                }
+            match index {
+                _ if self.eye(object, index) => {}
+                None | Some(0) => self.start_mut(object).absent = 0.0,
+                Some(i) => self.step_mut(object, i).enters = Some(Passage::CUT),
+            }
+        } else {
+            let plain = self.start_of(object).absent == 0.0;
+            match index {
+                None => self.start_mut(object).absent = 1.0,
+                // What opening it would add again is not worth keeping.
+                Some(0) if plain && self.step_of(object, 0).enters.is_none() => self.start_mut(object).absent = 1.0,
+                Some(i) if i > 0 && self.passages(object, i).0 == Some(Passage::CUT) => self.step_mut(object, i).enters = None,
+                Some(i) => self.step_mut(object, i).hidden = true,
             }
         }
         self.sanitize();
@@ -2371,7 +2384,8 @@ impl Project {
         if index == 0 {
             self.start_mut(object).absent = if from_start { 0.0 } else { 1.0 };
         }
-        self.step_mut(object, index).enters = (!from_start).then_some(entry);
+        let t = self.step_mut(object, index);
+        (t.enters, t.hidden) = ((!from_start).then_some(entry), false);
         self.sanitize();
     }
 
@@ -2402,6 +2416,8 @@ impl Project {
             let t = self.step_mut(object, i);
             if i <= last {
                 (t.absent, t.enters, t.leaves) = (0.0, None, None);
+                // Closed eyes after its arrival stay closed.
+                t.hidden &= arrives.is_some_and(|a| i > a);
             }
             if arrives == Some(i) {
                 t.enters = Some(entry);
@@ -2416,6 +2432,15 @@ impl Project {
     pub fn remove_move(&mut self, index: usize) {
         let grips: Vec<_> = (1..=self.objects.len()).map(|n| self.grip_of(n)).collect();
         let gone: Vec<_> = (0..=self.objects.len()).map(|n| self.passages(n, index)).collect();
+        // What was hidden from this move on stays so.
+        for n in 0..=self.objects.len() {
+            if self.step_of(n, index).hidden && self.there_before(n, index) {
+                match index.checked_sub(1) {
+                    Some(before) => self.step_mut(n, before).leaves = Some(Passage::CUT),
+                    None => self.start_mut(n).absent = 1.0,
+                }
+            }
+        }
         self.keyframes.items.remove(index);
         let last = self.keyframes.items.len().saturating_sub(1);
         for (n, (enters, leaves)) in gone.into_iter().enumerate() {
@@ -2733,7 +2758,7 @@ impl Project {
             c(&mut t.travel, -100.0, 100.0);
             t.form = 0.0;
             if !step {
-                (t.enters, t.leaves) = (None, None);
+                (t.enters, t.leaves, t.hidden) = (None, None, false);
                 (t.tail, t.wave, t.magnet, t.surface, t.path) = (None, None, None, None, None);
                 (t.pattern, t.fractal, t.symmetry, t.bend, t.change) = (None, None, None, None, Change::Grow);
                 (t.becomes, t.says) = (None, Words::NONE);
@@ -2927,7 +2952,7 @@ mod tests {
             }
             // An eye closed and opened again.
             p.set_eye(n, Some(1), false);
-            assert_eq!((eyes(&p), p.waits(n, 1)), (vec![1, 0, 0, 1, 1], (false, true)));
+            assert_eq!((eyes(&p), p.waits(n, 1)), (vec![1, 0, 0, 1, 1], (false, false)));
             p.set_eye(n, Some(1), true);
             assert_eq!(p, whole);
             // What only waits can be dropped.
@@ -2939,6 +2964,57 @@ mod tests {
             p.set_stay(n, None, Some(0));
             assert_eq!((p.step_of(n, 0).leaves, p.step_of(n, 1).leaves, p.step_of(n, 3).enters), (Some(own), None, Some(own)));
         }
+    }
+
+    #[test]
+    fn an_eye_closed_and_opened_changes_nothing() {
+        let own = Passage { turn: 90.0, part: 0.3, ..Passage::GROW };
+        let kinds = [(None, None), (Some(Passage::CUT), None), (Some(own), None), (None, Some(own)), (None, Some(Passage::CUT)), (Some(own), Some(own)), (Some(Passage::CUT), Some(own))];
+        let mut p = Project::default();
+        p.objects = vec![Object::default()];
+        p.keyframes.items = vec![Keyframe { duration: 0.1, ..Keyframe::default() }; 4];
+        p.sanitize();
+        let eyes = |p: &Project| [0, 1, 2, 3].map(|i| p.eye(1, Some(i)));
+        // Every mix of comings and goings there is.
+        for mix in 0..2 * kinds.len().pow(4) {
+            let mut k = mix / 2;
+            p.start_mut(1).absent = (mix % 2) as f32;
+            for i in 0..4 {
+                let t = p.step_mut(1, i);
+                (t.enters, t.leaves) = kinds[k % kinds.len()];
+                k /= kinds.len();
+            }
+            for i in 0..4 {
+                let (mut q, open) = (p.clone(), p.eye(1, Some(i)));
+                q.set_eye(1, Some(i), !open);
+                assert_eq!(q.eye(1, Some(i)), !open, "{mix} {i}");
+                assert!(open || eyes(&q)[..i] == eyes(&p)[..i]);
+                q.set_eye(1, Some(i), open);
+                assert_eq!(q, p, "{mix} {i}");
+            }
+        }
+        // Also when other moves change meanwhile, and after saving.
+        p.start_mut(1).absent = 0.0;
+        for (i, k) in [(None, None), (None, Some(own)), (None, None), (Some(own), None)].into_iter().enumerate() {
+            (p.step_mut(1, i).enters, p.step_mut(1, i).leaves) = k;
+        }
+        let mut q = p.clone();
+        q.set_exit(1, 1, None);
+        q.set_eye(1, Some(3), false);
+        q = Project::from_json(&q.to_json()).unwrap();
+        assert_eq!((eyes(&q), q.waits(1, 3)), ([true, true, true, false], (false, false)));
+        q.set_eye(1, Some(3), true);
+        q.set_exit(1, 1, Some(own));
+        assert_eq!(q.keyframes, p.keyframes);
+        // Hidden in every picture, and still so when the move is deleted.
+        q = p.clone();
+        q.set_eye(1, Some(1), false);
+        let away = |f: u32| crate::timeline::pose_at(&q, f).of(1).absent;
+        let from = [1, 3].map(|i| crate::timeline::segment_start(&q, i));
+        assert!(away(from[0] - 1) == 0.0 && (from[0]..from[1]).all(|f| away(f) == 1.0));
+        assert_eq!(eyes(&q), [true, false, false, true]);
+        q.remove_move(1);
+        assert_eq!([0, 1, 2].map(|i| q.eye(1, Some(i))), [true, false, true]);
     }
 
     #[test]
@@ -2979,7 +3055,7 @@ mod tests {
         p.set_stay(n, None, None);
         let eyes = |p: &Project| (0..p.keyframes.items.len()).map(|i| p.eye(n, Some(i)) as u32).collect::<Vec<_>>();
         p.set_eye(n, Some(2), false);
-        assert_eq!((eyes(&p), p.step_of(n, 1).leaves), (vec![1, 1, 0, 0, 0, 0], Some(Passage::CUT)));
+        assert_eq!((eyes(&p), p.step_of(n, 2).hidden), (vec![1, 1, 0, 0, 0, 0], true));
         p.set_eye(n, Some(4), true);
         assert_eq!((eyes(&p), p.step_of(n, 4).enters), (vec![1, 1, 0, 0, 1, 1], Some(Passage::CUT)));
         // There in every picture of a move with an open eye, and in no other.
@@ -3000,7 +3076,7 @@ mod tests {
         p.set_exit(n, 4, Some(Passage::GROW));
         let absent = [40, 42, 45, 48].map(|f| (pose_at(&p, f).of(n).absent * 10.0).round());
         assert_eq!((absent, eyes(&p)), ([10.0, 6.0, 0.0, 6.0], vec![1, 1, 0, 0, 1, 0]));
-        assert!(!p.can_enter(n, 1) && p.can_enter(n, 0) && p.can_enter(n, 2));
+        assert!(!p.can_enter(n, 1) && p.can_enter(n, 0) && p.can_enter(n, 3));
         // A closed parent hides what grows on it, whose own eye stays open.
         p.set_stay(n, None, None);
         p.set_eye(0, Some(3), false);

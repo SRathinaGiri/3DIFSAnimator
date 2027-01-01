@@ -310,16 +310,6 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
             notes.error(&format!("objects[{i}].parent"), format!("must be 0 (the main form) to {i}; an object grows on an earlier one"));
         }
     }
-    // What first comes in during a move is not there before it.
-    for n in 0..=project.objects.len() {
-        let first = project.keyframes.items.iter().enumerate().find_map(|(i, _)| {
-            let t = project.step_of(n, i);
-            (t.enters.is_some() || t.leaves.is_some()).then_some(t.enters.is_some())
-        });
-        if first == Some(true) {
-            project.start_mut(n).absent = 1.0;
-        }
-    }
     let moves = project.keyframes.items.len();
     for (i, stay) in stays.iter().enumerate() {
         let mut which = |k: usize| {
@@ -351,6 +341,17 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     }
     if !notes.errors.is_empty() {
         return Err(notes.errors.join("\n"));
+    }
+    // What first comes in during a move is not there before it, unless the recipe says so.
+    for n in 0..=project.objects.len() {
+        let first = project.keyframes.items.iter().enumerate().find_map(|(i, _)| {
+            let t = project.step_of(n, i);
+            (t.enters.is_some() || t.leaves.is_some()).then_some(t.enters.is_some())
+        });
+        let said = n.checked_sub(1).map_or(&patch["transform"], |o| &patch["objects"][o]["transform"]);
+        if first == Some(true) && said.get("absent").is_none() {
+            project.start_mut(n).absent = 1.0;
+        }
     }
     for n in 0..=project.objects.len() {
         for i in 0..moves {
@@ -1266,6 +1267,23 @@ mod tests {
         let error = both(r#""arrives": 2"#, r#"{"objects": [{"enters": "Fade"}]}, {}"#).unwrap_err();
         assert!(error.contains("objects[0].arrives") && error.contains("moves[0].objects[0]"), "{error}");
         assert!(both(r#""leaves": 3"#, r#"{}, {"objects": [{"leaves": "Fade"}]}, {}"#).unwrap_err().contains("objects[0].leaves"));
+        // The short way and the long one say the same, also with several returns.
+        for (parent, tail) in [("null", ""), ("0", ""), ("null", r#", {"objects": [{"leaves": "Fade"}]}, {"objects": [{"enters": "Turn"}]}"#)] {
+            let form = |own: &str, second: &str| {
+                let c = cook(&format!(r#"{{"objects": [{{"shape": "Cone", "parent": {parent}{own}}}], "moves": [{{}}, {second}, {{}}, {{"objects": [{{"enters": "Fade"}}]}}{tail}]}}"#)).unwrap();
+                assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+                c.project
+            };
+            let (short, long) = (form(r#", "leaves": 2"#, "{}"), form("", r#"{"objects": [{"leaves": "Shrink"}]}"#));
+            assert_eq!([0, 1, 2, 3].map(|i| short.eye(1, Some(i))), [true, true, false, true]);
+            assert_eq!((short.transform, &short.objects, &short.keyframes), (long.transform, &long.objects, &long.keyframes));
+        }
+        // Later than its first entry, it is still away before that.
+        let c = both(r#""leaves": 3"#, r#"{}, {"objects": [{"enters": "Fade"}]}, {}"#).unwrap();
+        assert_eq!([0, 1, 2].map(|i| c.project.eye(1, Some(i))), [false, true, true]);
+        // There from the start when the recipe says so, even if an entry then waits.
+        let c = both(r#""transform": {"absent": 0}"#, r#"{}, {"objects": [{"enters": "Fade"}]}"#).unwrap();
+        assert!(c.project.eye(1, Some(0)) && c.warnings.len() == 1, "{:?}", c.warnings);
         // More than there is room for.
         let crowd = format!(r#"{{"objects": [{}]}}"#, vec![r#"{"shape": "Cube"}"#; 400].join(","));
         assert!(cook(&crowd).is_err() || cook(&crowd).unwrap().warnings.iter().any(|w| w.starts_with("objects: only the first")));

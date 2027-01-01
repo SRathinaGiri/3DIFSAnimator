@@ -95,6 +95,8 @@ struct Between {
     /// How many moves are over.
     index: usize,
     from: u32,
+    /// Frames of the whole animation.
+    total: u32,
     pose: Pose,
     /// What every object does, without the way it has gone on its last path.
     works: Vec<Works>,
@@ -106,7 +108,7 @@ impl Between {
     fn start(p: &Project) -> Self {
         let pose = Pose { transform: p.transform, objects: p.objects.iter().map(|o| o.transform).collect(), camera: p.camera, flash: 0.0, progress: 0.0, frame: 0.0 };
         let all = 0..=p.objects.len();
-        Self { index: 0, from: 0, pose, works: all.clone().map(|n| Works::begin(p, n)).collect(), bent: all.map(|n| p.steps(n).any(|s| s.bend.is_some())).collect() }
+        Self { index: 0, from: 0, total: total_frames(p), pose, works: all.clone().map(|n| Works::begin(p, n)).collect(), bent: all.map(|n| p.steps(n).any(|s| s.bend.is_some())).collect() }
     }
 
     fn after(p: &Project, moves: usize) -> Self {
@@ -184,6 +186,11 @@ impl<'a> Film<'a> {
         let from = self.during(frame);
         pose_in(self.p, from, progress_from(self.p, from.index, from.from, frame), true, frame, frame)
     }
+
+    /// The same as [`pose_at`].
+    pub fn pose_at(&self, frame: u32) -> Pose {
+        self.pose(frame.min(self.all[0].total - 1) as f32)
+    }
 }
 
 /// State at the start of segment `index`, i.e. the base with all earlier steps applied.
@@ -204,6 +211,10 @@ pub fn arrived(p: &Project, index: Option<usize>) -> Pose {
 /// how the object was before and `eyes` the cameras at its start and end.
 fn pass(t: &mut Transform, from: &Transform, step: &Transform, linear: f32, easing: Easing, eyes: [&Camera; 2], aspect: f32) {
     let takes = |p: Option<Passage>| p.filter(|p| !p.is_cut()).map_or(0.0, |p| p.part);
+    if step.hidden {
+        t.absent = 1.0;
+        return;
+    }
     let (enters, leaves) = step.passages(from.absent);
     let (first, last) = (takes(enters), takes(leaves));
     // Who comes and goes in one move may need more time than there is.
@@ -450,7 +461,7 @@ fn pose_in(p: &Project, between: &Between, linear: f32, begun: bool, frame: f32,
     };
     // A pattern of this move is there from its beginning.
     let set = |n: usize, a: &Transform| p.step_of(n, index).pattern.map_or(*a, |q| q.onto(a));
-    let total = total_frames(p);
+    let total = between.total;
     let denom = if p.animation.seamless_loop { total } else { (total - 1).max(1) };
     let mut pose = Pose {
         transform: blend(&set(0, &from.transform), &to.transform),
@@ -462,7 +473,7 @@ fn pose_in(p: &Project, between: &Between, linear: f32, begun: bool, frame: f32,
     };
     for n in 0..=p.objects.len() {
         let step = p.step_of(n, index);
-        if step.passages(from.of(n).absent) != (None, None) {
+        if step.hidden || step.passages(from.of(n).absent) != (None, None) {
             let aspect = p.view.render_width / p.view.render_height.max(1.0);
             pass(pose.of_mut(n), from.of(n), step, linear, key.easing, [&from.camera, &to.camera], aspect);
         }
@@ -604,6 +615,7 @@ mod tests {
             for i in 0..40 {
                 let f = total_frames(&p) as f32 * i as f32 / 39.0;
                 assert!(film.pose(f) == pose_between(&p, f), "{scene} {f}");
+                assert!(film.pose_at(f as u32 + 1) == pose_at(&p, f as u32 + 1), "{scene} {f}");
             }
             assert!(states(&p).enumerate().all(|(i, s)| s == Pose { ..state_before(&p, i) }), "{scene}");
         }
