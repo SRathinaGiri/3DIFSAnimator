@@ -184,10 +184,12 @@ pub fn within_memory(r: &mut Renderer, p: &Project, pose: &timeline::Pose, o: Op
     r.render(p, pose, &Options { width: 16, height: 16, supersample: false, ..o })?;
     r.let_go();
     let Some(m) = crate::graphics::memory() else { return Ok((o, false)) };
-    fitted(o, |o| r.export_bytes(p, o, pictures), |bytes| fits(&m, bytes))
+    // What the card could spare if no other program needed it.
+    let alone = crate::graphics::Memory { budget: m.size, ..m };
+    fitted(o, |o| r.export_bytes(p, o, pictures), |bytes| fits(&m, bytes), |bytes| fits(&alone, bytes))
 }
 
-fn fitted(o: Options, needs: impl Fn(&Options) -> (u64, bool), fits: impl Fn(u64) -> bool) -> Result<(Options, bool), String> {
+fn fitted(o: Options, needs: impl Fn(&Options) -> (u64, bool), fits: impl Fn(u64) -> bool, fits_alone: impl Fn(u64) -> bool) -> Result<(Options, bool), String> {
     let (bytes, fine) = needs(&o);
     if fits(bytes) {
         return Ok((o, false));
@@ -196,6 +198,9 @@ fn fitted(o: Options, needs: impl Fn(&Options) -> (u64, bool), fits: impl Fn(u64
     let least = needs(&plain).0;
     if fine && fits(least) {
         return Ok((plain, true));
+    }
+    if fits_alone(least) {
+        return Err(format!("other programs are using the graphics card, which leaves too little of its memory for pictures of {} x {}. Close some of them and try again", o.width, o.height));
     }
     Err(format!("pictures of {} x {} need about {} MB on the graphics card, which is more than it can spare. Choose a smaller size", o.width, o.height, least >> 20))
 }
@@ -544,12 +549,15 @@ mod tests {
     fn exports_stay_within_the_memory() {
         let o = Options { width: 3840, height: 2160, quality: 100.0, supersample: true, transparent: false, draft: false };
         let needs = |o: &Options| if o.supersample { (1800, true) } else { (450, false) };
-        let with = |room: u64| fitted(o, needs, |bytes| bytes <= room);
+        let with = |room: u64| fitted(o, needs, |bytes| bytes <= room, |bytes| bytes <= 420);
         assert!(with(2000).is_ok_and(|(o, coarser)| o.supersample && !coarser));
         assert!(with(1000).is_ok_and(|(o, coarser)| !o.supersample && coarser && o.width == 3840));
-        assert!(with(400).unwrap_err().contains("smaller size"));
+        assert!(with(430).unwrap_err().contains("smaller size"));
+        // Another size is no help when others have taken the memory.
+        let busy = fitted(o, needs, |bytes| bytes <= 100, |bytes| bytes <= 1000).unwrap_err();
+        assert!(busy.contains("other programs") && !busy.contains("smaller size"), "{busy}");
         // Where they were never drawn smoother, there is nothing to leave out.
-        assert!(fitted(o, |_| (1800, false), |bytes| bytes <= 1000).is_err());
+        assert!(fitted(o, |_| (1800, false), |bytes| bytes <= 1000, |bytes| bytes <= 1000).is_err());
     }
 
     #[test]
