@@ -661,6 +661,9 @@ pub struct Passage {
     pub part: f32,
     /// Or none for that of the move.
     pub easing: Option<Easing>,
+    /// How much of the object is still missing once it came in, as in
+    /// [`Transform::absent`]. Nothing for exits.
+    pub less: f32,
 }
 impl Default for Passage {
     fn default() -> Self {
@@ -669,7 +672,7 @@ impl Default for Passage {
 }
 impl Passage {
     /// At once.
-    pub const CUT: Self = Self { grow: false, fade: false, each: false, turn: 0.0, fly: Side::None, far: 1.0, dust: None, part: 1.0, easing: None };
+    pub const CUT: Self = Self { grow: false, fade: false, each: false, turn: 0.0, fly: Side::None, far: 1.0, dust: None, part: 1.0, easing: None, less: 0.0 };
     pub const GROW: Self = Self { grow: true, ..Self::CUT };
     pub const ENTRIES: [&str; 7] = ["Just show", "Grow", "Fade", "Turn", "Fly", "Gather", "One by one"];
     pub const EXITS: [&str; 7] = ["Just hide", "Shrink", "Fade", "Turn", "Fly", "Scatter", "One by one"];
@@ -690,7 +693,7 @@ impl Passage {
     /// Let it do that too, or no longer. The first place clears all others.
     pub fn set(&mut self, what: usize, on: bool) {
         match what {
-            0 => *self = Self { part: self.part, easing: self.easing, ..Self::CUT },
+            0 => *self = Self { part: self.part, easing: self.easing, less: self.less, ..Self::CUT },
             1 => self.grow = on,
             2 => self.fade = on,
             3 => self.turn = if on { 180.0 } else { 0.0 },
@@ -715,6 +718,7 @@ impl Passage {
             dust: pick(self.dust, before.dust, after.dust),
             part: pick(self.part, before.part, after.part),
             easing: pick(self.easing, before.easing, after.easing),
+            less: self.less,
         }
     }
 
@@ -1264,7 +1268,7 @@ impl Transform {
         match self.passages(absent) {
             _ if self.hidden => 1.0,
             (_, Some(_)) => 1.0,
-            (Some(_), None) => 0.0,
+            (Some(p), None) => p.less,
             _ => (absent + self.absent).clamp(0.0, 1.0),
         }
     }
@@ -2468,7 +2472,14 @@ impl Project {
         for (n, (enters, leaves)) in gone.into_iter().enumerate() {
             if enters.is_some() && leaves.is_none() && !self.keyframes.items.is_empty() {
                 let next = self.step_mut(n, index.min(last));
-                next.enters = next.enters.or(enters);
+                if next.enters.is_none() {
+                    // That one may have made it larger or smaller from there.
+                    let less = enters.map_or(0.0, |p| p.less) + if index > last { 0.0 } else { next.absent };
+                    next.enters = enters.map(|p| Passage { less: less.max(0.0), ..p });
+                    if less > 0.999 {
+                        next.leaves = next.leaves.or(Some(Passage::GROW));
+                    }
+                }
             }
         }
         let earlier = |m: usize| if m > index { m - 1 } else { m };
@@ -2771,6 +2782,8 @@ impl Project {
                 c(&mut p.turn, -3600.0, 3600.0);
                 c(&mut p.far, 0.0, 20.0);
                 c(&mut p.part, 0.01, 1.0);
+                // More would mean that it never came.
+                c(&mut p.less, 0.0, 0.99);
                 if let Some(f) = &mut p.dust {
                     c(&mut f.reach, 0.05, 10.0);
                     c(&mut f.grain, 0.05, 5.0);
@@ -3124,6 +3137,36 @@ mod tests {
         assert_eq!((scene.background_color, scene.fog, scene.audio_file.as_str(), scene.show_floor), ([9, 9, 9], 0.2, "scene.mp3", false));
         assert_eq!(scene.habits(), mine.habits());
         assert_ne!(mine.habits(), View::default().habits());
+    }
+
+    #[test]
+    fn a_return_goes_on_to_the_next_move() {
+        // Gone in the first move, back by a part in the second, which is deleted.
+        let after = |next: Transform, tail: usize| {
+            let mut p = Project::default();
+            p.keyframes.items = vec![Keyframe::default(); 2 + tail];
+            p.sanitize();
+            p.step_mut(0, 0).leaves = Some(Passage::CUT);
+            p.step_mut(0, 1).enters = Some(Passage { less: 0.4, ..Passage::GROW });
+            if tail > 0 {
+                *p.step_mut(0, 2) = next;
+            }
+            p.sanitize();
+            let before = (crate::timeline::states(&p).last().unwrap().transform.absent * 100.0).round();
+            p.remove_move(1);
+            (before, (crate::timeline::states(&p).last().unwrap().transform.absent * 100.0).round())
+        };
+        let still = Transform::default();
+        assert_eq!(after(still, 1), (40.0, 40.0));
+        // What the next move does to it counts as before.
+        assert_eq!(after(Transform { absent: -0.3, ..still }, 1), (10.0, 10.0));
+        assert_eq!(after(Transform { absent: 0.3, ..still }, 2), (70.0, 70.0));
+        assert_eq!(after(Transform { absent: 0.8, ..still }, 1), (100.0, 100.0));
+        assert_eq!(after(Transform { leaves: Some(Passage::GROW), ..still }, 1), (100.0, 100.0));
+        assert_eq!(after(Transform { hidden: true, ..still }, 1), (100.0, 100.0));
+        // One that waited for its turn takes over, and after the last move nothing can.
+        assert_eq!(after(Transform { enters: Some(Passage::CUT), ..still }, 1), (40.0, 0.0));
+        assert_eq!(after(still, 0), (40.0, 100.0));
     }
 
     #[test]

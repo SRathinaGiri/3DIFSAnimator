@@ -382,7 +382,10 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     }
     project.project = ProjectInfo::default();
     project.sanitize();
+    let known = notes.warnings.len();
     limited(&mut notes, "", &patch, &serde_json::to_value(&project).expect("project serialises"));
+    // As a recipe calls them.
+    notes.warnings[known..].iter_mut().for_each(|w| *w = w.replacen("keyframes.items[", "moves[", 1).replacen("].config.", "].", 1));
     idle(&mut notes, &project);
 
     if !placed[0] || !placed[1] {
@@ -1007,9 +1010,18 @@ fn stand(p: &mut Project, patch: &Value) {
 fn limited(notes: &mut Notes, at: &str, asked: &Value, got: &Value) {
     match (asked, got) {
         (Value::Object(a), Value::Object(g)) => {
-            // A number for the whole way became an entry or an exit.
-            let passes = ["enters", "leaves"].iter().any(|k| g.get(*k).is_some_and(|p| !p.is_null()));
-            for (k, v) in a.iter().filter(|(k, _)| !matches!(k.as_str(), "distance" | "turn") && !(passes && *k == "absent")) {
+            let passes = ["enters", "leaves"].map(|k| g.get(k).is_some_and(|p| !p.is_null()));
+            for (k, v) in a.iter().filter(|(k, _)| !matches!(k.as_str(), "distance" | "turn")) {
+                if let ("absent", Some(x), [true, _] | [_, true]) = (k.as_str(), v.as_f64(), passes) {
+                    let whole = (passes[0] && x <= -0.999) || (passes[1] && x >= 0.999);
+                    if x.abs() > 1.001 {
+                        notes.warnings.push(format!("{at}.absent: {x} is out of range and became {}", x.signum()));
+                    } else if !whole && x != 0.0 && g[k] != *v {
+                        notes.warnings.push(format!("{at}.absent: {x} does nothing, as the entry or exit of the move decides"));
+                    }
+                    // A number for the whole way became an entry or an exit.
+                    continue;
+                }
                 if let Some(g) = g.get(k) {
                     limited(notes, &if at.is_empty() { k.clone() } else { format!("{at}.{k}") }, v, g);
                 }
@@ -1295,6 +1307,13 @@ mod tests {
         assert_eq!(eyes(r#""transform": {"absent": 1}"#, r#"{"hidden": true}"#), [false, false, false, true]);
         // So does one that takes it away by a number.
         assert_eq!(eyes(plain, r#"{"absent": 1}"#), [true, true, false, true]);
+        // A wrong number is told, and one that an entry or exit overrules.
+        for (move_, says) in [(r#"{"absent": 4}"#, "4 is out of range and became 1"), (r#"{"absent": -4}"#, "-4 is out of range and became -1"), (r#"{"absent": 1}"#, ""), (r#"{"absent": 0.4}"#, ""),
+            (r#"{"leaves": "Fade", "absent": 0.4}"#, "0.4 does nothing"), (r#"{"leaves": "Fade", "absent": 1}"#, ""), (r#"{"leaves": "Fade", "absent": 0}"#, "")]
+        {
+            let c = both(plain, &format!(r#"{{"objects": [{move_}]}}"#)).unwrap();
+            assert!(c.warnings.len() == !says.is_empty() as usize && c.warnings.iter().all(|w| w.starts_with("moves[0].objects[0].absent") && w.contains(says)), "{move_}: {:?}", c.warnings);
+        }
         // Later than its first entry, it is still away before that.
         let c = both(r#""leaves": 3"#, r#"{}, {"objects": [{"enters": "Fade"}]}, {}"#).unwrap();
         assert_eq!([0, 1, 2].map(|i| c.project.eye(1, Some(i))), [false, true, true]);

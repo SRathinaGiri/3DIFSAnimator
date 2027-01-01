@@ -65,8 +65,6 @@ impl App {
                         self.add_move(i + 1, reversed(&self.project, i));
                         if stays_changed(&self.project, i) {
                             self.say("This move shrinks something to nothing, which the new move cannot undo. Use a small size such as 0.01 instead of 0.", true);
-                        } else if returns_plainly(&self.project, i) {
-                            self.say("Something was only partly there before it left. It grows back to that size, without the effect of its exit.", false);
                         }
                     }
                     if ui.add_enabled(i + 1 < count, Button::new(">")).on_hover_text("Move later").clicked() {
@@ -629,11 +627,6 @@ fn stays_changed(p: &Project, index: usize) -> bool {
     (0..=p.objects.len()).any(|n| sizes(before.of(n)).iter().zip(sizes(after.of(n))).any(|(a, b)| (a - b).abs() > 1e-3 * a.abs().max(1e-3)))
 }
 
-/// Whether something comes back without the effect it left with in this move.
-fn returns_plainly(p: &Project, index: usize) -> bool {
-    (0..=p.objects.len()).any(|n| p.passages(n, index).1.is_some() && p.step_of(n, index + 1).absent < 0.0)
-}
-
 /// The move that takes the scene back to where `k` started.
 fn reversed(p: &Project, index: usize) -> Keyframe {
     let k = &p.keyframes.items[index];
@@ -644,8 +637,6 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
     // Taken from zero, as a plain minus makes -0 of 0.
     let back = |step: f32, from: f32, to: f32| if (to - from - step).abs() < 1e-3 { 0.0 - step } else { from - to };
     let inverse = |v: f32| if v.abs() < 1e-4 { 1.0 } else { 1.0 / v };
-    // An entry brings all of it, so what was only partly there returns by a number.
-    let partly = |t: &Transform, (enters, leaves): (Option<Passage>, Option<Passage>), a: &Transform| a.absent > 1e-3 && (t.hidden || (leaves.is_some() && enters.is_none()));
     let undo = |t: &Transform, (enters, leaves): (Option<Passage>, Option<Passage>), a: &Transform, b: &Transform| Transform {
         scale_x: inverse(t.scale_x),
         scale_y: inverse(t.scale_y),
@@ -662,16 +653,14 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         hue: 0.0 - t.hue,
         warp: 0.0 - t.warp,
         morph: 0.0 - t.morph,
-        absent: if partly(t, (enters, leaves), a) {
-            a.absent - b.absent
-        } else if t.hidden || enters.is_some() || leaves.is_some() {
+        absent: if t.hidden || enters.is_some() || leaves.is_some() {
             0.0
         } else {
             back(t.absent, a.absent, b.absent)
         },
         // What a closed eye took away is there again.
-        enters: if partly(t, (enters, leaves), a) { None } else if t.hidden { Some(Passage::CUT) } else { leaves.map(|l| Passage { turn: -l.turn, ..l }) },
-        leaves: enters.map(|e| Passage { turn: -e.turn, ..e }),
+        enters: if t.hidden { (a.absent <= 0.999).then_some(Passage { less: a.absent, ..Passage::CUT }) } else { leaves.map(|l| Passage { turn: 0.0 - l.turn, less: if enters.is_some() { 0.0 } else { a.absent }, ..l }) },
+        leaves: enters.map(|e| Passage { turn: 0.0 - e.turn, less: 0.0, ..e }),
         raise: 0.0 - t.raise,
         raise_step: 0.0 - t.raise_step,
         turn_x: 0.0 - t.turn_x,
@@ -836,7 +825,7 @@ mod tests {
     fn a_reversed_exit_brings_back_as_much_as_there_was() {
         for n in 0..3 {
             for leaves in [Passage::CUT, Passage::GROW, Passage { fade: true, turn: 90.0, ..Passage::GROW }] {
-                for absent in [0.0, 0.01, 0.4, 0.8] {
+                for absent in [0.0, 0.0005, 0.01, 0.4, 0.8, 0.99] {
                     let mut p = Project::default();
                     p.objects = vec![Object::default(), Object { parent: None, ..Object::default() }];
                     p.keyframes.items = vec![Keyframe::default(); 3];
@@ -848,7 +837,22 @@ mod tests {
                     let p = Project::from_json(&p.to_json()).unwrap();
                     let at = |i| timeline::state_before(&p, i).of(n).absent;
                     assert!(at(2) == 1.0 && (at(3) - absent).abs() < 1e-5 && (at(4) - absent).abs() < 1e-5, "{n} {absent} {}", at(3));
-                    assert_eq!((p.step_of(n, 2).enters.is_some(), returns_plainly(&p, 1)), (absent == 0.0, absent > 0.0));
+                    // As it went, and still so when it is undone once more.
+                    assert_eq!(p.step_of(n, 2).enters, Some(Passage { turn: 0.0 - leaves.turn, less: absent, ..leaves }));
+                    let end = |p: &Project| timeline::state_before(p, p.keyframes.items.len()).of(n).absent;
+                    let mut q = p.clone();
+                    q.keyframes.items.insert(3, reversed(&q, 2));
+                    q.sanitize();
+                    assert_eq!(end(&q), 1.0);
+                    // Without the move that brings it back, its neighbour does.
+                    let mut q = p.clone();
+                    q.remove_move(2);
+                    let q = Project::from_json(&q.to_json()).unwrap();
+                    assert!((end(&q) - absent).abs() < 1e-5, "{n} {absent} {}", end(&q));
+                    // Nor does it grow where it never went.
+                    let mut q = p.clone();
+                    q.remove_move(1);
+                    assert!((end(&q) - absent).abs() < 1e-5, "{n} {absent} {}", end(&q));
                 }
             }
         }

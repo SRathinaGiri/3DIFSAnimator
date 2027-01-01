@@ -220,7 +220,7 @@ fn pass(t: &mut Transform, from: &Transform, step: &Transform, linear: f32, easi
     // Who comes and goes in one move may need more time than there is.
     let crowd = (first + last).max(1.0);
     let (first, last) = (first / crowd, last / crowd);
-    t.absent = if enters.is_some() { 0.0 } else { from.absent };
+    t.absent = enters.map_or(from.absent, |p| p.less);
     let eased = |p: &Passage, x: f32| match p.easing.unwrap_or(easing) {
         // Waiting for the next move would mean never to come.
         Easing::Hold => ease(x, Easing::Sine),
