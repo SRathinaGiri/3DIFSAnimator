@@ -159,6 +159,25 @@ comes on top of the moves, so a slow camera turn beside it works well. Give obje
 parts, such as towers of flat cubes with `"grow": { "to": "Bass", "amount": 0.9 }`, `Middle`
 and `Treble`, for a real equaliser.
 
+**Effects that change.** A shape says what an object does from the start. The transform of a
+move (the main form's, or an object's in `objects`) may hold `tail`, `wave`, `magnet`,
+`surface` and `path` too, written just as in a shape. It holds from that move on until a later
+one changes it, and `"None"` ends it. Settings left out stay as they were.
+
+```json
+"moves": [
+  { "transform": { "turn": [0, 0, 90] } },
+  { "transform": { "turn": [0, 0, 90], "tail": "Echoes", "surface": "Mirror" },
+    "objects": [ { "path": { "curve": "Circle", "size": 4 }, "travel": 1, "magnet": "Pull" } ] },
+  { "transform": { "tail": { "seconds": 2 }, "surface": "Glass" },
+    "objects": [ { "path": "None", "magnet": "Push" } ] }
+]
+```
+
+A tail begins with its move. Another force, surface or tail takes over during the move. A
+`path` of a move begins where the object is then, wherever its points lie, and its `travel`
+counts from there; `"None"` leaves it where it has come to.
+
 **Mirror and glass.** `"surface": "Mirror"` or `"Glass"` on a shape is for that object
 alone, or with settings `{ "look": "Glass", "clear": 0.9, "tint": 0.4, "bend": 1.45,
 "rainbow": 0 }`. Real rays are followed, so mirrors show each other and what is behind the
@@ -214,7 +233,7 @@ It leaves alone what it grows on, what grows on it, and other magnets, so give i
 `"parent": null` and a `position`. It is most striking when it passes by: give it a `path`
 and the moves `"travel"`. The others need many copies, such as a Field, a spiral or a
 fractal. `"visible": false` makes it an unseen hand. `"rest": 1` in its transform switches
-it off, a later move with `"rest": -1` wakes it. An object with one copy on every copy of
+it off, a later move with `"rest": -1` wakes it; or give a move another `magnet`, see below. An object with one copy on every copy of
 its parent, like a cap on a stem, stays with its parent.
 
 **Waves.** `"wave": "First to last"` on any shape lets its copies make each move one after

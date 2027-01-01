@@ -373,6 +373,28 @@ fn every_move_scatters_in_its_own_way() {
 }
 
 /// A thin wall in front of the camera, with a red cube behind the camera.
+#[test]
+fn a_form_turns_into_glass_without_a_leap() {
+    let Some(mut r) = renderer() else { return };
+    for look in [Look::Mirror, Look::Glass] {
+        let mut p = wall(Surface::default());
+        // Lamps on it too.
+        (p.material.diffuse, p.material.specular, p.material.ambient) = (0.6, 1.0, 0.3);
+        p.keyframes.items = vec![Keyframe { duration: 1.0, easing: Easing::Linear, ..Keyframe::default() }; 2];
+        p.sanitize();
+        p.step_mut(0, 1).surface = Some(Surface { look, ..Surface::default() });
+        let second = p.animation.fps;
+        let mut at = |s: f32| {
+            r.render(&p, &ifs_animator::timeline::pose_between(&p, s * second), &OPTS).unwrap();
+            r.read().unwrap().rgba
+        };
+        let [before, began, done] = [0.9, 1.0005, 1.95].map(&mut at);
+        let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as u32).max().unwrap();
+        assert!(apart(&before, &began) < 8, "{look:?}: {}", apart(&before, &began));
+        assert!(apart(&before, &done) > 40, "{look:?}");
+    }
+}
+
 fn wall(surface: Surface) -> Project {
     let mut p = plain();
     p.camera = Camera { azimuth: 0.0, elevation: 0.0, distance: 6.0, ..Camera::default() };

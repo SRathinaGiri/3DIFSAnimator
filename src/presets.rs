@@ -527,7 +527,7 @@ pub fn surprise(rng: &mut Rng, keep: &Project) -> Project {
 /// Tails stay where their copies have been, so framing the copies will do.
 fn without_tails(p: &Project) -> Project {
     let mut p = p.clone();
-    p.shapes_mut().for_each(|s| s.tail = Tail::default());
+    p.drop_tails();
     // Who flies in from outside the picture need not be seen there.
     for k in &mut p.keyframes.items {
         for t in std::iter::once(&mut k.config.transform).chain(&mut k.config.objects) {

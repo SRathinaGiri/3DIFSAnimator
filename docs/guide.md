@@ -112,7 +112,16 @@ the copies near it: *Pull* gathers them on its surface, *Push* makes them give w
 sweeps them around it, *Face* turns them towards it like flowers to the sun, and *Swell*
 makes them grow. Send it along a path and it leaves its mark wherever it passes; hide it,
 and an unseen hand does the work. A magnet leaves alone what it grows on, what grows on it
-and other magnets. Every move can switch it on or off.
+and other magnets. Every move can change its force or end it.
+
+**Every move can change these effects.** What you choose in the tabs is how an object
+begins. Select a move and open *Effects* on the right: Trail, Wave, Magnet, Surface and Path
+each say what is in force there and since when, such as *Trail: Echoes, from Move 2*. Choose
+something else and it holds from this move on, until a later move changes it again. *None*
+ends it, and *As before* takes your change back. A trail starts with its move and is drawn in
+when it ends, one force fades while the next one grows, and a mirror slowly turns into glass.
+A path of a move begins where the object is at that time, and when it leaves the path it
+stays where that has brought it. With several objects chosen, all of them change.
 
 Any object can also be a **mirror** or made of **glass**. In the Material tab, under *What
 it is made of*, pick Mirror or Glass for the chosen object. Real rays of light are followed:

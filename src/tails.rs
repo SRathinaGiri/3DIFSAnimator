@@ -3,6 +3,7 @@
 //! Every copy has a number that stays the same all through the animation, so
 //! it can be looked up at earlier moments and the places joined.
 
+use crate::effects::Works;
 use crate::ifs::{Part, copies_count, size_of};
 use crate::magnet::felt_at;
 use crate::motion::stick;
@@ -46,11 +47,14 @@ struct Spot {
 
 /// The moments to look at, oldest first, ending now. They lie on a fixed grid
 /// so that what is drawn stays in place while the tail moves on.
-fn moments(p: &Project, tail: &Tail, now: f32, copies: usize) -> Vec<f32> {
+fn moments(p: &Project, works: &Works, now: f32, copies: usize) -> Vec<f32> {
+    let tail = &works.tail;
     let total = total_frames(p) as f32;
     let long = if tail.style == TailStyle::Path { now } else { tail.seconds * p.animation.fps };
     // A loop had its tails before it began.
     let from = if p.animation.seamless_loop && tail.style != TailStyle::Path { now - long.min(total) } else { (now - long).max(0.0) };
+    // It may have begun later, or be on its way out.
+    let from = from.max(works.since).max(now - if tail.style == TailStyle::Path { f32::INFINITY } else { long * works.left }).min(now);
     let most = (MAX_LOOKUPS / copies.max(1)).clamp(8, 480) as f32;
     // Fine enough for a round curve, but never finer than needed.
     let whole = if tail.style == TailStyle::Path { total } else { long };
@@ -83,7 +87,8 @@ fn lookup(parts: &[Part], wanted: Option<&HashMap<u64, usize>>) -> HashMap<u64, 
 /// Everything the copies of an object trail behind them at a moment.
 pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) -> Vec<Piece> {
     let shape = p.shape_of(n);
-    let tail = &shape.tail;
+    let works = pose.of(n).works(shape);
+    let tail = &works.tail;
     if tail.style == TailStyle::None || copies.is_empty() || !p.held.is_empty() {
         return vec![];
     }
@@ -92,7 +97,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
     let total = total_frames(p) as f32;
     let each = copies_count(p, pose, n);
     if tail.style == TailStyle::Echoes {
-        let long = tail.seconds * p.animation.fps;
+        let long = tail.seconds * p.animation.fps * works.left;
         let times: Vec<(usize, f32)> = (1..=ECHOES).map(|k| (k, now - long * k as f32 / ECHOES as f32)).collect();
         let loops = p.animation.seamless_loop && closes(&lookup(&felt_at(p, &pose_between(p, 0.0), n), None), &lookup(&felt_at(p, &pose_between(p, total), n), None));
         let most = room / ECHOES;
@@ -101,7 +106,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
         let now_faded: HashMap<u64, f32> = copies.iter().map(|c| (c.id, c.faded)).collect();
         let made: Vec<Vec<Piece>> = times
             .into_par_iter()
-            .filter(|(_, t)| *t >= 0.0 || loops)
+            .filter(|(_, t)| *t >= works.since.max(if loops { f32::MIN } else { 0.0 }))
             .map(|(k, t)| {
                 let left = 1.0 - k as f32 / (ECHOES + 1) as f32;
                 let old = felt_at(p, &pose_between(p, if t < 0.0 { t.rem_euclid(total) } else { t }), n);
@@ -127,7 +132,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
         return made.into_iter().flatten().collect();
     }
 
-    let times = moments(p, tail, now, each);
+    let times = moments(p, &works, now, each);
     // The largest copies first, in the order they were placed.
     let most = (MAX_STICKS.min(room) / times.len()).max(1);
     let mut order: Vec<usize> = (0..copies.len()).collect();
@@ -147,7 +152,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
         .enumerate()
         .map(|(k, t)| if k == last { lookup(copies, Some(&wanted)) } else { past(if *t < 0.0 { t.rem_euclid(total) } else { *t }) })
         .collect();
-    let long = (tail.seconds * p.animation.fps).max(1e-3);
+    let long = (tail.seconds * p.animation.fps * works.left).max(1e-3);
     let left = |t: f32| if tail.style == TailStyle::Path { 1.0 } else { (1.0 - (now - t) / long).clamp(0.0, 1.0) };
     let age = |t: f32| if tail.style == TailStyle::Path { t / total.max(1.0) } else { 1.0 - left(t) };
 
@@ -221,8 +226,8 @@ fn turned(a: &Affine3A, b: &Affine3A) -> bool {
 }
 
 /// How many extra copies of its own mesh an object draws as echoes.
-pub fn echo_factor(shape: &Shape) -> usize {
-    if shape.tail.style == TailStyle::Echoes { ECHOES + 1 } else { 1 }
+pub fn echo_factor(p: &Project, n: usize) -> usize {
+    if p.trails(n, |t| t.style == TailStyle::Echoes) { ECHOES + 1 } else { 1 }
 }
 
 

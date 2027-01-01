@@ -662,7 +662,8 @@ struct GroundOut {
     if glass {
         let f = schlick(-dot(d, n), least(in.surface.w));
         let inner = mix(vec4f(own, 1.0), vec4f(seen.rgb * dye(in.color.rgb, in.surface.y), seen.a), much);
-        c = inner.rgb * (1.0 - f) + f * back + shine;
+        // Glass that is hardly any shines like all other forms.
+        c = inner.rgb * (1.0 - f) + f * back + shine * min(much * 20.0, 1.0);
         alpha = clamp(inner.a * (1.0 - f) + f + max(shine.r, max(shine.g, shine.b)), 0.0, 1.0);
     } else {
         let f = schlick(-dot(d, n), much);

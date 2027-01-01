@@ -3,6 +3,7 @@
 //! A finished form is `fold * step^i * structure` applied to one base mesh, so
 //! only the matrices are ever recomputed; the GPU repeats the mesh.
 
+use crate::effects::Works;
 use crate::equations;
 use crate::letters::{self, Crowd, Words};
 use crate::magnet;
@@ -650,24 +651,35 @@ impl Form {
         // The letters look the same in every copy, except when they take turns.
         let turns = self.cast.cut == LetterCut::Turns;
         let set: Vec<Option<Affine3A>> = if turns { vec![] } else { (0..letters).map(|l| self.letter(all, tr.form, l)).collect() };
-        let strung = Track::of(&shape.path).filter(|_| shape.path.by != PathWay::Fly);
+        let works = tr.works(shape);
+        let strung = |number| shape.route(number).filter(|r| r.by != PathWay::Fly).and_then(|r| Some((Track::of(r)?, r)));
+        let (path, path_was) = (strung(works.route), if works.over < 1.0 { strung(works.route_was) } else { None });
         for i in 0..self.iterations {
-            let ride = strung.as_ref().map(|track| {
-                let (i, last, gap) = (i as f32, iter_f - 1.0, shape.path.gap);
+            let along = |(track, path): &(std::rc::Rc<Track>, &Route), travel: f32| {
+                let (i, last, gap) = (i as f32, iter_f - 1.0, path.gap);
                 let (part, size) = if last <= 0.0 {
-                    (tr.travel, 1.0)
-                } else if shape.path.by == PathWay::Grow {
+                    (travel, 1.0)
+                } else if path.by == PathWay::Grow {
                     // One after another, each where it stays.
-                    (i / last, (tr.travel * last - i + 1.0).clamp(0.0, 1.0))
+                    (i / last, (travel * last - i + 1.0).clamp(0.0, 1.0))
                 } else {
-                    let part = tr.travel - i * gap;
+                    let part = travel - i * gap;
                     let edge = |from: f32| (1.0 + from / gap.max(1e-3)).clamp(0.0, 1.0);
-                    (part, if shape.path.closed { 1.0 } else { edge(part) * edge(1.0 - part) })
+                    (part, if path.closed { 1.0 } else { edge(part) * edge(1.0 - part) })
                 };
                 let (at, turn) = track.at(part);
-                (Affine3A::from_scale_rotation_translation(Vec3::splat(size), turn, at), size)
-            });
-            if ride.is_some_and(|r| r.1 < 1e-3) {
+                // On a path the step only turns and sizes the copies.
+                (Affine3A::from_scale_rotation_translation(Vec3::splat(size), turn, at) * Affine3A::from_mat3(current.matrix3.into()), size)
+            };
+            let ride = path.as_ref().map(|r| along(r, tr.travel - works.began));
+            let was = path_was.as_ref().map(|r| along(r, works.came));
+            let (place, size) = if works.over < 1.0 && (ride.is_some() || was.is_some()) {
+                let (a, b) = (was.unwrap_or((current, 1.0)), ride.unwrap_or((current, 1.0)));
+                (crate::effects::between(a.0, b.0, works.over), a.1 + (b.1 - a.1) * works.over)
+            } else {
+                ride.unwrap_or((current, 1.0))
+            };
+            if size < 1e-3 {
                 current = current * step(tr, shape.rule, i);
                 continue;
             }
@@ -685,9 +697,7 @@ impl Form {
                     if *torn || (self.crowd.is_some() && b.matrix3.x_axis.x < 1e-5) {
                         continue;
                     }
-                    // On a path the step only turns and sizes the copies.
-                    let current = ride.map_or(current, |(r, _)| r * Affine3A::from_mat3(current.matrix3.into()));
-                    let whole_copy = if lift == 0.0 { current * *b } else { current * lifted * *b };
+                    let whole_copy = if lift == 0.0 { place * *b } else { place * lifted * *b };
                     for l in 0..letters {
                         let far = self.cast.along(tr.form, l);
                         let order = match run.through {
@@ -868,7 +878,7 @@ pub(crate) fn size_of(a: &Affine3A) -> f32 {
 }
 
 /// A matrix as a turn, a size, and whatever stretch or mirroring is left.
-fn taken_apart(m: Mat3A) -> (Quat, f32, Mat3A) {
+pub(crate) fn taken_apart(m: Mat3A) -> (Quat, f32, Mat3A) {
     let size = m.determinant().abs().cbrt();
     let x = m.x_axis.normalize_or(Vec3A::X);
     let y = (m.y_axis - x * m.y_axis.dot(x)).normalize_or(x.any_orthonormal_vector());
@@ -939,7 +949,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
     /// Moments looked at; longer orders share them.
     const MOMENTS: f32 = 256.0;
     let shape = p.shape_of(n);
-    let wave = &shape.wave;
+    let works = pose.of(n).works(shape);
     let run = Run::of(p, n);
     let total = Run::total(p, n);
     let last = total.ceil().clamp(1.0, MOMENTS);
@@ -956,7 +966,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
         .into_par_iter()
         .map(|b| {
             let u = b as f32 / last;
-            let u = match wave.order {
+            let place = |order| match order {
                 WaveOrder::None => 0.0,
                 WaveOrder::Outward => u,
                 WaveOrder::Inward => 1.0 - u,
@@ -964,13 +974,9 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
                 WaveOrder::Scattered => (number(b as u64, 77) >> 40) as f32 / (1u64 << 24) as f32,
             };
             let mut clock = Clock::default();
-            match wave.order {
-                WaveOrder::None => {}
-                _ if wave.flows => clock.behind = u * wave.seconds * p.animation.fps,
-                _ => clock.wait = u * wave.spread,
-            }
+            (clock.behind, clock.wait) = works.delay(place, pose.frame, p.animation.fps);
             if p.ripples(n) {
-                let u = if wave.order == WaveOrder::None { b as f32 / last } else { u };
+                let u = if works.wave.order == WaveOrder::None { u } else { place(works.wave.order) };
                 clock.echo = u * shape.dance.ripple * p.animation.fps;
             }
             let mut then = clock.pose(p, pose.frame);
@@ -1022,23 +1028,22 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
     all.into_iter().map(|(_, c)| Part { id: number(c.kin, c.id as usize), ..c }).collect()
 }
 
-/// Where a flying form is on its path. It sets off the way it is turned.
-fn ridden(path: &Route, tr: &Transform) -> Affine3A {
-    let Some(track) = Track::of(path).filter(|_| path.by == PathWay::Fly) else { return Affine3A::IDENTITY };
-    let (at, turn) = track.at(tr.travel);
-    Affine3A::from_rotation_translation(turn * track.at(0.0).1.inverse(), at)
+/// Whether the copies of an object move one after another at this moment.
+fn waves_now(p: &Project, pose: &Pose, n: usize) -> bool {
+    p.waves(n) && (p.ripples(n) || pose.of(n).works(p.shape_of(n)).waves())
 }
 
 /// The space the path of an object is drawn in.
-pub fn path_space(p: &Project, pose: &Pose, n: usize) -> Affine3A {
+pub fn path_space(p: &Project, pose: &Pose, n: usize, moved: bool) -> Affine3A {
     let mut p = p.clone();
-    p.shape_mut(n).path.points.clear();
     if n > 0 {
         (p.objects[n - 1].turn, p.objects[n - 1].size) = ([0.0; 3], 1.0);
     }
     let mut pose = pose.clone();
     let t = pose.of_mut(n);
     (t.turn_x, t.turn_y, t.turn_z) = (0.0, 0.0, 0.0);
+    let works = t.works(p.shape_of(n));
+    t.now = Some(Works { at: if moved { works.base } else { [0.0; 3] }, turn: Quat::IDENTITY.to_array(), ..works });
     let on = p.parent_of(n).map_or(vec![], |a| copies_at(&p, &seen(&p, &pose, n), a));
     spots(&p, &pose, n, &on, None).first().map_or(Affine3A::IDENTITY, |s| s.at)
 }
@@ -1057,7 +1062,7 @@ fn spots(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&P
 
 fn spots_at_rest(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&Pose>) -> Vec<Spot> {
     let tr = pose.of(n);
-    let whole = ridden(&p.shape_of(n).path, tr) * Affine3A::from_mat3(rotation(vec3(tr.turn_x, tr.turn_y, tr.turn_z)).into());
+    let whole = tr.works(p.shape_of(n)).ridden() * Affine3A::from_mat3(rotation(vec3(tr.turn_x, tr.turn_y, tr.turn_z)).into());
     let whole = if tr.beat == Beat::default() {
         whole
     } else {
@@ -1099,7 +1104,8 @@ fn spots_at_rest(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: O
 pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
     let above = p.parent_of(n).map_or(vec![], |a| used(p, n, &copies_at(p, &seen(p, pose, n), a)));
     let presence = presence(pose, n);
-    if presence < 1e-3 && !p.waves(n) {
+    let waves = waves_now(p, pose, n);
+    if presence < 1e-3 && !waves {
         return vec![];
     }
     let mut spots = spots(p, pose, n, &above, None);
@@ -1107,7 +1113,7 @@ pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
     let (shape, tr) = (p.shape_of(n), pose.of(n));
     let mut form = Form::new(p, n, tr);
     let trimmed = form.trim((MAX_INSTANCES / spots.len().max(1)).max(1), p, n, tr);
-    if p.waves(n) {
+    if waves {
         return waving(p, pose, n, &above, &form.at_most(trimmed), ColorSource::Iteration, None);
     }
     let copies = form.copies_of(shape, tr, ColorSource::Iteration, &Run::of(p, n), &|_| true);
@@ -1238,7 +1244,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
     let objects = p.objects.len() + 1;
     let m = &p.material;
     let budget: Vec<usize> = (0..objects)
-        .map(|n| if p.is_visible(n) { MAX_INSTANCES.min(MAX_TRIANGLES / (mesh_triangles[n] * tails::echo_factor(p.shape_of(n))).max(1)).max(1) } else { MAX_INSTANCES })
+        .map(|n| if p.is_visible(n) { MAX_INSTANCES.min(MAX_TRIANGLES / (mesh_triangles[n] * tails::echo_factor(p, n)).max(1)).max(1) } else { MAX_INSTANCES })
         .collect();
     let share = shares(&requested_copies(p, pose), &budget);
     let deepest = (0..objects).map(|n| p.level_of(n)).max().unwrap_or(0).max(1);
@@ -1264,7 +1270,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             Some(parent) => spots(p, pose, n, &used(p, n, &copies_at(p, &seen(p, pose, n), parent)), None),
         };
         frames.push(spots.first().map_or(Affine3A::IDENTITY, |s| s.at));
-        let waves = p.waves(n);
+        let waves = waves_now(p, pose, n);
         let presence = presence(pose, n);
         if waves {
             // Every copy comes and goes in its own time.
@@ -1332,11 +1338,12 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             raw.extend(all.iter().filter(|c| c.there > 2.0 * Part::SPECK).map(|c| Raw { at: c.at, t: colour(&c.at, c.t), grown: c.grown, form: c.form, letter: c.letter, apart: c.apart, faded: c.faded, seed: seed(c.id), grain: 1.0 }));
             groups.extend(sort_out(&mut raw, start, n, &cast, &looks, m.hollow, false));
         }
-        if shape.tail.style != TailStyle::None && !(n == 0 && p.no_main) {
-            let echo = shape.tail.style == TailStyle::Echoes;
+        let tail = tr.works(shape).tail;
+        if tail.style != TailStyle::None && !(n == 0 && p.no_main) {
+            let echo = tail.style == TailStyle::Echoes;
             let room = if echo { MAX_INSTANCES.min(MAX_TRIANGLES / mesh_triangles[n].max(1)) } else { MAX_INSTANCES };
             let start = raw.len();
-            let rainbow = shape.tail.rainbow;
+            let rainbow = tail.rainbow;
             raw.extend(tails::behind(p, pose, n, all, room).into_iter().filter(|c| c.there > 2.0 * Part::SPECK).map(|c| Raw { at: c.at, t: if rainbow { c.t } else { colour(&c.at, c.t) }, grown: c.grown, form: c.form, letter: c.letter, apart: c.apart, faded: c.faded, seed: seed(c.id), grain: 1.0 }));
             if echo {
                 groups.extend(sort_out(&mut raw, start, n, &cast, &looks, m.hollow, true));
@@ -1371,11 +1378,12 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         let hue = hue_matrix(degrees);
         let turned = |c: Vec3| if degrees == 0.0 { c } else { (hue * c).clamp(Vec3::ZERO, Vec3::ONE) };
         let form = p.shape_of(g.object);
-        let shine = 1.0 + if g.mesh == objects { form.tail.shine } else { form.shine };
+        let works = pose.of(g.object).works(form);
+        let shine = 1.0 + if g.mesh == objects { works.tail.shine } else { form.shine };
         let accent = turned(rgb(p.shape_of(g.object).petal.marking_color));
         let form_apart = p.scattered_by(g.object).map(|by| spans[by]);
-        let s = &form.surface;
-        let surface = if g.tail && form.tail.gives_light() { [-form.tail.light.min(1.0), 0.0, 0.0, 0.0] } else if s.look == Look::Plain || g.mesh == objects { [0.0; 4] } else { [s.look as u32 as f32 * 2.0 + s.clear.min(0.999), s.tint, s.rainbow * 0.08, s.bend] };
+        let s = &works.surface;
+        let surface = if g.tail && works.tail.gives_light() { [-works.tail.light.min(1.0), 0.0, 0.0, 0.0] } else if s.look == Look::Plain || g.mesh == objects { [0.0; 4] } else { [s.look as u32 as f32 * 2.0 + s.clear.min(0.999), s.tint, s.rainbow * 0.08, s.bend] };
         list.par_extend(raw[g.start..g.end].par_iter().map(|piece| {
             let Raw { at: a, t, grown, form: melted, .. } = piece;
             let color = if let Some(colors) = colors {
@@ -1518,9 +1526,9 @@ mod tests {
         p.shape.path = Route::default();
         p.objects.push(Object { parent: Some(0), ..Object::default() });
         let pose = state_before(&p, 0);
-        let spot = path_space(&p, &pose, 1);
+        let spot = path_space(&p, &pose, 1, false);
         p.objects[0].shape.path.points = vec![[0.0; 3], [1.0, 0.0, 0.0]];
-        assert!(path_space(&p, &pose, 1).abs_diff_eq(spot, 1e-4));
+        assert!(path_space(&p, &pose, 1, false).abs_diff_eq(spot, 1e-4));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Keyframe evaluation: which transform and camera apply at a given frame.
 
+use crate::effects::Works;
 use crate::project::{Beat, Camera, Easing, KeyframeConfig, MAX_ITERATIONS, Passage, Project, Side, Transform};
 
 /// Fully resolved animated state for one frame.
@@ -85,6 +86,20 @@ pub fn segment_at(p: &Project, frame: u32) -> usize {
 
 /// State at the start of segment `index`, i.e. the base with all earlier steps applied.
 pub fn state_before(p: &Project, index: usize) -> Pose {
+    told(p, moved_before(p, index), index, 1.0)
+}
+
+/// Add to a pose what every object does after so many moves, where the last has
+/// come as far as `linear`.
+fn told(p: &Project, mut pose: Pose, moves: usize, linear: f32) -> Pose {
+    for n in 0..=p.objects.len() {
+        let travel = pose.of(n).travel;
+        pose.of_mut(n).now = Some(Works::after(p, n, moves, linear, pose.frame, travel));
+    }
+    pose
+}
+
+fn moved_before(p: &Project, index: usize) -> Pose {
     let start = Pose {
         transform: p.transform,
         objects: p.objects.iter().map(|o| o.transform).collect(),
@@ -102,7 +117,7 @@ pub fn arrived(p: &Project, index: Option<usize>) -> Pose {
     let from = state_before(p, i);
     let mut step = p.keyframes.items[i].config.clone();
     std::iter::once(&mut step.transform).chain(&mut step.objects).for_each(|t| t.leaves = None);
-    Pose { frame: segment_start(p, i + 1) as f32, ..from.then(&step) }
+    told(p, Pose { frame: segment_start(p, i + 1) as f32, ..from.then(&step) }, i + 1, 1.0)
 }
 
 /// Let an object come and go in a move: `linear` is how far that has come, `from`
@@ -183,7 +198,7 @@ pub fn states(p: &Project) -> impl Iterator<Item = Pose> + '_ {
     let mut moves = p.keyframes.items.iter().enumerate();
     std::iter::once(now.clone()).chain(std::iter::from_fn(move || {
         let (i, k) = moves.next()?;
-        now = Pose { frame: (now.frame as f64 + segment_frames(p, i) as f64) as f32, ..now.then(&k.config) };
+        now = told(p, Pose { frame: (now.frame as f64 + segment_frames(p, i) as f64) as f32, ..now.then(&k.config) }, i + 1, 1.0);
         Some(now.clone())
     }))
 }
@@ -315,7 +330,7 @@ fn dance(p: &Project, pose: &mut Pose, frame: f32) {
 /// The state when a move has come so far, before easing. The music is that of
 /// the frame `heard`.
 fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Pose {
-    let from = state_before(p, index);
+    let from = moved_before(p, index);
     let key = &p.keyframes.items[index];
     let to = from.then(&key.config);
     let t = ease(linear, key.easing);
@@ -345,6 +360,7 @@ fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Po
             pass(pose.of_mut(n), from.of(n), step, linear, key.easing, [&from.camera, &to.camera], aspect);
         }
     }
+    let mut pose = told(p, pose, index + 1, linear);
     dance(p, &mut pose, heard);
     pose
 }
@@ -412,7 +428,7 @@ mod tests {
         assert_eq!(total_frames(&p), 30);
         assert_eq!((segment_at(&p, 9), segment_at(&p, 10), segment_at(&p, 999)), (0, 1, 1));
         let first = pose_at(&p, 0);
-        assert_eq!(first.transform, p.transform);
+        assert_eq!(Transform { now: None, ..first.transform }, p.transform);
         let boundary = pose_at(&p, 10);
         assert!((boundary.transform.rotate_z - 91.0).abs() < 1e-4);
         assert!((boundary.transform.scale_x - 0.45).abs() < 1e-5);

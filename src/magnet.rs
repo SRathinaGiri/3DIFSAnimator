@@ -29,10 +29,10 @@ pub struct Field {
     sources: Vec<Source>,
 }
 
-/// Whether an object is a magnet at all.
+/// Whether an object is a magnet at any time.
 pub fn is_magnet(p: &Project, n: usize) -> bool {
-    let m = &p.shape_of(n).magnet;
-    m.does != Force::None && m.strength != 0.0 && !(n == 0 && p.no_main)
+    let works = |m: &Magnet| m.does != Force::None && m.strength != 0.0;
+    !(n == 0 && p.no_main) && (works(&p.shape_of(n).magnet) || p.steps(n).any(|s| s.magnet.as_ref().is_some_and(works)) || p.start_of(n).now.is_some_and(|w| w.magnets.iter().any(works)))
 }
 
 /// Whether a magnet moves an object. It leaves alone what it grows on, what
@@ -45,12 +45,12 @@ pub fn reaches(p: &Project, magnet: usize, n: usize) -> bool {
 pub fn fields(p: &Project, pose: &Pose) -> Vec<Field> {
     let magnets = (0..=p.objects.len()).filter(|n| is_magnet(p, *n));
     magnets
-        .filter_map(|n| {
+        .flat_map(|n| pose.of(n).works(p.shape_of(n)).magnets.map(|m| (n, m)))
+        .filter_map(|(n, m)| {
             let (shape, tr) = (p.shape_of(n), pose.of(n));
-            let m = &shape.magnet;
             let there = 1.0 - tr.absent.max(tr.passing.away);
             let strength = m.strength * (1.0 - tr.rest.clamp(0.0, 1.0)) * there.clamp(0.0, 1.0);
-            if strength == 0.0 {
+            if strength == 0.0 || m.does == Force::None {
                 return None;
             }
             let half = (shape.size_x + shape.size_y + shape.size_z) / 6.0;

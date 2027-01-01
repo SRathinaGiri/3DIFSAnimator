@@ -232,6 +232,7 @@ impl App {
         ui.label(RichText::new(self.selected.map_or("Start".to_owned(), |i| format!("Move {}", i + 1))).size(17.0).strong());
         note(ui, if self.selected.is_none() { "How the animation begins" } else { "What changes during this move" });
         self.eyes(ui);
+        self.bending = false;
         self.alike(|app| app.focused(|app| app.pose_controls(ui)));
         ui.add_space(12.0);
     }
@@ -313,7 +314,7 @@ impl App {
     }
 
     /// Switch the chosen magnet on or off.
-    fn magnet_works(&mut self, ui: &mut Ui, selected: Option<usize>) {
+    pub(super) fn magnet_works(&mut self, ui: &mut Ui, selected: Option<usize>) {
         if self.project.shape.magnet.does == Force::None {
             return;
         }
@@ -322,7 +323,11 @@ impl App {
             None => &mut self.project.transform,
             Some(i) => &mut self.project.keyframes.items[i].config.transform,
         };
-        heading(ui, "Magnet");
+        if selected.is_some() && before == 0.0 && t.rest == 0.0 {
+            // Only one that rests needs waking; to end a force there is None above.
+            return;
+        }
+        heading(ui, "Resting magnet");
         let choices: &[(&str, f32, &str)] = if selected.is_none() {
             &[("Works", 0.0, "Its force is there from the beginning"), ("Rests", 1.0, "It has no force until a move wakes it")]
         } else {
@@ -500,7 +505,10 @@ impl App {
             note(ui, "Not there at the start. This is how it is when it first comes in.");
         }
         self.scatter(ui, selected);
-        self.magnet_works(ui, selected);
+        match selected {
+            Some(i) => self.effects(ui, i),
+            None => self.magnet_works(ui, None),
+        }
         let link = &mut self.link_scale;
         let base = selected.is_none();
         let t = match selected {
@@ -545,13 +553,9 @@ impl App {
         if morphs {
             slider(ui, "Morph", &mut t.morph, -720.0..=720.0, 0.0, "°", "Carries the equation through its shapes. 360° comes back to the start.");
         }
-        if on_path {
+        if on_path && base {
             heading(ui, "Along the path");
-            if base {
-                slider(ui, "Begins at", &mut t.travel, 0.0..=1.0, 0.0, "", "Where on the path it is at the start. 1 is the end.");
-            } else {
-                slider(ui, "Travel", &mut t.travel, -2.0..=2.0, 0.0, "", "How far it goes during this move. 1 is the whole path, -1 all the way back.");
-            }
+            slider(ui, "Begins at", &mut t.travel, 0.0..=1.0, 0.0, "", "Where on the path it is at the start. 1 is the end.");
         }
         heading(ui, if base { "The whole object" } else { "Turn the whole object" });
         xyz(ui, "Facing", [&mut t.turn_x, &mut t.turn_y, &mut t.turn_z], 0.5, -36000.0..=36000.0, "°", "Turns all copies together. You can also drag it in the 3D view: choose Object under the ball.");
@@ -646,6 +650,13 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         says: Default::default(),
         form: 0.0,
         beat: Beat::default(),
+        // What it was before is found below. Going back on a path needs no other one.
+        tail: None,
+        wave: None,
+        magnet: None,
+        surface: None,
+        path: None,
+        now: None,
     };
     let camera_motion = CameraMotion {
         zoom_delta: back(m.zoom_delta, from.camera.distance, to.camera.distance),
@@ -658,7 +669,13 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
     };
     let undo = |n: usize, t: &Transform| {
         let was = p.forms_before(n, index).pop().filter(|_| t.changes_form());
-        Transform { becomes: was.map(|w| w.kind).filter(|_| t.becomes.is_some()), says: was.map(|w| w.says).filter(|_| !t.says.is_empty()).unwrap_or_default(), ..undo(t, from.of(n), to.of(n)) }
+        Transform { becomes: was.map(|w| w.kind).filter(|_| t.becomes.is_some()), says: was.map(|w| w.says).filter(|_| !t.says.is_empty()).unwrap_or_default(),
+            tail: t.tail.map(|_| p.said_before(n, index, |t| t.tail, |s| s.tail)),
+            wave: t.wave.map(|_| p.said_before(n, index, |t| t.wave, |s| s.wave)),
+            magnet: t.magnet.map(|_| p.said_before(n, index, |t| t.magnet, |s| s.magnet)),
+            surface: t.surface.map(|_| p.said_before(n, index, |t| t.surface, |s| s.surface)),
+            ..undo(t, from.of(n), to.of(n))
+        }
     };
     let objects = k.config.objects.iter().enumerate().map(|(i, t)| undo(i + 1, t)).collect();
     Keyframe { config: KeyframeConfig { transform: undo(0, &k.config.transform), objects, camera_motion }, ..*k }

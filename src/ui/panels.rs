@@ -1,7 +1,7 @@
 //! The left side: one gallery per topic, with fine controls underneath.
 
 use super::thumbs::{miniature, signature, studio};
-use super::{App, Tab, style::*};
+use super::{App, Tab, effects, style::*};
 use crate::project::*;
 use crate::{presets, timeline};
 use eframe::egui::*;
@@ -533,49 +533,13 @@ impl App {
         heading(ui, &format!("What {} is made of", self.object_name(self.object)));
         self.object_chips(ui);
         let n = self.object;
-        let now = self.project.shape_of(n).surface;
-        let about = ["As the finish of the scene says", "Shows everything around it, also what is behind you", "Clear, and bends the light of everything behind it"];
-        let mut chosen = None;
-        grid(ui, 3, 0.62, Look::ALL.len(), |ui, size, i| {
-            let kind = Look::ALL[i];
-            let r = tile(ui, size, kind.label(), now.look == kind, |p, r, hover| surface_picture(p, r, kind, if hover || now.look == kind { look().accent } else { look().dim }));
-            if r.on_hover_text(about[i]).clicked() {
-                chosen = Some(kind);
-            }
-        });
-        if let Some(kind) = chosen {
-            self.project.shape_mut(n).surface.look = kind;
-            if kind != Look::Plain && self.project.material.hollow {
-                // Lines have no surface.
-                let m = &mut self.project.material;
-                (m.hollow, m.alpha, m.preset) = (false, 100.0, "Custom".into());
-            }
+        let mut now = self.project.shape_of(n).surface;
+        effects::surface(ui, &mut now, &mut self.project.material);
+        self.project.shape_mut(n).surface = now;
+        self.changes_later(ui, |s| s.surface.is_some());
+        if now.look != Look::Plain && self.project.listed().count() > 1 && ui.button("The same for all objects").clicked() {
+            self.project.shapes_mut().for_each(|o| o.surface = now);
         }
-        let hollow = self.project.material.hollow;
-        let s = &mut self.project.shape_mut(n).surface;
-        if s.look == Look::Plain {
-            return;
-        }
-        let d = Surface::default();
-        if s.look == Look::Mirror {
-            slider(ui, "Mirror", &mut s.clear, 0.0..=1.0, d.clear, "", "How much of the light comes back. Below 1 some of its own colour stays.");
-        } else {
-            slider(ui, "Clearness", &mut s.clear, 0.0..=1.0, d.clear, "", "Lower values are milky, like opal");
-        }
-        slider(ui, "Tint", &mut s.tint, 0.0..=1.0, d.tint, "", "How strongly its own colour dyes what you see in it");
-        if s.look == Look::Glass {
-            slider(ui, "Bending", &mut s.bend, 1.0..=2.5, d.bend, "", "1 is air, 1.33 water, 1.5 glass and 2.4 diamond");
-            slider(ui, "Rainbow", &mut s.rainbow, 0.0..=1.0, d.rainbow, "", "Splits light into its colours, like a cut gem. Takes three times as long.");
-        }
-        slider(ui, "Studio", &mut self.project.material.surroundings, 0.0..=2.0, Material::default().surroundings, "", "Lamps around the scene that only mirrors and glass can see. For all objects.");
-        if hollow {
-            note(ui, "Only solid forms can be mirrors or glass. Choose Solid below.");
-        }
-        if self.project.listed().count() > 1 && ui.button("The same for all objects").clicked() {
-            let s = self.project.shape_of(n).surface;
-            self.project.shapes_mut().for_each(|o| o.surface = s);
-        }
-        note(ui, "Real rays of light are followed, so playing may be slower here. Exported videos are always smooth.");
     }
 
     fn colour_tab(&mut self, ui: &mut Ui) {
@@ -891,7 +855,7 @@ fn ground_picture(p: &Painter, r: Rect, kind: GroundLook, color: Color32) {
 }
 
 /// A ball of clay, a mirror ball or a glass ball.
-fn surface_picture(p: &Painter, r: Rect, kind: Look, color: Color32) {
+pub(super) fn surface_picture(p: &Painter, r: Rect, kind: Look, color: Color32) {
     let (c, k) = (r.center() - vec2(0.0, 7.0), r.height() * 0.29);
     let faint = |f: f32| color.gamma_multiply(f);
     let ground = c.y + k * 0.45;

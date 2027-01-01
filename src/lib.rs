@@ -4,6 +4,7 @@
 
 mod bvh;
 mod glow;
+pub mod effects;
 pub mod equations;
 pub mod export;
 mod figures;

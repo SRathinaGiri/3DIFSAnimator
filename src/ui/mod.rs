@@ -1,5 +1,6 @@
 //! The editor.
 
+mod effects;
 mod export_dialog;
 mod filetype;
 mod random;
@@ -245,6 +246,10 @@ pub struct App {
     grab: Option<viewport::Grab>,
     /// Points the pointer left so far while a path is drawn.
     drawing: Option<Vec<glam::Vec3>>,
+    /// The move that gets the drawn path, or none for the start.
+    drawing_for: Option<usize>,
+    /// The path of a move is open on the right, so its dots are shown.
+    bending: bool,
     /// Draw on the ground rather than facing the camera.
     draw_flat: bool,
     /// The point of a path that was used last, and where the pointer holds it.
@@ -532,6 +537,8 @@ impl App {
             refit: false,
             grab: None,
             drawing: None,
+            drawing_for: None,
+            bending: false,
             draw_flat: true,
             bend: (0, None),
             look: None,
@@ -846,11 +853,25 @@ impl App {
         let (object, selected) = (self.object, self.selected);
         let start = self.project.start_of(object).absent;
         let before = *self.selected_transform();
+        let own_path = |app: &Self| selected.and_then(|i| Some((app.project.step_of(object, i).path? > 0, app.project.set_out_for(object, i).cloned())));
+        let path = own_path(self);
         let result = edit(self);
         if (self.object, self.selected) != (object, selected) {
             return result;
         }
         let after = *self.selected_transform();
+        let now = own_path(self);
+        if let Some(i) = selected.filter(|_| path != now) {
+            for n in &others {
+                match &now {
+                    Some((true, Some(route))) => self.project.set_out(*n, i, route.clone()),
+                    other => {
+                        self.project.step_mut(*n, i).path = other.as_ref().map(|_| 0);
+                        self.project.tidy_paths(*n);
+                    }
+                }
+            }
+        }
         let began = self.project.start_of(object).absent != start;
         if let Some(i) = selected.filter(|_| before.enters != after.enters || began) {
             let (was, now) = (before.enters.unwrap_or_default(), after.enters.unwrap_or_default());

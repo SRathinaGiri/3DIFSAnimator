@@ -799,7 +799,7 @@ impl Renderer {
     fn update_meshes(&mut self, p: &Project, quality: f32, copies: &[usize]) {
         // After the objects comes what tails are made of.
         let objects = copies.len();
-        let mut copies: Vec<usize> = copies.iter().enumerate().map(|(n, c)| c * tails::echo_factor(p.shape_of(n))).collect();
+        let mut copies: Vec<usize> = copies.iter().enumerate().map(|(n, c)| c * tails::echo_factor(p, n)).collect();
         let thread = tails::thread();
         copies.push(0);
         let looks = ifs::looks(p);
@@ -943,7 +943,7 @@ impl Renderer {
         }
         self.built = ifs::build(p, &key.pose, &triangles);
         self.instances.write(&self.gpu, bytemuck::cast_slice(&self.built.list));
-        let glows = glow::gather(p, &self.built);
+        let glows = glow::gather(p, &key.pose, &self.built);
         self.glows.write(&self.gpu, bytemuck::cast_slice(&glows));
         self.glowing = glows.len();
         self.built_key = Some(key);
@@ -1261,7 +1261,7 @@ impl Renderer {
         let mut waiting = std::collections::VecDeque::new();
         let mut preparing = false;
         // Known from the start, so that no fading has to wait for it.
-        let fades = p.fades();
+        let (fades, mirrors) = (p.fades(), p.shines());
         for (number, sample) in samples.iter().enumerate() {
             let pose = &sample.pose;
             let moved = self.update_instances(p, pose);
@@ -1274,7 +1274,9 @@ impl Renderer {
             let ground = m.ground.seen != GroundLook::None;
             // What else has to wait for the light.
             let shaded = !m.hollow && blend == Blend::Opaque && (cast || self.glowing > 0);
-            let needed = [(shiny || shaded, Traces::Depth, false), (shiny, Traces::Shiny, cast), (shaded, Traces::Shaded, cast), (ground, Traces::Ground, cast), (fades && shiny, Traces::FadingShiny, cast), (fades && shaded, Traces::FadingShaded, cast)];
+            // Likewise for mirrors that only come later.
+            let ever = shiny || (!m.hollow && mirrors);
+            let needed = [(ever || shaded, Traces::Depth, false), (ever, Traces::Shiny, cast), (shaded, Traces::Shaded, cast), (ground, Traces::Ground, cast), (fades && ever, Traces::FadingShiny, cast), (fades && shaded, Traces::FadingShaded, cast)];
             let needed: Vec<_> = needed.into_iter().filter(|n| n.0).map(|n| (n.1, n.2)).collect();
             // Those who wait may as well have them made side by side.
             preparing = !gpu.prepare(&needed) && self.hurried;

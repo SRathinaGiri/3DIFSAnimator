@@ -866,6 +866,8 @@ pub struct Shape {
     pub tail: Tail,
     pub wave: Wave,
     pub path: Route,
+    /// Others that moves set out on, see [`Transform::path`].
+    pub paths: Vec<Route>,
     pub dance: Dance,
     pub magnet: Magnet,
     pub surface: Surface,
@@ -902,6 +904,7 @@ impl Default for Shape {
             tail: Tail::default(),
             wave: Wave::default(),
             path: Route::default(),
+            paths: vec![],
             dance: Dance::default(),
             magnet: Magnet::default(),
             surface: Surface::default(),
@@ -1104,6 +1107,18 @@ pub struct Transform {
     pub form: f32,
     #[serde(skip)]
     pub beat: Beat,
+    /// What the object does from this move on, or none to go on as before.
+    /// Only for moves; at the start its [`Shape`] says it.
+    pub tail: Option<Tail>,
+    pub wave: Option<Wave>,
+    pub magnet: Option<Magnet>,
+    pub surface: Option<Surface>,
+    /// One of [`Shape::paths`], counted from 1, which it sets out on from where it
+    /// is then. 0 leaves the path and stays there.
+    pub path: Option<usize>,
+    /// All this at the moment, where it is known.
+    #[serde(skip)]
+    pub now: Option<crate::effects::Works>,
 }
 impl Default for Transform {
     fn default() -> Self {
@@ -1148,6 +1163,12 @@ impl Transform {
         says: Words::NONE,
         form: 0.0,
         beat: Beat { size: 0.0, pulse: 0.0, jump: 0.0 },
+        tail: None,
+        wave: None,
+        magnet: None,
+        surface: None,
+        path: None,
+        now: None,
     };
 }
 impl Transform {
@@ -1170,10 +1191,16 @@ impl Transform {
     pub fn with_changes(&self, before: &Transform, after: &Transform) -> Transform {
         let fields = |t: &Transform| serde_json::to_value(t).expect("a transform serialises");
         let (mut mine, a, b) = (fields(self), fields(before), fields(after));
-        for (k, v) in b.as_object().into_iter().flatten().filter(|(k, v)| a[k.as_str()] != **v && !["absent", "enters", "leaves"].contains(&k.as_str())) {
-            mine[k.as_str()] = v.clone();
+        // A path belongs to one object.
+        for (k, v) in b.as_object().into_iter().flatten().filter(|(k, v)| a[k.as_str()] != **v && !["absent", "enters", "leaves", "path"].contains(&k.as_str())) {
+            let (k, parts) = (k.as_str(), ["tail", "wave", "magnet", "surface"].contains(&k.as_str()));
+            if let (true, Some(was), Some(now), true) = (parts, a[k].as_object(), v.as_object(), mine[k].is_object()) {
+                now.iter().filter(|(part, v)| was.get(*part) != Some(*v)).for_each(|(part, v)| mine[k][part.as_str()] = v.clone());
+            } else {
+                mine[k] = v.clone();
+            }
         }
-        Transform { form: self.form, beat: self.beat, passing: self.passing, ..serde_json::from_value(mine).unwrap_or(*self) }
+        Transform { now: self.now, form: self.form, beat: self.beat, passing: self.passing, ..serde_json::from_value(mine).unwrap_or(*self) }
     }
 
     /// The state reached after applying `step` on top of `self`.
@@ -1218,6 +1245,12 @@ impl Transform {
             says: Words::NONE,
             form: self.form + step.changes_form() as u32 as f32,
             beat: self.beat,
+            tail: None,
+            wave: None,
+            magnet: None,
+            surface: None,
+            path: None,
+            now: None,
         }
     }
 
@@ -1261,6 +1294,12 @@ impl Transform {
             // Swinging past the end would begin the next shape.
             form: self.form + (o.form - self.form) * t.clamp(0.0, 1.0),
             beat: self.beat,
+            tail: None,
+            wave: None,
+            magnet: None,
+            surface: None,
+            path: None,
+            now: None,
         }
     }
 }
@@ -1833,9 +1872,9 @@ impl Project {
             let shape = self.shape_mut(n);
             (shape.kind, shape.text.says) = (now.kind, now.says.text().into());
         }
-        self.transform = pose.transform;
-        for (o, t) in self.objects.iter_mut().zip(&pose.objects) {
-            o.transform = *t;
+        for n in 0..=self.objects.len() {
+            let now = pose.of(n).works(self.shape_of(n));
+            *self.start_mut(n) = Transform { now: Some(crate::effects::Works { fixed: true, tail: Tail::default(), ..now }), ..*pose.of(n) };
         }
         self.keyframes = Keyframes::default();
         // Nothing moves any more.
@@ -1865,7 +1904,7 @@ impl Project {
             takes_moves: true,
             position: [0.0; 3],
             size: if base.parent.is_some() { base.size } else { Object::default().size },
-            shape: Shape { path: Route::default(), magnet: Magnet::default(), ..self.shape_of(on).clone() },
+            shape: Shape { path: Route::default(), paths: vec![], magnet: Magnet::default(), ..self.shape_of(on).clone() },
             // The parent's hue and turn already reach what grows on it.
             transform: Transform { hue: 0.0, absent: 0.0, enters: None, leaves: None, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..transform },
             ..base
@@ -1873,7 +1912,7 @@ impl Project {
         let n = self.add_object(object);
         for k in &mut self.keyframes.items {
             let step = if on == 0 { k.config.transform } else { k.config.objects[on - 1] };
-            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, enters: None, leaves: None, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..step };
+            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, enters: None, leaves: None, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, magnet: None, path: None, ..step };
         }
         loop {
             // Count at every pose, as copies may only be added by a later move.
@@ -1900,13 +1939,14 @@ impl Project {
 
     /// Whether what is drawn depends on more than the pose: on what came before.
     pub fn needs_history(&self) -> bool {
-        (0..=self.objects.len()).any(|n| !self.follows(n) || self.waves(n) || self.shape_of(n).tail.style != TailStyle::None)
+        (0..=self.objects.len()).any(|n| !self.follows(n) || self.waves(n) || self.trails(n, |_| true))
     }
 
     /// Whether the copies of an object move one after another.
     pub fn waves(&self, object: usize) -> bool {
         let moves = |k: &Keyframe| if object == 0 { k.config.transform != Transform::default() } else { k.config.objects.get(object - 1).is_some_and(|t| *t != Transform::default()) };
-        self.shape_of(object).wave.order != WaveOrder::None && self.keyframes.items.iter().any(moves) || self.ripples(object)
+        let ever = self.shape_of(object).wave.order != WaveOrder::None || self.steps(object).any(|s| s.wave.is_some_and(|w| w.order != WaveOrder::None));
+        ever && self.keyframes.items.iter().any(moves) || self.ripples(object)
     }
 
     /// Whether the music runs through the copies of an object one by one.
@@ -2292,6 +2332,28 @@ impl Project {
         fn c(v: &mut f32, lo: f32, hi: f32) {
             *v = if v.is_finite() { v.clamp(lo, hi) } else { lo.max(0.0).min(hi) };
         }
+        fn effects(tail: Option<&mut Tail>, wave: Option<&mut Wave>, magnet: Option<&mut Magnet>, surface: Option<&mut Surface>) {
+            if let Some(t) = tail {
+                c(&mut t.seconds, 0.05, 60.0);
+                c(&mut t.width, 0.05, 10.0);
+                c(&mut t.shine, 0.0, 4.0);
+                c(&mut t.light, 0.0, 10.0);
+            }
+            if let Some(w) = wave {
+                c(&mut w.spread, 0.0, 0.95);
+                c(&mut w.seconds, 0.0, 60.0);
+            }
+            if let Some(m) = magnet {
+                c(&mut m.strength, -1.0, 1.0);
+                c(&mut m.reach, 0.05, 500.0);
+            }
+            if let Some(s) = surface {
+                c(&mut s.clear, 0.0, 1.0);
+                c(&mut s.tint, 0.0, 1.0);
+                c(&mut s.bend, 1.0, 3.0);
+                c(&mut s.rainbow, 0.0, 1.0);
+            }
+        }
         self.objects.truncate(MAX_OBJECTS);
         c(&mut self.music.start, 0.0, 3600.0);
         for step in [&mut self.music.glow, &mut self.music.zoom] {
@@ -2337,26 +2399,17 @@ impl Project {
             c(&mut r.size, 0.05, 10.0);
             c(&mut r.trail, 1.0, 360.0);
             c(&mut s.shine, 0.0, 4.0);
-            c(&mut s.tail.seconds, 0.05, 60.0);
-            c(&mut s.tail.width, 0.05, 10.0);
-            c(&mut s.tail.shine, 0.0, 4.0);
-            c(&mut s.tail.light, 0.0, 10.0);
-            c(&mut s.wave.spread, 0.0, 0.95);
-            c(&mut s.wave.seconds, 0.0, 60.0);
-            c(&mut s.surface.clear, 0.0, 1.0);
-            c(&mut s.surface.tint, 0.0, 1.0);
-            c(&mut s.surface.bend, 1.0, 3.0);
-            c(&mut s.surface.rainbow, 0.0, 1.0);
-            c(&mut s.magnet.strength, -1.0, 1.0);
-            c(&mut s.magnet.reach, 0.05, 500.0);
-            c(&mut s.path.gap, 0.0, 0.5);
+            effects(Some(&mut s.tail), Some(&mut s.wave), Some(&mut s.magnet), Some(&mut s.surface));
             c(&mut s.dance.ripple, 0.0, 10.0);
             for step in s.dance.steps_mut() {
                 c(&mut step.amount, -5.0, 5.0);
                 c(&mut step.fade, 0.02, 5.0);
             }
-            s.path.points.truncate(200);
-            s.path.points.iter_mut().flatten().for_each(|v| c(v, -500.0, 500.0));
+            for r in std::iter::once(&mut s.path).chain(&mut s.paths) {
+                c(&mut r.gap, 0.0, 0.5);
+                r.points.truncate(200);
+                r.points.iter_mut().flatten().for_each(|v| c(v, -500.0, 500.0));
+            }
             s.maps.truncate(32);
             for m in &mut s.maps {
                 c(&mut m.scale, -2.0, 2.0);
@@ -2422,6 +2475,8 @@ impl Project {
                 c(&mut f.grain, 0.05, 5.0);
             }
             (t.flew, t.veered) = (None, 0.0);
+            t.now = t.now.filter(|n| n.fixed);
+            effects(t.tail.as_mut(), t.wave.as_mut(), t.magnet.as_mut(), t.surface.as_mut());
             t.passing = Passing::default();
             for p in [&mut t.enters, &mut t.leaves].into_iter().flatten() {
                 c(&mut p.turn, -3600.0, 3600.0);
@@ -2437,6 +2492,7 @@ impl Project {
             t.form = 0.0;
             if !step {
                 (t.enters, t.leaves) = (None, None);
+                (t.tail, t.wave, t.magnet, t.surface, t.path) = (None, None, None, None, None);
                 (t.becomes, t.says) = (None, Words::NONE);
             } else if let Some((end, _)) = t.says.text().char_indices().nth(crate::letters::LONGEST) {
                 t.says = Words::new(&t.says.text()[..end]);
@@ -2460,7 +2516,10 @@ impl Project {
             let still = KeyframeConfig { objects: vec![Transform::default(); self.objects.len()], ..KeyframeConfig::default() };
             self.keyframes.items.push(Keyframe { config: still, ..Keyframe::default() });
         }
-        (0..=self.objects.len()).for_each(|n| self.settle_stay(n));
+        for n in 0..=self.objects.len() {
+            self.settle_stay(n);
+            self.tidy_paths(n);
+        }
 
         let cam = &mut self.camera;
         for v in [&mut cam.center_x, &mut cam.center_y, &mut cam.center_z] {

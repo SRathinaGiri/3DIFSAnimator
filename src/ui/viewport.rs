@@ -225,11 +225,12 @@ impl App {
         let press = response.drag_started_by(PointerButton::Primary).then(|| ui.input(|i| i.pointer.press_origin())).flatten();
         let handles = !self.playing && self.project.view.mode == ViewMode::Mono && self.look.is_none();
         let mut busy = false;
-        if self.tab != Tab::Objects {
+        let bending = self.tab == Tab::Objects || (self.bending && self.selected.is_some());
+        if !bending || (self.drawing_for.is_some() && self.drawing_for != self.selected) {
             self.drawing = None;
         }
-        if handles && self.tab == Tab::Objects && self.show == Show::Selection {
-            self.magnet_ring(ui, &screen, frame);
+        if handles && bending && self.show == Show::Selection {
+            self.magnet_ring(ui, &screen, frame, &pose);
             busy = self.path_handles(ui, &screen, &pose, press, response.clicked());
         } else {
             self.bend.1 = None;
@@ -263,17 +264,15 @@ impl App {
     }
 
     /// How far the chosen magnet is felt.
-    fn magnet_ring(&self, ui: &Ui, s: &Screen, at: glam::Affine3A) {
+    fn magnet_ring(&self, ui: &Ui, s: &Screen, at: glam::Affine3A, pose: &timeline::Pose) {
         let shape = self.project.shape_of(self.object);
-        if self.tab != Tab::Objects || shape.magnet.does == Force::None {
-            return;
-        }
+        let Some(magnet) = pose.of(self.object).works(shape).magnets.into_iter().find(|m| m.does != Force::None) else { return };
         let size = at.matrix3.determinant().abs().cbrt() * (shape.size_x + shape.size_y + shape.size_z) / 6.0;
         let (middle, side) = (Vec3::from(at.translation), s.cam.forward.any_orthonormal_vector());
         let up = s.cam.forward.cross(side);
         let ring: Vec<Pos2> = (0..=72).filter_map(|i| {
             let (y, x) = (i as f32 / 72.0 * std::f32::consts::TAU).sin_cos();
-            s.at(middle + (side * x + up * y) * (size + shape.magnet.reach))
+            s.at(middle + (side * x + up * y) * (size + magnet.reach))
         }).collect();
         let line = eframe::egui::Shape::dashed_line(&ring, Stroke::new(1.2, DARK.accent.gamma_multiply(0.6)), 5.0, 5.0);
         ui.painter_at(s.rect).extend(line);
@@ -284,11 +283,12 @@ impl App {
         let n = self.object;
         let pointer = ui.input(|i| i.pointer.latest_pos());
         let down = ui.input(|i| i.pointer.primary_down());
-        let path = &self.project.shape_of(n).path;
-        if self.drawing.is_none() && path.points.is_empty() {
+        let shown = self.shown_path().map(|(of, r)| (of, r.clone()));
+        if self.drawing.is_none() && shown.is_none() {
             return false;
         }
-        let space = crate::ifs::path_space(&self.project, pose, n);
+        let of = if self.drawing.is_some() { self.drawing_for } else { shown.as_ref().and_then(|s| s.0) };
+        let space = self.shown_space(pose, of);
         let painter = ui.painter_at(s.rect);
         let stroke = |points: &[Vec3], color: Color32| {
             for w in points.windows(2) {
@@ -321,11 +321,15 @@ impl App {
                 let local: Vec<Vec3> = line.iter().map(|p| back.transform_point3(*p)).collect();
                 match crate::path::drawn(&local) {
                     Some((points, closed)) => {
-                        let had = path.points.len();
-                        let path = &mut self.project.shape_mut(n).path;
-                        (path.points, path.closed) = (points, closed);
                         self.drawing = None;
-                        self.set_off(n, had);
+                        if let Some(i) = of {
+                            self.alike(|app| app.lead(n, i, points, closed));
+                        } else {
+                            let path = &mut self.project.shape_mut(n).path;
+                            let had = path.points.len();
+                            (path.points, path.closed) = (points, closed);
+                            self.set_off(n, had);
+                        }
                     }
                     None => line.clear(),
                 }
@@ -333,6 +337,7 @@ impl App {
             return true;
         }
 
+        let Some((_, path)) = shown else { return false };
         let line: Vec<Vec3> = crate::path::line(&path.points, path.closed).into_iter().map(|p| space.transform_point3(p)).collect();
         stroke(&line, DARK.accent.gamma_multiply(0.7));
         let dots: Vec<Option<Pos2>> = path.points.iter().map(|p| s.at(space.transform_point3(Vec3::from(*p)))).collect();
@@ -354,8 +359,12 @@ impl App {
         if let (i, Some(last)) = self.bend
             && let Some(q) = pointer
         {
-            let points = &mut self.project.shape_mut(n).path.points;
-            if let Some(p) = points.get_mut(i) {
+            let path = match of {
+                None => Some(&mut self.project.shape_mut(n).path),
+                // The first dot of a move is where the object stands then.
+                Some(k) => self.project.set_out_on(n, k).filter(|_| i > 0),
+            };
+            if let Some(p) = path.and_then(|r| r.points.get_mut(i)) {
                 let at = space.transform_point3(Vec3::from(*p));
                 *p = space.inverse().transform_point3(at + s.plane_move(at, q - last)).to_array();
             }

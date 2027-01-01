@@ -264,11 +264,17 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     let mut patch = Value::Object(patch);
     colors(&mut patch);
     let mut full = serde_json::to_value(&base).expect("project serialises");
+    let paths = carry_on(&mut notes, &full, &mut patch);
     lay_over(&mut notes, "", &mut full, &mut patch);
     if !notes.errors.is_empty() {
         return Err(notes.errors.join("\n"));
     }
     let mut project: Project = serde_json::from_value(full).map_err(|e| e.to_string())?;
+    let objects = project.objects.len();
+    project.keyframes.items.iter_mut().for_each(|k| k.config.objects.resize(objects, Transform::default()));
+    for (n, i, route) in paths.into_iter().filter(|p| p.0 <= objects) {
+        project.set_out(n, i, route);
+    }
     for k in &mut project.keyframes.items {
         for t in std::iter::once(&mut k.config.transform).chain(&mut k.config.objects) {
             for p in [&mut t.enters, &mut t.leaves].into_iter().flatten().filter(|p| p.part < 0.0) {
@@ -427,6 +433,93 @@ fn step(v: &mut Value) {
     }
 }
 
+/// What a name alone says about each effect.
+const EFFECTS: [(&str, &str); 4] = [("tail", "style"), ("wave", "order"), ("magnet", "does"), ("surface", "look")];
+
+/// "tail": "Echoes" is short for its style, and so on.
+fn effects(o: &mut Map<String, Value>) {
+    for (effect, name) in EFFECTS {
+        if let Some(v) = o.get_mut(effect).filter(|v| v.is_string()) {
+            // Every effect can be ended by the same word.
+            let none = effect == "surface" && v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none"));
+            *v = if none { json!({ name: "Plain" }) } else { json!({ name: v }) };
+        }
+    }
+}
+
+/// A path may be the name of a curve or a list of points.
+fn route(p: &mut Value) {
+    if p.is_string() || p.is_array() {
+        *p = if p.is_string() { json!({ "curve": p }) } else { json!({ "points": p }) };
+    }
+    let size = p.get("size").map_or(Some(5.0), Value::as_f64);
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let kind = p.get("curve").and_then(Value::as_str).and_then(|c| PathCurve::ALL.iter().find(|k| plain(k.label()) == plain(c)));
+    // A wrong name stays and is reported later.
+    if let (Some(kind), Some(size), Some(p)) = (kind, size, p.as_object_mut()) {
+        let (points, closed) = crate::path::curve(*kind, size as f32);
+        p.remove("curve");
+        p.remove("size");
+        p.insert("points".into(), json!(points));
+        p.entry("closed").or_insert(json!(closed));
+    }
+}
+
+/// Settings of an effect that a move leaves out stay as they were before it.
+/// Gives the paths that moves set out on: object, move and path.
+fn carry_on(notes: &mut Notes, full: &Value, patch: &mut Value) -> Vec<(usize, usize, Route)> {
+    let mut paths = vec![];
+    let count = |v: &Value| v.as_array().map_or(0, Vec::len);
+    let objects = if patch["objects"].is_array() { count(&patch["objects"]) } else { count(&full["objects"]) };
+    let plain = json!(Object::default());
+    for n in 0..=objects {
+        let (under, over) = match n.checked_sub(1) {
+            None => (&full["shape"], &patch["shape"]),
+            Some(i) if patch["objects"].is_array() => (&plain["shape"], &patch["objects"][i]["shape"]),
+            Some(i) => (&full["objects"][i]["shape"], &Value::Null),
+        };
+        let lay = |under: &mut Value, over: &Value| {
+            if let (Some(u), Some(o)) = (under.as_object_mut(), over.as_object()) {
+                o.iter().for_each(|(k, v)| drop(u.insert(k.clone(), v.clone())));
+            }
+        };
+        let mut now = EFFECTS.map(|(e, _)| {
+            let mut v = under[e].clone();
+            lay(&mut v, &over[e]);
+            v
+        });
+        let moves = patch.get_mut("keyframes").and_then(|k| k.get_mut("items")).and_then(Value::as_array_mut);
+        for (i, m) in moves.into_iter().flatten().enumerate() {
+            let config = m.get_mut("config");
+            let (step, at) = match n.checked_sub(1) {
+                None => (config.and_then(|c| c.get_mut("transform")), format!("moves[{i}].transform.path")),
+                Some(o) => (config.and_then(|c| c.get_mut("objects")).and_then(|c| c.get_mut(o)), format!("moves[{i}].objects[{o}].path")),
+            };
+            let Some(step) = step.and_then(Value::as_object_mut) else { continue };
+            for ((e, _), now) in EFFECTS.iter().zip(&mut now) {
+                if let Some(v) = step.get_mut(*e).filter(|v| v.is_object()) {
+                    lay(now, v);
+                    *v = now.clone();
+                }
+            }
+            if let Some(p) = step.get_mut("path").filter(|p| !p.is_null() && !p.is_u64()) {
+                if p.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none")) {
+                    *p = json!(0);
+                    continue;
+                }
+                let (mut asked, mut whole) = (p.take(), json!(Route::default()));
+                route(&mut asked);
+                lay_over(notes, &at, &mut whole, &mut asked);
+                if asked.is_object() && whole["points"].as_array().is_none_or(Vec::is_empty) && notes.errors.is_empty() {
+                    notes.error(&at, "needs a curve like \"Circle\", or points");
+                }
+                paths.extend(serde_json::from_value(whole).ok().map(|r| (n, i, r)));
+            }
+        }
+    }
+    paths
+}
+
 fn shape(mut v: Value) -> Value {
     if v.is_string() {
         v = json!({ "type": v });
@@ -441,37 +534,11 @@ fn shape(mut v: Value) -> Value {
                 o.entry("type").or_insert(json!("Text"));
             }
         }
-        if let Some(t) = o.get_mut("tail").filter(|t| t.is_string()) {
-            *t = json!({ "style": t });
-        }
-        if let Some(w) = o.get_mut("wave").filter(|w| w.is_string()) {
-            *w = json!({ "order": w });
-        }
-        if let Some(m) = o.get_mut("magnet").filter(|m| m.is_string()) {
-            *m = json!({ "does": m });
-        }
-        if let Some(s) = o.get_mut("surface").filter(|s| s.is_string()) {
-            *s = json!({ "look": s });
-        }
+        effects(o);
         if let Some(d) = o.get_mut("dance").and_then(Value::as_object_mut) {
             d.iter_mut().filter(|(k, _)| *k != "ripple").for_each(|(_, v)| step(v));
         }
-        if let Some(p) = o.get_mut("path") {
-            if p.is_string() || p.is_array() {
-                *p = if p.is_string() { json!({ "curve": p }) } else { json!({ "points": p }) };
-            }
-            let size = p.get("size").map_or(Some(5.0), Value::as_f64);
-            let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-            let kind = p.get("curve").and_then(Value::as_str).and_then(|c| PathCurve::ALL.iter().find(|k| plain(k.label()) == plain(c)));
-            // A wrong name stays and is reported later.
-            if let (Some(kind), Some(size), Some(p)) = (kind, size, p.as_object_mut()) {
-                let (points, closed) = crate::path::curve(*kind, size as f32);
-                p.remove("curve");
-                p.remove("size");
-                p.insert("points".into(), json!(points));
-                p.entry("closed").or_insert(json!(closed));
-            }
-        }
+        o.get_mut("path").into_iter().for_each(route);
         // A wrong size is reported later, under its own name.
         triple(&mut Notes::default(), "shape", o, "size", ["size_x", "size_y", "size_z"], true);
     }
@@ -484,6 +551,7 @@ fn transform(notes: &mut Notes, at: &str, mut v: Value) -> Value {
         triple(notes, at, o, "rotate", ["rotate_x", "rotate_y", "rotate_z"], false);
         triple(notes, at, o, "move", ["add_x", "add_y", "add_z"], false);
         triple(notes, at, o, "turn", ["turn_x", "turn_y", "turn_z"], false);
+        effects(o);
         if let Some(n) = o.remove("copies") {
             o.entry("iterations").or_insert(n);
         }
@@ -634,6 +702,7 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                     "objects" if at.is_empty() => Some(json!(Object::default())),
                     "objects" => Some(json!(Transform::default())),
                     "maps" => Some(json!(IfsMap::default())),
+                    "paths" => Some(json!(Route::default())),
                     "lights" => Some(json!(Light::default())),
                     "items" => Some(json!(Keyframe::default())),
                     _ => None,
@@ -659,6 +728,22 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 let mut way = if p.is_string() { json!({ "way": p }) } else { p.clone() };
                 *f = json!(Scatter::default());
                 lay_over(notes, at, f, &mut way);
+            }
+        }
+        (f @ Value::Null, p) if EFFECTS.iter().any(|e| at.ends_with(&format!(".{}", e.0))) || at.ends_with(".path") => {
+            if p.is_null() {
+            } else if !at.starts_with("moves[") {
+                notes.error(at, "belongs in the \"shape\"; only the transform of a move can change it");
+            } else if at.ends_with(".path") {
+                *f = p.clone();
+            } else {
+                *f = match at.rsplit('.').next() {
+                    Some("tail") => json!(Tail::default()),
+                    Some("wave") => json!(Wave::default()),
+                    Some("magnet") => json!(Magnet::default()),
+                    _ => json!(Surface::default()),
+                };
+                lay_over(notes, at, f, p);
             }
         }
         (f, p) if at.ends_with(".enters") || at.ends_with(".leaves") => {
@@ -714,7 +799,7 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
         (f, p) if at.ends_with(".parent") => {
             if p.is_null() || p.is_u64() { *f = p.clone() } else { notes.error(at, "needs 0 for the main form, 1 for the first object, or null to stand alone") }
         }
-        (f @ Value::Array(_), Value::Array(p)) if at.ends_with(".path.points") => {
+        (f @ Value::Array(_), Value::Array(p)) if at.ends_with(".path.points") || (at.contains(".paths[") && at.ends_with(".points")) => {
             let good = |p: &Value| p.as_array().is_some_and(|a| a.len() == 3 && a.iter().all(Value::is_number));
             if p.len() != 1 && p.iter().all(good) { *f = json!(p) } else { notes.error(at, "needs two or more points: [ [x, y, z], ... ]") }
         }
@@ -851,7 +936,7 @@ fn idle(notes: &mut Notes, p: &Project) {
     }
     for n in 0..=p.objects.len() {
         let mut q = p.clone();
-        if p.shape_of(n).path.points.len() > 1 && q.travels_mut(n).all(|t| *t == 0.0) {
+        if (p.shape_of(n).path.points.len() > 1 || !p.shape_of(n).paths.is_empty()) && q.travels_mut(n).all(|t| *t == 0.0) {
             let at = if n == 0 { "shape".to_owned() } else { format!("objects[{}].shape", n - 1) };
             notes.warnings.push(format!("{at}.path is not travelled; give the moves \"travel\" in the transform, 1 for the whole way"));
         }
@@ -873,7 +958,7 @@ fn idle(notes: &mut Notes, p: &Project) {
         let s = p.shape_of(n).surface;
         if s.look == Look::Plain && s != Surface::default() {
             notes.warnings.push(format!("{at} needs a \"look\": \"Mirror\" or \"Glass\""));
-        } else if s.look != Look::Plain && p.material.hollow {
+        } else if p.material.hollow && (s.look != Look::Plain || p.steps(n).any(|s| s.surface.is_some_and(|s| s.look != Look::Plain))) {
             notes.warnings.push(format!("{at} needs solid forms; choose a finish without lines, such as Porcelain"));
         }
     }
@@ -895,8 +980,8 @@ fn idle(notes: &mut Notes, p: &Project) {
     if p.view.blur.motion > 0.0 && p.view.blur.lens == 0.0 && p.keyframes.items.iter().all(|k| k.config == KeyframeConfig { objects: vec![Transform::default(); p.objects.len()], ..KeyframeConfig::default() }) {
         notes.warnings.push("blur.motion needs moves: nothing moves here".into());
     }
-    let tails = (0..=p.objects.len()).any(|n| p.shape_of(n).tail.style != TailStyle::None);
-    if (0..=p.objects.len()).any(|n| p.shape_of(n).tail.gives_light()) && (p.material.hollow || p.material.additive || p.material.alpha < 99.5) && ground.seen != GroundLook::Stage {
+    let tails = (0..=p.objects.len()).any(|n| p.trails(n, |_| true));
+    if (0..=p.objects.len()).any(|n| p.trails(n, Tail::gives_light)) && (p.material.hollow || p.material.additive || p.material.alpha < 99.5) && ground.seen != GroundLook::Stage {
         notes.warnings.push("the light of a tail falls only on solid forms and on \"ground\": \"Stage\"; choose a finish such as Porcelain or add the ground".into());
     }
     let still = |k: &Keyframe| k.config.transform == Transform::default() && k.config.objects.iter().all(|t| *t == Transform::default());
@@ -976,6 +1061,35 @@ mod tests {
         assert_eq!((wave(9, 90).project.shape.wave.order, wave(9, 90).warnings.len()), (WaveOrder::Outward, 0));
         assert_eq!((wave(9, 0).warnings.len(), wave(1, 90).warnings.len()), (1, 1));
         assert_eq!(cook(r#"{"shape": {"type": "Cone", "tail": "Path"}}"#).unwrap().warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_move_changes_lasting_effects() {
+        let c = cook(r#"{"shape": {"type": "Cube", "tail": {"style": "Tail", "seconds": 3}}, "transform": {"copies": 5, "move": [1, 0, 0]},
+            "objects": [{"shape": "Cone", "parent": null}],
+            "moves": [{"transform": {"turn": [0, 0, 90]}}, {"transform": {"tail": {"width": 2}, "wave": "first to last", "turn": [0, 0, 90]}},
+                {"transform": {"tail": "None", "surface": "Glass"}, "objects": [{"path": {"curve": "Circle", "size": 3}, "travel": 1, "magnet": "Push"}]},
+                {"objects": [{"path": "None", "magnet": {"strength": 0.3}}]}]}"#).unwrap();
+        let p = &c.project;
+        // What a move leaves out goes on as it was.
+        let tail = p.step_of(0, 1).tail.unwrap();
+        assert_eq!((tail.style, tail.seconds, tail.width), (TailStyle::Tail, 3.0, 2.0));
+        assert_eq!((p.step_of(0, 2).tail.unwrap().style, p.step_of(0, 2).surface.unwrap().look), (TailStyle::None, Look::Glass));
+        assert_eq!(p.step_of(0, 1).wave.unwrap().order, WaveOrder::Outward);
+        assert_eq!((p.step_of(1, 2).path, p.step_of(1, 3).path, p.objects[0].shape.paths.len()), (Some(1), Some(0), 1));
+        let magnet = p.step_of(1, 3).magnet.unwrap();
+        assert_eq!((magnet.does, magnet.strength), (Force::Push, 0.3));
+        assert_eq!(c.warnings, Vec::<String>::new());
+        let wrong = |t: &str| cook(&format!(r#"{{"shape": "Cube", "moves": [{{"transform": {t}}}]}}"#)).unwrap_err();
+        assert!(wrong(r#"{"path": "Squiggle"}"#).contains("moves[0].transform.path"));
+        assert!(wrong(r#"{"tail": "Comet"}"#).contains("Echoes"));
+        assert!(cook(r#"{"shape": "Cube", "transform": {"tail": "Tail"}}"#).unwrap_err().contains("belongs in the \"shape\""));
+        // A finished project is a recipe too.
+        let mut again = serde_json::to_value(p).unwrap();
+        again.as_object_mut().unwrap().remove("project");
+        again.as_object_mut().unwrap().remove("version");
+        let again = cook(&again.to_string()).unwrap().project;
+        assert_eq!((again.keyframes, again.objects), (p.keyframes.clone(), p.objects.clone()));
     }
 
     #[test]

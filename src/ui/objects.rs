@@ -178,7 +178,7 @@ impl App {
     }
 
     /// Follow the objects to their new numbers.
-    fn renumber(&mut self, numbers: &[Option<usize>]) {
+    pub(super) fn renumber(&mut self, numbers: &[Option<usize>]) {
         let new = |n: usize| numbers.get(n).copied().flatten();
         self.object = new(self.object).unwrap_or(*self.project.listed().start());
         self.folded = self.folded.iter().filter_map(|n| new(*n)).collect();
@@ -544,267 +544,6 @@ impl App {
         }
     }
 
-    /// What the copies of the chosen object leave behind.
-    fn trail(&mut self, ui: &mut Ui) {
-        heading(ui, "Trail");
-        let mut chosen = None;
-        let now = self.project.shape_of(self.object).tail.style;
-        let about = [
-            "Leaves nothing behind",
-            "A glowing tail behind every copy, thinning out like a comet's",
-            "Draws the way of every copy from the start and keeps it",
-            "Threads from copy to copy, drawn again and again as they move. A single copy is tied to what it grows on.",
-            "Fainter and smaller pictures of itself, where it was before",
-        ];
-        grid(ui, 5, 0.6, TailStyle::ALL.len(), |ui, size, i| {
-            let style = TailStyle::ALL[i];
-            let r = tile(ui, size, style.label(), now == style, |p, r, hover| {
-                let color = if hover || now == style { look().accent } else { look().dim };
-                trail_picture(p, r, style, color);
-            });
-            if r.on_hover_text(about[i]).clicked() {
-                chosen = Some(style);
-            }
-        });
-        if let Some(style) = chosen {
-            // Tails are made to glow.
-            if now == TailStyle::None && style != TailStyle::None && self.project.material.glow == 0.0 {
-                self.project.material.glow = 0.5;
-            }
-            self.project.shape_mut(self.object).tail.style = style;
-        }
-        let tail = &mut self.project.shape_mut(self.object).tail;
-        if tail.style == TailStyle::None {
-            return;
-        }
-        let d = Tail::default();
-        if tail.style != TailStyle::Path {
-            slider_with(ui, "Length", &mut tail.seconds, d.seconds, "How many seconds back it reaches", |v| {
-                Slider::new(v, 0.05..=10.0).logarithmic(true).suffix(" s").max_decimals(2).clamping(SliderClamping::Never)
-            });
-        }
-        let echoes = tail.style == TailStyle::Echoes;
-        slider(ui, if echoes { "Size" } else { "Width" }, &mut tail.width, 0.1..=if echoes { 2.0 } else { 6.0 }, d.width, "x", "Compared with the usual");
-        if !echoes {
-            slider(ui, "Shine", &mut tail.shine, 0.0..=4.0, d.shine, "", "Light of its own");
-        }
-        slider(ui, "Lights up", &mut tail.light, 0.0..=4.0, d.light, "", "How much it lights the forms and the ground near it, in its own colour");
-        let gives = tail.light > 0.0;
-        ui.checkbox(&mut tail.rainbow, "Colours run along it").on_hover_text("Otherwise it has the colour of the copy that draws it");
-        slider(ui, "Glow", &mut self.project.material.glow, 0.0..=2.0, 0.0, "", "Light bleeding out of bright areas, in the whole scene. The same as under Material.");
-        if gives {
-            let m = &mut self.project.material;
-            if ui.button("Make it night").on_hover_text("Turns the lamps down, so that the light of the trails shows").clicked() {
-                presets::night(m);
-            }
-            if (m.hollow || m.additive || m.alpha < 99.5) && m.ground.seen != GroundLook::Stage {
-                note(ui, "Only solid forms and a Stage catch this light. Choose Solid in Material, or a Stage under Light.");
-            }
-        }
-        note(ui, "It shows behind whatever moves: press Play. Hide the object to see its trail alone.");
-    }
-
-    /// Whether the copies of the chosen object move one after another.
-    fn wave(&mut self, ui: &mut Ui) {
-        heading(ui, "Wave");
-        let n = self.object;
-        let wave = &mut self.project.shape_mut(n).wave;
-        let about = [
-            "All copies move at the same time",
-            "Each copy starts its move a little after the one before",
-            "The last copy leads and the first one follows",
-            "Starts in the middle and runs to both ends",
-            "The copies start in no order, like leaves in the wind",
-        ];
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            for (order, about) in WaveOrder::ALL.iter().zip(about) {
-                ui.selectable_value(&mut wave.order, *order, order.label()).on_hover_text(about);
-            }
-        });
-        if wave.order == WaveOrder::None {
-            return;
-        }
-        let d = Wave::default();
-        if wave.flows {
-            slider(ui, "Behind", &mut wave.seconds, 0.0..=5.0, d.seconds, " s", "How far the last copy is behind the first");
-        } else {
-            slider(ui, "Spread", &mut wave.spread, 0.0..=0.95, d.spread, "", "How late the last copy starts in every move. All arrive together at its end.");
-        }
-        ui.checkbox(&mut wave.flows, "Flows on from move to move")
-            .on_hover_text("Off: all copies arrive by the end of every move, so your poses stay as they are.\nOn: the wave never stops, and later copies are still on their way when the animation ends. Best in a seamless loop.");
-        if !crate::ifs::has_order(&self.project, n) {
-            note(ui, "There is only one copy, so nothing can run through it. Raise Copies under Start.");
-        } else if !self.project.waves(n) {
-            note(ui, "It runs through what the moves change about this object: select a move and change its Turn, Facing, Move or Scale.");
-        }
-    }
-
-    /// What the chosen object does to the copies of others.
-    fn magnet(&mut self, ui: &mut Ui) {
-        heading(ui, "Magnet");
-        let n = self.object;
-        let now = self.project.shape_of(n).magnet.does;
-        let about = [
-            "Leaves the others alone",
-            "Copies of other objects come to it and gather on its surface",
-            "Copies of other objects make room for it",
-            "Copies of other objects are swept around it",
-            "Copies of other objects turn towards it, like flowers to the sun",
-            "Copies of other objects grow near it, as under a magnifying glass",
-        ];
-        let mut chosen = None;
-        grid(ui, 3, 0.62, Force::ALL.len(), |ui, size, i| {
-            let does = Force::ALL[i];
-            let r = tile(ui, size, does.label(), now == does, |p, r, hover| {
-                magnet_picture(p, r, does, if hover || now == does { look().accent } else { look().dim });
-            });
-            if r.on_hover_text(about[i]).clicked() {
-                chosen = Some(does);
-            }
-        });
-        if let Some(does) = chosen {
-            self.project.shape_mut(n).magnet.does = does;
-        }
-        let m = &mut self.project.shape_mut(n).magnet;
-        if m.does == Force::None {
-            return;
-        }
-        let d = Magnet::default();
-        let (least, less) = match m.does {
-            Force::Swirl => (-1.0, "Below 0 it turns the other way round"),
-            Force::Face => (-1.0, "Below 0 they turn away from it"),
-            Force::Swell => (-1.0, "Below 0 they shrink near it"),
-            _ => (0.0, "1 is all the way"),
-        };
-        slider(ui, "Strength", &mut m.strength, least..=1.0, d.strength, "", less);
-        slider(ui, "Reach", &mut m.reach, 0.2..=30.0, d.reach, "", "How far from its surface it is felt. The ring in the 3D view shows it.");
-
-        let p = &self.project;
-        let felt = p.listed().any(|o| crate::magnet::reaches(p, n, o));
-        let mut free = false;
-        if !felt {
-            note(ui, "Nothing can feel it. It leaves alone what it grows on, what grows on it, and other magnets.");
-        }
-        if n > 0 && p.parent_of(n).is_some() {
-            if felt {
-                note(ui, "What it grows on does not feel it.");
-            }
-            free = ui.button("Let it stand on its own").on_hover_text("Then what it grows on now feels it too").clicked();
-        } else if p.shape_of(n).path.points.len() < 2 && self.drawing.is_none() && felt {
-            // A magnet is at its best when it passes by.
-            if ui.button("Send it around").on_hover_text("Lets it circle through the scene. Any other path is below, under Path.").clicked() {
-                let at = if n == 0 { glam::Vec3::ZERO } else { glam::Vec3::from(p.objects[n - 1].position) };
-                let (points, closed) = crate::path::curve(PathCurve::Circle, (p.camera.distance * 0.3).clamp(0.5, 100.0));
-                let path = &mut self.project.shape_mut(n).path;
-                path.points = points.into_iter().map(|q| (glam::Vec3::from(q) - at).to_array()).collect();
-                path.closed = closed;
-                self.set_off(n, 0);
-            }
-        }
-        if free && let Some(numbers) = self.project.regrow(n, None) {
-            self.renumber(&numbers);
-            self.refit = true;
-            return;
-        }
-        note(ui, "Hide the object with its eye and an unseen hand does the work. Start and every move can switch it on or off on the right.");
-    }
-
-    /// A curve the object travels on.
-    fn path_controls(&mut self, ui: &mut Ui) {
-        heading(ui, "Path");
-        let n = self.object;
-        let had = self.project.shape_of(n).path.points.len();
-        grid(ui, 4, 0.8, PathCurve::ALL.len(), |ui, size, i| {
-            let kind = PathCurve::ALL[i];
-            let picture = |p: &Painter, r: Rect, hover: bool| {
-                let (points, closed) = crate::path::curve(kind, r.height() * if matches!(kind, PathCurve::Loop | PathCurve::Wave) { 0.36 } else { 0.4 });
-                let line: Vec<Pos2> = crate::path::line(&points, closed)
-                    .into_iter()
-                    .map(|q| {
-                        // Seen from a little above, or from the side.
-                        let q = if matches!(kind, PathCurve::Loop | PathCurve::Heart | PathCurve::Wave) { q } else { glam::vec3(q.x, q.y, q.y * 0.8 + q.z * 0.6) };
-                        let low = if kind == PathCurve::Loop { r.height() * 0.18 } else { 0.0 };
-                        r.center() + vec2(q.x, low - q.z)
-                    })
-                    .collect();
-                p.add(eframe::egui::Shape::line(line, Stroke::new(1.8, if hover { look().accent } else { look().dim })));
-            };
-            if tile(ui, size, "", false, picture).on_hover_text(kind.label()).clicked() {
-                let reach = (self.project.camera.distance * 0.32).clamp(0.5, 100.0);
-                let path = &mut self.project.shape_mut(n).path;
-                (path.points, path.closed) = crate::path::curve(kind, reach);
-                self.drawing = None;
-            }
-        });
-        ui.horizontal(|ui| {
-            let on = self.drawing.is_some();
-            if ui.selectable_label(on, if on { "Drawing: drag in the 3D view" } else { "Draw your own" }).on_hover_text("Then hold the mouse button and draw in the 3D view. End near the start for a closed path.").clicked() {
-                self.drawing = if on { None } else { Some(vec![]) };
-                if !on {
-                    self.show_selection();
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.draw_flat, true, "On the ground").on_hover_text("Draw flat, seen from above");
-            ui.selectable_value(&mut self.draw_flat, false, "Facing me").on_hover_text("Draw upright, as on a sheet of glass in front of you");
-        });
-        self.set_off(n, had);
-        if self.project.shape_of(n).path.points.len() < 2 {
-            return;
-        }
-        let point = self.bend.0;
-        let path = &mut self.project.shape_mut(n).path;
-        ui.horizontal(|ui| {
-            let about = ["The whole object flies along", "Copies grow along it like leaves on a vine", "The copies follow each other, like a snake or a train"];
-            for (way, about) in PathWay::ALL.iter().zip(about) {
-                ui.selectable_value(&mut path.by, *way, way.label()).on_hover_text(about);
-            }
-        });
-        ui.horizontal(|ui| {
-            let about = ["Turn into every bend and stay upright", "Point along the path, like beads on a string", "Never turn"];
-            for (face, about) in PathFace::ALL.iter().zip(about) {
-                ui.selectable_value(&mut path.face, *face, face.label()).on_hover_text(about);
-            }
-        });
-        if path.by == PathWay::Parade {
-            slider(ui, "Spacing", &mut path.gap, 0.002..=0.2, Route::default().gap, "", "Part of the path between one copy and the next");
-        }
-        let far = path.points.iter().flatten().fold(0f32, |a, b| a.max(b.abs())).max(1e-3);
-        let mut size = far;
-        if slider(ui, "Reach", &mut size, 0.2..=60.0, far, "", "Size of the whole path") {
-            path.points.iter_mut().flatten().for_each(|v| *v *= size.max(0.05) / far);
-        }
-        ui.checkbox(&mut path.closed, "Closed").on_hover_text("Leads back to its start, for as many rounds as you like");
-        ui.horizontal(|ui| {
-            if ui.add_enabled(path.points.len() < 200, Button::new("Add point")).on_hover_text("After the marked point").clicked() {
-                let i = point.min(path.points.len() - 1);
-                let a = glam::Vec3::from(path.points[i]);
-                let new = match path.points.get(i + 1) {
-                    Some(b) => (a + glam::Vec3::from(*b)) * 0.5,
-                    None if path.closed => (a + glam::Vec3::from(path.points[0])) * 0.5,
-                    None => a + (a - glam::Vec3::from(path.points[i - 1])) * 0.6,
-                };
-                path.points.insert(i + 1, new.to_array());
-                self.bend.0 = i + 1;
-            }
-            if ui.add_enabled(path.points.len() > 2, Button::new("Remove point")).clicked() {
-                path.points.remove(point.min(path.points.len() - 1));
-                self.bend.0 = point.saturating_sub(1);
-            }
-            if ui.button("No path").clicked() {
-                *path = Route::default();
-            }
-        });
-        if self.project.shape_of(n).path.points.is_empty() {
-            // Nor any travelling.
-            self.project.travels_mut(n).for_each(|t| *t = 0.0);
-            return;
-        }
-        note(ui, "Drag the dots in the 3D view to bend it. How far each move travels is on the right, under Along the path.");
-    }
-
     /// Let an object that just got its first path travel all of it.
     pub(super) fn set_off(&mut self, n: usize, had: usize) {
         if had >= 2 || self.project.shape_of(n).path.points.len() < 2 || self.project.travels_mut(n).any(|t| *t != 0.0) {
@@ -942,7 +681,7 @@ fn eye(p: &Painter, at: Pos2, open: bool, color: Color32) {
 }
 
 /// A magnet in the middle and what it does to a few copies.
-fn magnet_picture(p: &Painter, r: Rect, does: Force, color: Color32) {
+pub(super) fn magnet_picture(p: &Painter, r: Rect, does: Force, color: Color32) {
     let r = r.with_max_y(r.max.y - 12.0);
     let (c, unit) = (r.center() + vec2(0.0, 2.0), r.height() * 0.11);
     let faint = color.gamma_multiply(0.55);
@@ -980,7 +719,7 @@ fn magnet_picture(p: &Painter, r: Rect, does: Force, color: Color32) {
 }
 
 /// A small drawing of each kind of trail.
-fn trail_picture(p: &Painter, r: Rect, style: TailStyle, color: Color32) {
+pub(super) fn trail_picture(p: &Painter, r: Rect, style: TailStyle, color: Color32) {
     let at = |t: f32| r.lerp_inside(vec2(0.14 + 0.68 * t, 0.72 - 0.44 * (t * std::f32::consts::PI * 0.62).sin()));
     let ball = |t: f32, k: f32, c: Color32| {
         p.circle_filled(at(t), r.height() * 0.13 * k, c);

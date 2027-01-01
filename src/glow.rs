@@ -7,6 +7,7 @@
 use crate::bvh::{self, Bounds};
 use crate::ifs::Instances;
 use crate::project::*;
+use crate::timeline::Pose;
 use glam::{Vec3, Vec4};
 use rayon::prelude::*;
 
@@ -40,12 +41,16 @@ struct Lamp {
 }
 
 /// All the light that trails give off at the moment.
-pub fn gather(p: &Project, built: &Instances) -> Vec<Glow> {
+pub fn gather(p: &Project, pose: &Pose, built: &Instances) -> Vec<Glow> {
     let mut lamps: Vec<Lamp> = Vec::new();
-    for g in built.groups.iter().filter(|g| g.tail && p.shape_of(g.object).tail.gives_light()) {
+    for g in built.groups.iter().filter(|g| g.tail) {
         let shape = p.shape_of(g.object);
+        let tail = pose.of(g.object).works(shape).tail;
+        if !tail.gives_light() {
+            continue;
+        }
         let list = &built.list[g.start..g.end];
-        let echo = shape.tail.style == TailStyle::Echoes;
+        let echo = tail.style == TailStyle::Echoes;
         let half = Vec3::new(shape.size_x, shape.size_y, shape.size_z) * 0.5;
         let middle = |i: &crate::ifs::Instance| Vec3::from(i.rows.map(|r| r[3]));
         let around = Bounds::of(list.iter().map(middle));
@@ -53,7 +58,7 @@ pub fn gather(p: &Project, built: &Instances) -> Vec<Glow> {
         lamps.par_extend(list.par_iter().flat_map_iter(|i| {
             let columns = [0, 1, 2].map(|c| Vec3::from(i.rows.map(|r| r[c])));
             // Dust gives none.
-            let light = Vec4::from(i.color).truncate() * i.color[3].clamp(0.0, 1.0) * shape.tail.light * (1.0 - i.burst[0]).max(0.0);
+            let light = Vec4::from(i.color).truncate() * i.color[3].clamp(0.0, 1.0) * tail.light * (1.0 - i.burst[0]).max(0.0);
             let at = middle(i);
             let (pieces, along, light, soft) = if echo {
                 let r = (columns[0].length() * half.x + columns[1].length() * half.y + columns[2].length() * half.z) / 3.0;
@@ -161,8 +166,9 @@ mod tests {
         p.keyframes.items[0].config.transform.turn_z = 180.0;
         p.sanitize();
         let light = |p: &Project, frame: u32| {
-            let built = crate::ifs::build(p, &crate::timeline::pose_at(p, frame), &[12]);
-            gather(p, &built).first().map_or(0.0, |g| g.light[1])
+            let pose = crate::timeline::pose_at(p, frame);
+            let built = crate::ifs::build(p, &pose, &[12]);
+            gather(p, &pose, &built).first().map_or(0.0, |g| g.light[1])
         };
         assert_eq!(light(&p, 20), 0.0);
         p.shape.tail.light = 1.0;
