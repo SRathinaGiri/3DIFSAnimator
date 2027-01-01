@@ -9,7 +9,7 @@ use crate::ifs::{has_order, path_space};
 use crate::magnet::reaches;
 use crate::presets;
 use crate::project::*;
-use crate::timeline::Pose;
+use crate::timeline::{self, Pose};
 use eframe::egui::*;
 
 /// What the copies of the chosen object leave behind.
@@ -246,6 +246,18 @@ fn route(ui: &mut Ui, path: &mut Route, mark: &mut usize) {
     });
 }
 
+fn as_before(ui: &mut Ui) -> bool {
+    ui.button("As before").on_hover_text("Go on as in the moves before this one").clicked()
+}
+
+/// How the copies of an object are made.
+struct Makeup {
+    pattern: Pattern,
+    fractal: Fractal,
+    symmetry: Symmetry,
+    bend: Bend,
+}
+
 impl App {
     /// A few words in the tabs if moves change what is set there.
     pub(super) fn changes_later(&self, ui: &mut Ui, says: impl Fn(&Transform) -> bool) {
@@ -383,7 +395,7 @@ impl App {
         /// Set what a move says, or nothing if that is what goes on anyway.
         fn settle<T: PartialEq>(ui: &mut Ui, now: T, earlier: T, slot: &mut Option<T>) {
             *slot = (now != earlier).then_some(now);
-            if slot.is_some() && ui.button("As before").on_hover_text("Go on as in the moves before this one").clicked() {
+            if slot.is_some() && as_before(ui) {
                 *slot = None;
             }
         }
@@ -422,9 +434,102 @@ impl App {
             settle(ui, now, earlier, &mut app.project.step_mut(0, index).surface);
         });
 
+        self.makeup(ui, index);
+
         let from = self.project.last_said(0, index, |t| t.path).map(|s| s.0);
         let on = self.project.path_in(0, Some(index)).map(|(_, r)| r.by.label());
         self.effect(ui, "Path", on.unwrap_or("None"), from, index, |app, ui| app.path_of_move(ui, index));
+    }
+
+    /// The pattern, fractal, symmetry and warp from this move on.
+    fn makeup(&mut self, ui: &mut Ui, index: usize) {
+        let p = &self.project;
+        let (before, after) = (p.shape_after(0, index).into_owned(), p.shape_after(0, index + 1).into_owned());
+        let state = timeline::state_before(p, index).transform;
+        let step = *p.step_of(0, index);
+        let said = |what: fn(&Transform) -> bool| p.last_said(0, index, |t| what(t).then_some(())).map(|s| s.0);
+        let from = [said(|t| t.pattern.is_some()), said(|t| t.fractal.is_some()), said(|t| t.symmetry.is_some()), said(|t| t.bend.is_some())];
+        let was = Makeup { pattern: Pattern::of(&state, before.rule), fractal: Fractal::of(&before), symmetry: Symmetry::of(&before), bend: state.works(&p.shape).bend };
+        let now = Makeup { pattern: step.pattern.unwrap_or(was.pattern), fractal: Fractal::of(&after), symmetry: Symmetry::of(&after), bend: step.bend.unwrap_or(was.bend) };
+
+        let pattern = presets::PATTERNS.iter().find(|q| {
+            let mut made = Project { transform: now.pattern.onto(&Transform::default()), ..Project::default() };
+            (q.apply)(&mut made);
+            Pattern::of(&made.transform, made.shape.rule) == now.pattern
+        });
+        let none = |on: bool, name: &'static str| if on { name } else { "None" };
+        self.effect(ui, "Pattern", pattern.map_or("its own", |q| q.name), from[0], index, |app, ui| {
+            app.in_move(ui, index, &was, &now, Self::pattern_tab);
+            if step.pattern.is_some() && as_before(ui) {
+                app.project.step_mut(0, index).pattern = None;
+            }
+        });
+        self.effect(ui, "Fractal", none(now.fractal.structure != StructureKind::None, now.fractal.structure.label()), from[1], index, |app, ui| {
+            app.in_move(ui, index, &was, &now, Self::fractal_tab);
+            if step.fractal.is_some() && as_before(ui) {
+                app.project.step_mut(0, index).fractal = None;
+                app.project.tidy_fractals(0);
+            }
+        });
+        self.effect(ui, "Symmetry", none(now.symmetry.fold_mode != FoldMode::None, now.symmetry.fold_mode.label()), from[2], index, |app, ui| {
+            app.in_move(ui, index, &was, &now, Self::symmetry_tab);
+            if step.symmetry.is_some() && as_before(ui) {
+                app.project.step_mut(0, index).symmetry = None;
+            }
+        });
+        self.effect(ui, "Warp", none(now.bend.warp != Warp::None, now.bend.warp.label()), from[3], index, |app, ui| {
+            app.in_move(ui, index, &was, &now, Self::warp_tab);
+            if step.bend.is_some() && as_before(ui) {
+                app.project.step_mut(0, index).bend = None;
+            }
+        });
+        if step.rebuilds() || step.bend.is_some() {
+            ui.horizontal(|ui| {
+                ui.label("These change");
+                let step = self.project.step_mut(0, index);
+                let about = ["The old copies shrink away while the new ones grow. A warp straightens out and bends again.", "All of it is there from the beginning of this move"];
+                for (way, about) in Change::ALL.iter().zip(about) {
+                    ui.selectable_value(&mut step.change, *way, way.label()).on_hover_text(about);
+                }
+            });
+        }
+    }
+
+    /// Show the controls of a tab for what is in force in a move, and let the
+    /// move keep what differs from before.
+    fn in_move(&mut self, ui: &mut Ui, index: usize, was: &Makeup, now: &Makeup, tab: impl FnOnce(&mut Self, &mut Ui)) {
+        let kept = (self.project.shape.clone(), self.project.transform);
+        let shape = &mut self.project.shape;
+        shape.rule = now.pattern.rule;
+        now.fractal.onto(shape);
+        (shape.fold_mode, shape.fold_count) = (now.symmetry.fold_mode, now.symmetry.fold_count);
+        now.bend.onto(shape);
+        self.project.transform = Transform { warp: now.bend.strength, ..now.pattern.onto(&kept.1) };
+        self.in_move = true;
+        tab(self, ui);
+        self.in_move = false;
+        let (shape, t) = (self.project.shape.clone(), self.project.transform);
+        (self.project.shape, self.project.transform) = kept;
+
+        let new = Makeup { pattern: Pattern::of(&t, shape.rule), fractal: Fractal::of(&shape), symmetry: Symmetry::of(&shape), bend: Bend::of(&shape, t.warp) };
+        let step = self.project.step_mut(0, index);
+        if new.pattern != now.pattern {
+            step.pattern = (new.pattern != was.pattern).then_some(new.pattern);
+        }
+        if new.symmetry != now.symmetry {
+            step.symmetry = (new.symmetry != was.symmetry).then_some(new.symmetry);
+        }
+        if new.bend != now.bend {
+            step.bend = (new.bend != was.bend).then_some(new.bend);
+        }
+        if new.fractal != now.fractal {
+            if new.fractal == was.fractal {
+                step.fractal = None;
+                self.project.tidy_fractals(0);
+            } else {
+                self.project.set_fractal(0, index, new.fractal);
+            }
+        }
     }
 
     fn path_of_move(&mut self, ui: &mut Ui, index: usize) {

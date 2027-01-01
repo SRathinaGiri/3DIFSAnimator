@@ -178,6 +178,30 @@ A tail begins with its move. Another force, surface or tail takes over during th
 `path` of a move begins where the object is then, wherever its points lie, and its `travel`
 counts from there; `"None"` leaves it where it has come to.
 
+**Patterns, fractals, symmetry and warps that change.** The same transform of a move may hold
+`pattern`, `fractal`, `symmetry` and `bend`. Each holds until a later move changes it, and
+what is left out stays as it was.
+
+```json
+"moves": [
+  { "transform": { "pattern": "Ring" } },
+  { "transform": { "pattern": { "copies": 20, "rotate": [0, 0, 18] }, "symmetry": { "fold_mode": "PolyFold", "fold_count": 5 } } },
+  { "transform": { "fractal": { "structure": "Menger Sponge", "structure_depth": 2 }, "pattern": "Single", "symmetry": "None" } },
+  { "transform": { "fractal": "None", "bend": { "warp": "Twist", "strength": 1.5 }, "change": "At once" } }
+]
+```
+
+- `pattern`: a name, or the numbers of a transform (`copies`, `scale`, `rotate`, `move`) and
+  `rule`, or both with `"name"`. These are the numbers themselves, not a change. `copies`,
+  `rotate` and `move` beside it in the same move come on top.
+- `fractal`: a structure's name, or `structure`, `structure_depth`, `structure_keep`, `maps`,
+  `julia_c`, `chance`, as in a shape.
+- `symmetry`: a `fold_mode`, or `fold_mode` and `fold_count`.
+- `bend`: a warp's name, or `warp`, `strength`, `warp_each`, `warp_radius`.
+- `change`: `"Grow over"` lets the old copies shrink while the new ones grow (the default),
+  `"At once"` changes when the move begins. While two forms are there, both count towards the
+  limit of copies.
+
 **Mirror and glass.** `"surface": "Mirror"` or `"Glass"` on a shape is for that object
 alone, or with settings `{ "look": "Glass", "clear": 0.9, "tint": 0.4, "bend": 1.45,
 "rainbow": 0 }`. Real rays are followed, so mirrors show each other and what is behind the

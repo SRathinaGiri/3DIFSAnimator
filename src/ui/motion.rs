@@ -186,7 +186,7 @@ impl App {
         let pose = timeline::arrived(&self.project, index);
         let q = &self.project;
         let forms: Vec<_> = (0..=q.objects.len()).flat_map(|n| q.forms_before(n, index.map_or(0, |i| i + 1)).pop()).map(|s| (s.kind, s.says)).collect();
-        let sig = super::thumbs::signature(&(forms, &q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color, q.needs_history().then(|| (&q.keyframes, &q.transform, pose.frame))));
+        let sig = super::thumbs::signature(&(forms, &q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color, (q.needs_history() || (0..=q.objects.len()).any(|n| q.stages(n).len() > 1)).then(|| (&q.keyframes, &q.transform, pose.frame))));
         let picture_w = (rect.height() * 1.375).min(rect.width());
         let picture = Rect::from_min_size(rect.right_top() - vec2(picture_w, 0.0), vec2(picture_w, rect.height()));
         let project = &self.project;
@@ -492,11 +492,15 @@ impl App {
     }
 
     fn object_controls(&mut self, ui: &mut Ui, selected: Option<usize>) {
-        let fractal = self.project.shape.structure != StructureKind::None;
-        let warped = self.project.shape.warp != Warp::None;
+        let made = self.project.shape_after(0, selected.map_or(0, |i| i + 1)).into_owned();
+        let fractal = made.structure != StructureKind::None;
+        let warped = match selected {
+            None => made.warp != Warp::None,
+            Some(i) => self.project.shape.warp != Warp::None || self.project.last_said(0, i, |t| t.bend).is_some(),
+        };
         let on_path = self.project.shape.path.points.len() > 1;
-        let morphs = warped || crate::equations::morphs(self.project.shape.structure);
-        let folds = self.project.shape.fold_mode == FoldMode::PolyFold || self.project.shape.kind == ShapeKind::Petal;
+        let morphs = warped || crate::equations::morphs(made.structure);
+        let folds = made.fold_mode == FoldMode::PolyFold || self.project.shape.kind == ShapeKind::Petal;
         if let Some(i) = selected {
             self.entry(ui, i);
             self.becomes(ui, i);
@@ -656,6 +660,11 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         magnet: None,
         surface: None,
         path: None,
+        pattern: None,
+        fractal: None,
+        symmetry: None,
+        bend: None,
+        change: t.change,
         now: None,
     };
     let camera_motion = CameraMotion {
@@ -676,6 +685,21 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
             surface: t.surface.map(|_| p.said_before(n, index, |t| t.surface, |s| s.surface)),
             ..undo(t, from.of(n), to.of(n))
         }
+    };
+    // What was set anew is set back as a whole.
+    let undo = |n: usize, t: &Transform| {
+        let mut back = undo(n, t);
+        if t.pattern.is_some() {
+            back = Pattern::of(&Transform::default(), IterationRule::Repeat).onto(&back);
+            back.pattern = Some(Pattern::of(from.of(n), p.shape_after(n, index).rule));
+        }
+        if t.bend.is_some() {
+            back.warp = 0.0;
+            back.bend = Some(from.of(n).works(p.shape_of(n)).bend);
+        }
+        back.symmetry = t.symmetry.map(|_| p.said_before(n, index, |t| t.symmetry, Symmetry::of));
+        back.fractal = t.fractal.map(|_| p.said_before(n, index, |t| t.fractal, |_| 0));
+        back
     };
     let objects = k.config.objects.iter().enumerate().map(|(i, t)| undo(i + 1, t)).collect();
     Keyframe { config: KeyframeConfig { transform: undo(0, &k.config.transform), objects, camera_motion }, ..*k }

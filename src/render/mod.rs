@@ -913,7 +913,7 @@ impl Renderer {
         if p.material.gradient_cycles == 0.0 && !(0..=p.objects.len()).any(|n| p.scatters(n)) {
             pose.progress = 0.0;
         }
-        let historic = p.needs_history();
+        let historic = p.needs_history() || (0..=p.objects.len()).any(|n| p.stages(n).len() > 1);
         if !historic {
             pose.frame = 0.0;
         }

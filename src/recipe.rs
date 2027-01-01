@@ -42,6 +42,7 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("does", labels!(Force)),
         ("look", labels!(Look)),
         ("seen", labels!(GroundLook)),
+        ("change", labels!(Change)),
         ("by", labels!(PathWay)),
         ("face", labels!(PathFace)),
         ("curve", labels!(PathCurve)),
@@ -264,7 +265,7 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     let mut patch = Value::Object(patch);
     colors(&mut patch);
     let mut full = serde_json::to_value(&base).expect("project serialises");
-    let paths = carry_on(&mut notes, &full, &mut patch);
+    let (paths, anew) = carry_on(&mut notes, &full, &mut patch);
     lay_over(&mut notes, "", &mut full, &mut patch);
     if !notes.errors.is_empty() {
         return Err(notes.errors.join("\n"));
@@ -274,6 +275,12 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     project.keyframes.items.iter_mut().for_each(|k| k.config.objects.resize(objects, Transform::default()));
     for (n, i, route) in paths.into_iter().filter(|p| p.0 <= objects) {
         project.set_out(n, i, route);
+    }
+    // Earlier moves first, as later ones go on from them.
+    let mut anew: Vec<Anew> = anew.into_iter().filter(|a| a.object <= objects).collect();
+    anew.sort_by_key(|a| a.index);
+    for a in anew {
+        make_anew(&mut notes, &mut project, a);
     }
     for k in &mut project.keyframes.items {
         for t in std::iter::once(&mut k.config.transform).chain(&mut k.config.objects) {
@@ -467,8 +474,8 @@ fn route(p: &mut Value) {
 
 /// Settings of an effect that a move leaves out stay as they were before it.
 /// Gives the paths that moves set out on: object, move and path.
-fn carry_on(notes: &mut Notes, full: &Value, patch: &mut Value) -> Vec<(usize, usize, Route)> {
-    let mut paths = vec![];
+fn carry_on(notes: &mut Notes, full: &Value, patch: &mut Value) -> (Vec<(usize, usize, Route)>, Vec<Anew>) {
+    let (mut paths, mut anew) = (vec![], vec![]);
     let count = |v: &Value| v.as_array().map_or(0, Vec::len);
     let objects = if patch["objects"].is_array() { count(&patch["objects"]) } else { count(&full["objects"]) };
     let plain = json!(Object::default());
@@ -502,6 +509,11 @@ fn carry_on(notes: &mut Notes, full: &Value, patch: &mut Value) -> Vec<(usize, u
                     *v = now.clone();
                 }
             }
+            for what in MAKEUP {
+                if let Some(v) = step.get_mut(what).filter(|v| !v.is_null() && !v.is_u64()) {
+                    anew.push(Anew { object: n, index: i, what, at: at.replace(".path", &format!(".{what}")), value: v.take() });
+                }
+            }
             if let Some(p) = step.get_mut("path").filter(|p| !p.is_null() && !p.is_u64()) {
                 if p.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none")) {
                     *p = json!(0);
@@ -517,7 +529,85 @@ fn carry_on(notes: &mut Notes, full: &Value, patch: &mut Value) -> Vec<(usize, u
             }
         }
     }
-    paths
+    (paths, anew)
+}
+
+/// How copies are made can change in a move too. What that leaves out depends on
+/// the moves before, so it is worked out when those are known.
+const MAKEUP: [&str; 4] = ["pattern", "fractal", "symmetry", "bend"];
+
+struct Anew {
+    object: usize,
+    index: usize,
+    what: &'static str,
+    at: String,
+    value: Value,
+}
+
+fn make_anew(notes: &mut Notes, p: &mut Project, Anew { object: n, index: i, what, at, mut value }: Anew) {
+    let before = p.shape_after(n, i).into_owned();
+    let state = *crate::timeline::state_before(p, i).of(n);
+    let name = value.as_str().map(str::to_owned);
+    let none = name.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("none"));
+    let short = |key: &str| json!({ key: if none { "None" } else { name.as_deref().unwrap_or_default() } });
+    let mut full = match what {
+        "pattern" => {
+            let mut now = Pattern::of(&state, before.rule);
+            if none {
+                value = json!("Single");
+            }
+            let named = value.as_str().map(|_| value.clone()).or_else(|| value.as_object_mut()?.remove("name"));
+            if let Some(v) = named {
+                let Some(found) = notes.name(&at, "pattern", &v) else { return };
+                let mut q = Project { transform: Transform::default(), ..Project::default() };
+                pattern(&mut q, found);
+                now = Pattern::of(&q.transform, q.shape.rule);
+            }
+            value = if value.is_string() { json!({}) } else { transform(notes, &at, value) };
+            json!(now)
+        }
+        "fractal" => {
+            if name.is_some() {
+                value = short("structure");
+            }
+            let mut now = Fractal::of(&before);
+            if value.get("structure").is_some() && value.get("structure_depth").is_none() {
+                now.structure_depth = Shape::default().structure_depth;
+            }
+            json!(now)
+        }
+        "symmetry" => {
+            if name.is_some() {
+                value = short("fold_mode");
+            }
+            json!(Symmetry::of(&before))
+        }
+        _ => {
+            if name.is_some() {
+                value = short("warp");
+            }
+            let mut now = state.works(p.shape_of(n)).bend;
+            if value.get("warp").is_some() {
+                // A warp that is named was surely meant to show.
+                now.strength = 1.0;
+            }
+            json!(now)
+        }
+    };
+    lay_over(notes, &at, &mut full, &mut value);
+    if !notes.errors.is_empty() {
+        return;
+    }
+    let wrong = |e: serde_json::Error| e.to_string();
+    let done = match what {
+        "pattern" => serde_json::from_value(full).map(|v| p.step_mut(n, i).pattern = Some(v)),
+        "fractal" => serde_json::from_value(full).map(|v| p.set_fractal(n, i, v)),
+        "symmetry" => serde_json::from_value(full).map(|v| p.step_mut(n, i).symmetry = Some(v)),
+        _ => serde_json::from_value(full).map(|v| p.step_mut(n, i).bend = Some(v)),
+    };
+    if let Err(e) = done.map_err(wrong) {
+        notes.error(&at, e);
+    }
 }
 
 fn shape(mut v: Value) -> Value {
@@ -703,6 +793,7 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                     "objects" => Some(json!(Transform::default())),
                     "maps" => Some(json!(IfsMap::default())),
                     "paths" => Some(json!(Route::default())),
+                    "fractals" => Some(json!(Fractal::default())),
                     "lights" => Some(json!(Light::default())),
                     "items" => Some(json!(Keyframe::default())),
                     _ => None,
@@ -730,8 +821,10 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 lay_over(notes, at, f, &mut way);
             }
         }
-        (f @ Value::Null, p) if EFFECTS.iter().any(|e| at.ends_with(&format!(".{}", e.0))) || at.ends_with(".path") => {
+        (f @ Value::Null, p) if EFFECTS.iter().any(|e| at.ends_with(&format!(".{}", e.0))) || at.ends_with(".path") || MAKEUP.iter().any(|m| at.ends_with(&format!(".{m}"))) => {
             if p.is_null() {
+            } else if MAKEUP.iter().any(|m| at.ends_with(&format!(".{m}"))) {
+                if at.starts_with("moves[") && p.is_u64() { *f = p.clone() } else { notes.error(at, "belongs in the transform of a move; at the start the \"shape\" says it, or \"pattern\" beside it") }
             } else if !at.starts_with("moves[") {
                 notes.error(at, "belongs in the \"shape\"; only the transform of a move can change it");
             } else if at.ends_with(".path") {
@@ -1090,6 +1183,26 @@ mod tests {
         again.as_object_mut().unwrap().remove("version");
         let again = cook(&again.to_string()).unwrap().project;
         assert_eq!((again.keyframes, again.objects), (p.keyframes.clone(), p.objects.clone()));
+    }
+
+    #[test]
+    fn a_move_changes_how_copies_are_made() {
+        let p = cook(r#"{ "shape": "Cube", "transform": { "copies": 5, "move": [1, 0, 0] }, "objects": [{ "shape": "Cube" }], "moves": [
+            { "transform": { "pattern": "Nautilus", "symmetry": { "fold_mode": "PolyFold", "fold_count": 5 } } },
+            { "transform": { "pattern": { "copies": 7 }, "fractal": "Menger sponge", "bend": "Twist", "change": "At once" },
+              "objects": [{ "fractal": { "structure": "Menger sponge", "structure_depth": 1 } }] },
+            { "transform": { "fractal": "None", "symmetry": "None", "bend": "None", "pattern": "None" } } ] }"#).unwrap().project;
+        let first = p.step_of(0, 0).pattern.unwrap();
+        assert!(first.iterations > 5.0);
+        // What is left out stays as it was.
+        assert_eq!(p.step_of(0, 1).pattern, Some(Pattern { iterations: 7.0, ..first }));
+        assert_eq!((p.shape_after(0, 2).structure, p.shape_after(0, 2).fold_count, p.shape_after(1, 2).structure_depth), (StructureKind::Menger, 5, 1));
+        assert_eq!((p.step_of(0, 1).bend.unwrap().warp, p.step_of(0, 1).change), (Warp::Twist, Change::Cut));
+        let end = p.shape_after(0, 3);
+        assert_eq!((end.structure, end.fold_mode, p.step_of(0, 2).pattern.unwrap().iterations), (StructureKind::None, FoldMode::None, 1.0));
+        for wrong in [r#"{ "moves": [{ "transform": { "fractal": "Spnge" } }] }"#, r#"{ "moves": [{ "transform": { "symmetry": { "fold": 3 } } }] }"#, r#"{ "transform": { "bend": "Twist" } }"#] {
+            assert!(cook(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

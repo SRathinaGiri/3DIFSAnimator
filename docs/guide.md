@@ -123,6 +123,15 @@ when it ends, one force fades while the next one grows, and a mirror slowly turn
 A path of a move begins where the object is at that time, and when it leaves the path it
 stays where that has brought it. With several objects chosen, all of them change.
 
+**Pattern, Fractal, Symmetry and Warp** are in the same list, with the same controls as in the
+tabs on the left. A row of cubes can become a ring in Move 2, a sponge in Move 3 and a single
+cube again in Move 4. Below them you choose how: *Grow over* lets the old copies shrink away
+while the new ones grow, and copies that keep their place just stay there. *At once* changes
+everything when the move begins. A warp straightens out before another one bends. The other
+numbers of the move, such as *Copies* or *Turn*, come on top of the new pattern. The branches
+of your own fractal can be dragged in the 3D view for the start; in a move, type their
+numbers.
+
 Any object can also be a **mirror** or made of **glass**. In the Material tab, under *What
 it is made of*, pick Mirror or Glass for the chosen object. Real rays of light are followed:
 mirrors show each other and what lies behind the camera, and glass turns the scene upside

@@ -9,6 +9,7 @@ use crate::project::*;
 use crate::timeline::{ease, segment_span, segment_start};
 use glam::{Affine3A, Quat, Vec3};
 use serde::Serialize;
+use std::borrow::Cow;
 
 /// What is in force for one object at one moment.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -42,6 +43,29 @@ pub struct Works {
     pub turn: [f32; 4],
     /// Where the path it is on now is drawn from.
     pub base: [f32; 3],
+    /// Its copies are made as after so many moves,
+    pub build: usize,
+    /// before that as after so many, and how far they have changed over.
+    pub build_was: usize,
+    pub built: f32,
+    /// The pattern that is on its way out.
+    pub pattern_was: Option<Pattern>,
+    /// The warp, as strong as it is now.
+    pub bend: Bend,
+}
+
+/// One way in which the copies of an object are made. While that changes there
+/// are two of them.
+pub struct Build<'a> {
+    pub shape: Cow<'a, Shape>,
+    pub tr: Transform,
+    /// After how many moves it began.
+    pub stage: usize,
+    /// How large its copies are.
+    pub size: f32,
+    /// Tells its copies from those of others: where the pattern goes on, where
+    /// the symmetry repeats it, and everywhere.
+    pub marks: [u64; 3],
 }
 
 impl Shape {
@@ -56,6 +80,11 @@ impl Shape {
 }
 
 impl Transform {
+    /// Whether a move makes the copies of an object in another way.
+    pub fn rebuilds(&self) -> bool {
+        self.pattern.is_some() || self.fractal.is_some() || self.symmetry.is_some()
+    }
+
     /// What is in force in this state of an object.
     pub fn works(&self, shape: &Shape) -> Works {
         self.now.unwrap_or_else(|| {
@@ -68,6 +97,18 @@ impl Transform {
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+/// A warp on its way to another. One of another kind straightens out first.
+fn bent(a: Bend, b: Bend, linear: f32, t: f32) -> Bend {
+    match (a.warp, b.warp) {
+        _ if linear >= 1.0 => b,
+        (x, y) if (x, a.warp_each) == (y, b.warp_each) => Bend { strength: mix(a.strength, b.strength, t), warp_radius: mix(a.warp_radius, b.warp_radius, t), ..b },
+        (Warp::None, _) => Bend { strength: b.strength * t, ..b },
+        (_, Warp::None) => Bend { strength: a.strength * (1.0 - t), ..a },
+        _ if linear < 0.5 => Bend { strength: a.strength * (1.0 - 2.0 * linear), ..a },
+        _ => Bend { strength: b.strength * (2.0 * linear - 1.0), ..b },
+    }
 }
 
 fn blend(a: Surface, b: Surface, t: f32) -> Surface {
@@ -105,6 +146,11 @@ impl Works {
             at: [0.0; 3],
             turn: Quat::IDENTITY.to_array(),
             base: [0.0; 3],
+            build: 0,
+            build_was: 0,
+            built: 1.0,
+            pattern_was: None,
+            bend: Bend::of(shape, 0.0),
         }
     }
 
@@ -121,11 +167,20 @@ impl Works {
             w.since = 0.0;
         }
         let mut far = start.travel;
+        w.bend.strength = start.warp;
         for i in 0..moves {
             let (step, key) = (p.step_of(n, i), &p.keyframes.items[i]);
             let linear = if i + 1 == moves { linear } else { 1.0 };
             let t = if linear >= 1.0 { 1.0 } else { ease(linear, key.easing).clamp(0.0, 1.0) };
-            (w.left, w.wave_much, w.over) = (1.0, 1.0, 1.0);
+            (w.left, w.wave_much, w.over, w.built) = (1.0, 1.0, 1.0, 1.0);
+            let (linear_change, change) = if step.change == Change::Cut { let on = (linear > 0.0) as u32 as f32; (on, on) } else { (linear, t) };
+            if step.rebuilds() {
+                (w.build_was, w.build, w.built) = (w.build, i + 1, change);
+            }
+            match step.bend {
+                Some(new) => w.bend = bent(w.bend, Bend { strength: new.strength + step.warp, ..new }, linear_change, change),
+                None => w.bend.strength += step.warp * t,
+            }
             if w.magnets[1].does != Force::None {
                 w.magnets = [w.magnets[1], Magnet::default()];
             }
@@ -285,6 +340,86 @@ impl Project {
         }
     }
 
+    /// The shape of an object with its rule, fractal and symmetry as they are
+    /// after so many moves.
+    pub fn shape_after(&self, n: usize, moves: usize) -> Cow<'_, Shape> {
+        let base = self.shape_of(n);
+        let mut shape = Cow::Borrowed(base);
+        for s in self.steps(n).take(moves).filter(|s| s.rebuilds()) {
+            let shape = shape.to_mut();
+            if let Some(p) = &s.pattern {
+                shape.rule = p.rule;
+            }
+            if let Some(y) = s.symmetry {
+                (shape.fold_mode, shape.fold_count) = (y.fold_mode, y.fold_count);
+            }
+            if let Some(k) = s.fractal {
+                k.checked_sub(1).and_then(|k| base.fractals.get(k)).cloned().unwrap_or_else(|| Fractal::of(base)).onto(shape);
+            }
+        }
+        shape
+    }
+
+    /// After which moves the copies of an object are made in another way, with 0
+    /// for the start.
+    pub fn stages(&self, n: usize) -> Vec<usize> {
+        std::iter::once(0).chain(self.steps(n).enumerate().filter(|(_, s)| s.rebuilds()).map(|(i, _)| i + 1)).collect()
+    }
+
+    /// How the copies of an object are made in this state, the newest way last.
+    pub fn builds(&self, n: usize, tr: &Transform) -> Vec<Build<'_>> {
+        let w = tr.works(self.shape_of(n));
+        let build = |stage: usize, size: f32| {
+            let mut shape = self.shape_after(n, stage);
+            if w.bend != Bend::of(&shape, w.bend.strength) {
+                w.bend.onto(shape.to_mut());
+            }
+            let old = w.pattern_was.filter(|_| stage != w.build);
+            let last = |what: fn(&Transform) -> bool, salt: usize| self.steps(n).take(stage).enumerate().filter(|(_, s)| what(s)).last().map_or(0, |(i, _)| crate::ifs::number(i as u64 + 1, salt));
+            let marks = [last(|s| s.pattern.is_some(), 11), last(|s| s.symmetry.is_some(), 12), last(|s| s.fractal.is_some(), 13)];
+            Build { shape, tr: old.map_or(*tr, |p| p.onto(tr)), stage, size, marks }
+        };
+        // Each goes slowly while the other is small.
+        let t = w.built;
+        [(w.build_was, 1.0 - t * t), (w.build, 1.0 - (1.0 - t) * (1.0 - t))].into_iter().filter(|(_, size)| *size > crate::ifs::Part::SPECK).map(|(stage, size)| build(stage, size)).collect()
+    }
+
+    /// An object as it is made in this state, to keep it so. Of two ways the one
+    /// that shows more.
+    pub(crate) fn as_built(&self, n: usize, tr: &Transform) -> (Shape, Transform) {
+        let w = tr.works(self.shape_of(n));
+        let all = self.builds(n, tr);
+        let Build { shape, tr, .. } = all.into_iter().reduce(|a, b| if a.size > b.size { a } else { b }).expect("there is always one");
+        let now = Works { fixed: true, tail: Tail::default(), build: 0, build_was: 0, built: 1.0, pattern_was: None, ..w };
+        (shape.into_owned(), Transform { now: Some(now), ..tr })
+    }
+
+    /// The fractal of an object from a move on.
+    pub fn set_fractal(&mut self, n: usize, index: usize, fractal: Fractal) {
+        self.shape_mut(n).fractals.push(fractal);
+        self.step_mut(n, index).fractal = Some(self.shape_of(n).fractals.len());
+        self.tidy_fractals(n);
+    }
+
+    /// The same as [`Self::tidy_paths`] for fractals.
+    pub(crate) fn tidy_fractals(&mut self, n: usize) {
+        if self.shape_of(n).fractals.is_empty() && self.steps(n).all(|s| s.fractal.is_none_or(|k| k == 0)) {
+            return;
+        }
+        let old = std::mem::take(&mut self.shape_mut(n).fractals);
+        let mut kept = vec![];
+        for i in 0..self.keyframes.items.len() {
+            let step = self.step_mut(n, i);
+            if let Some(k) = step.fractal.filter(|k| *k > 0) {
+                step.fractal = old.get(k - 1).map(|f| {
+                    kept.push(f.clone());
+                    kept.len()
+                });
+            }
+        }
+        self.shape_mut(n).fractals = kept;
+    }
+
     /// Keep one path for every move that has one, in their order.
     pub(crate) fn tidy_paths(&mut self, n: usize) {
         if self.shape_of(n).paths.is_empty() && self.steps(n).all(|s| s.path.is_none_or(|k| k == 0)) {
@@ -428,6 +563,100 @@ mod tests {
         assert_eq!(s(15.0).look, Look::Plain);
         assert!(s(14.9).clear < 0.03 && s(15.1).clear < 0.03 && s(19.9).clear > 0.8);
         assert!(p.shines());
+    }
+
+    fn sizes(p: &Project, frame: f32) -> Vec<f32> {
+        let b = build(p, &pose_between(p, frame), &vec![12; p.objects.len() + 1]);
+        b.list.iter().map(|i| glam::Vec3::from_slice(&i.rows[0][..3]).length()).collect()
+    }
+
+    #[test]
+    fn a_new_pattern_grows_while_the_old_one_goes() {
+        let mut p = still(3);
+        p.transform = Transform { iterations: 4.0, add_x: 2.0, ..Transform::default() };
+        let ring = Pattern { rotate_z: 60.0, add_y: 3.0, iterations: 6.0, ..Pattern::default() };
+        p.keyframes.items[1].config.transform.pattern = Some(ring);
+        p.sanitize();
+        let whole = sizes(&p, 0.0)[0];
+        let all = |f: f32| (sizes(&p, f).len(), sizes(&p, f).iter().all(|s| (s - whole).abs() < whole * 1e-3));
+        assert_eq!((all(5.0), all(10.0)), ((4, true), (4, true)));
+        // Only the first copy stays in its place.
+        let half = sizes(&p, 15.0);
+        assert_eq!((half.len(), half.iter().filter(|s| (*s - whole).abs() < whole * 1e-3).count()), (9, 1), "{half:?}");
+        assert!(half.iter().all(|s| *s > whole * 0.5 && *s <= whole * 1.001));
+        assert_eq!((all(20.0), all(29.0)), ((6, true), (6, true)));
+        // Nothing jumps on the way.
+        let sum = |f: f32| sizes(&p, f).iter().sum::<f32>();
+        assert!((10..20).all(|f| (sum(f as f32 + 1.0) - sum(f as f32)).abs() < whole * 1.5));
+        // At once is at once, and later moves start from the new one.
+        p.keyframes.items[1].config.transform.change = Change::Cut;
+        p.keyframes.items[2].config.transform.iterations = 2.0;
+        assert_eq!((sizes(&p, 10.0).len(), sizes(&p, 11.0).len(), sizes(&p, 29.0).len()), (4, 6, 8));
+        assert_eq!(state_before(&p, 3).transform.iterations, 8.0);
+    }
+
+    #[test]
+    fn fractals_and_symmetry_change_in_any_order() {
+        let mut p = still(4);
+        p.add_object(Object { parent: Some(0), ..Object::default() });
+        p.objects[0].transform.iterations = 1.0;
+        let sponge = Fractal { structure: StructureKind::Menger, structure_depth: 1, ..Fractal::default() };
+        p.set_fractal(0, 0, sponge.clone());
+        p.step_mut(0, 1).symmetry = Some(Symmetry { fold_mode: FoldMode::PolyFold, fold_count: 3 });
+        p.step_mut(0, 2).fractal = Some(0);
+        p.step_mut(0, 3).symmetry = Some(Symmetry { fold_mode: FoldMode::None, fold_count: 3 });
+        p.sanitize();
+        let count = |f: f32| sizes(&p, f).len();
+        let (one, many) = (count(0.0), count(10.0));
+        // One on every side of each cube.
+        assert_eq!((one, many), (7, 140));
+        assert_eq!((count(20.0), count(30.0), count(39.0)), (420, 21, 7));
+        // What grows on it is on both.
+        assert!(count(5.0) > many && count(5.0) <= many + one);
+        // Saved and loaded it is the same, and unused ones are let go.
+        let again = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!((again.shape_after(0, 1).structure, &again.shape.fractals), (StructureKind::Menger, &vec![sponge]));
+        p.step_mut(0, 0).fractal = None;
+        p.sanitize();
+        assert!(p.shape.fractals.is_empty());
+        // Held still, it stays as it is at that moment.
+        let mut held = again.clone();
+        held.hold(&pose_between(&again, 10.0));
+        assert_eq!(sizes(&held, 0.0).len(), many);
+    }
+
+    #[test]
+    fn a_wave_changes_copies_one_after_another() {
+        let mut p = still(2);
+        p.transform = Transform { iterations: 8.0, add_x: 2.0, ..Transform::default() };
+        p.shape.wave = Wave { order: WaveOrder::Outward, ..Wave::default() };
+        p.add_object(Object { parent: Some(0), ..Object::default() });
+        p.objects[0].transform.iterations = 1.0;
+        p.keyframes.items[1].config.transform.pattern = Some(Pattern { add_z: 2.0, iterations: 12.0, ..Pattern::default() });
+        p.sanitize();
+        for f in 0..=19 {
+            let b = build(&p, &pose_between(&p, f as f32), &[12, 12]);
+            assert!(!b.limited && b.list.len() >= 8 * 7, "{f}: {}", b.list.len());
+        }
+        assert_eq!((sizes(&p, 10.0).len(), sizes(&p, 19.0).len()), (8 * 7, 12 * 7));
+    }
+
+    #[test]
+    fn a_warp_straightens_out_before_another() {
+        let mut p = still(3);
+        p.shape.warp = Warp::Twist;
+        p.transform.warp = 2.0;
+        p.keyframes.items[1].config.transform.bend = Some(Bend { warp: Warp::Flow, strength: 1.0, ..Bend::of(&p.shape, 1.0) });
+        p.keyframes.items[2].config.transform.warp = 0.5;
+        p.sanitize();
+        let at = |f: f32| {
+            let t = pose_between(&p, f).transform;
+            let b = t.works(&p.shape).bend;
+            assert_eq!(t.warp, b.strength);
+            (b.warp, b.strength)
+        };
+        assert_eq!((at(10.0), at(12.5), at(17.5), at(20.0)), ((Warp::Twist, 2.0), (Warp::Twist, 1.0), (Warp::Flow, 0.5), (Warp::Flow, 1.0)));
+        assert_eq!(at(29.0), (Warp::Flow, 1.5));
     }
 
     #[test]

@@ -210,11 +210,15 @@ pub fn tile(ui: &mut Ui, size: Vec2, label: &str, selected: bool, paint: impl Fn
         let caption = 17.0;
         let picture = Rect::from_min_max(rect.min + vec2(2.0, 2.0), rect.max - vec2(2.0, caption));
         paint(&p, picture, r.hovered());
+        // A long name gets smaller letters.
+        let font = if label.len() > 14 { 9.5 } else { 11.0 };
+        let wide = p.layout_no_wrap(label.to_owned(), FontId::proportional(font), Color32::WHITE).size().x;
+        let font = font * ((rect.width() - 4.0) / wide.max(1.0)).min(1.0);
         p.text(
             pos2(rect.center().x, rect.max.y - caption * 0.5),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(if label.len() > 14 { 9.5 } else { 11.0 }),
+            FontId::proportional(font),
             if selected { look().strong } else { look().dim },
         );
         let stroke = if selected { Stroke::new(2.0, look().accent) } else { Stroke::new(1.0, look().line) };

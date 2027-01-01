@@ -37,6 +37,7 @@ fn equation_note(kind: StructureKind) -> &'static str {
 impl App {
     /// A gallery tile showing `make`'s scene, live.
     pub(super) fn scene_tile(&mut self, ui: &mut Ui, size: Vec2, key: &str, label: &str, selected: bool, sig: u64, about: &str, make: impl FnOnce() -> Project) -> bool {
+        let key = &if self.in_move { format!("move {key}") } else { key.to_owned() };
         let App { thumbs, state, .. } = self;
         let ctx = ui.ctx().clone();
         let r = tile(ui, size, label, selected, |p, rect, hovered| {
@@ -225,7 +226,15 @@ impl App {
         ui.checkbox(&mut s.smooth, "Smooth shading");
     }
 
-    fn pattern_tab(&mut self, ui: &mut Ui) {
+    /// What was picked in a tab shows at the start, unless it is for a move.
+    fn from_start(&mut self) {
+        if !self.in_move {
+            self.select(None);
+            self.refit = true;
+        }
+    }
+
+    pub(super) fn pattern_tab(&mut self, ui: &mut Ui) {
         let subject = self.subject();
         let sig = signature(&(&subject.shape, &subject.material));
         grid(ui, THIRD, PICTURE, presets::PATTERNS.len(), |ui, size, i| {
@@ -248,8 +257,7 @@ impl App {
             let selected = applied.transform == self.project.transform && applied.shape.rule == self.project.shape.rule;
             if self.scene_tile(ui, size, &format!("pattern{i}"), preset.name, selected, sig, preset.about, make) {
                 (preset.apply)(&mut self.project);
-                self.select(None);
-                self.refit = true;
+                self.from_start();
             }
         });
 
@@ -265,13 +273,17 @@ impl App {
                 ui.selectable_value(&mut self.project.shape.rule, *rule, rule.label()).on_hover_text(help);
             }
         });
+        if self.in_move {
+            return;
+        }
+        self.changes_later(ui, |s| s.pattern.is_some());
         ui.checkbox(&mut self.project.animation.smooth_iterations, "Grow new copies smoothly")
             .on_hover_text("When the number of copies is animated, scale each new one in instead of popping");
         ui.add_space(4.0);
         note(ui, "Drag the handles in the 3D view to shape your own pattern, or use the exact values on the right.");
     }
 
-    fn fractal_tab(&mut self, ui: &mut Ui) {
+    pub(super) fn fractal_tab(&mut self, ui: &mut Ui) {
         let subject = self.subject();
         let sig = signature(&(&subject.shape, &subject.material));
         let kinds = StructureKind::ALL;
@@ -294,9 +306,11 @@ impl App {
             let selected = self.project.shape.structure == kind;
             if self.scene_tile(ui, size, &format!("fractal{i}"), kind.label().trim_end_matches(" Tetrahedron").trim_end_matches(" Attractor").trim_end_matches(" Spheres"), selected, sig, "", make) {
                 let first = self.project.shape.structure == StructureKind::None;
-                self.texted = kind == StructureKind::Writing && !self.project.writes(0);
+                self.texted = !self.in_move && kind == StructureKind::Writing && !self.project.writes(0);
                 self.project.shape.structure = kind;
-                self.project.join();
+                if !self.in_move {
+                    self.project.join();
+                }
                 if kind == StructureKind::Custom && self.project.shape.maps.is_empty() {
                     (presets::MAP_SETS[1].apply)(&mut self.project.shape);
                 }
@@ -306,10 +320,12 @@ impl App {
                 if first && kind != StructureKind::None {
                     self.project.transform.iterations = 1.0;
                 }
-                self.select(None);
-                self.refit = true;
+                self.from_start();
             }
         });
+        if !self.in_move {
+            self.changes_later(ui, |s| s.fractal.is_some());
+        }
         if self.project.shape.structure == StructureKind::None {
             note(ui, "Pick a fractal to replace the base shape with a branching arrangement of itself.");
             return;
@@ -319,14 +335,18 @@ impl App {
             self.project.shape.structure_depth = depth as i32;
         }
         let t = &mut self.project.transform;
-        if self.project.shape.structure == StructureKind::Julia {
+        if self.in_move {
+            // What moves turn and spread is below, under the change to each copy.
+        } else if self.project.shape.structure == StructureKind::Julia {
             slider(ui, "Layers", &mut t.twist, -30.0..=30.0, 0.0, "°", "Change the constant from one copy to the next. Stack copies upwards with a pattern to build a solid from slices.");
         } else if !crate::equations::is_equation(self.project.shape.structure) {
             slider(ui, "Twist", &mut t.twist, -180.0..=180.0, 0.0, "°", "Turn every branch. Can be animated.");
         }
-        slider(ui, "Spread", &mut t.spread, 0.0..=3.0, 1.0, "", "Pull branches apart. Can be animated.");
+        if !self.in_move {
+            slider(ui, "Spread", &mut t.spread, 0.0..=3.0, 1.0, "", "Pull branches apart. Can be animated.");
+        }
         let kind = self.project.shape.structure;
-        if crate::equations::morphs(kind) {
+        if crate::equations::morphs(kind) && !self.in_move {
             slider(ui, "Morph", &mut self.project.transform.morph, -360.0..=360.0, 0.0, "°", "Carries the equation through its shapes. Animate it on the timeline: 360° loops.");
         }
         if crate::equations::is_equation(kind) {
@@ -354,7 +374,7 @@ impl App {
                 if ui.button(preset.name).on_hover_text(preset.about).clicked() {
                     (preset.apply)(&mut self.project.shape);
                     self.map = 0;
-                    self.refit = true;
+                    self.refit = !self.in_move;
                 }
             }
         });
@@ -381,10 +401,12 @@ impl App {
             xyz(ui, "Turn", [x, y, z], 0.5, -3600.0..=3600.0, "°", "How this branch is turned");
             slider(ui, "Scale", &mut m.scale, 0.05..=1.0, 0.5, "", "Size compared with its parent");
         }
-        note(ui, "Drag the numbered branches in the 3D view.");
+        if !self.in_move {
+            note(ui, "Drag the numbered branches in the 3D view.");
+        }
     }
 
-    fn symmetry_tab(&mut self, ui: &mut Ui) {
+    pub(super) fn symmetry_tab(&mut self, ui: &mut Ui) {
         let subject = self.subject();
         let sig = signature(&(&subject.shape, &subject.material, &subject.transform));
         grid(ui, THIRD, PICTURE, FoldMode::ALL.len(), |ui, size, i| {
@@ -415,6 +437,9 @@ impl App {
                 self.project.shape.fold_count = n as i32;
             }
         }
+        if !self.in_move {
+            self.changes_later(ui, |s| s.symmetry.is_some());
+        }
         let t = &self.project.transform;
         if self.project.shape.fold_mode != FoldMode::None && t.add_x.abs() + t.add_y.abs() + t.add_z.abs() < 0.05 {
             note(ui, "Everything is centred, so the copies overlap. Drag the Move handle in the 3D view to open them up.");
@@ -428,7 +453,7 @@ impl App {
             for (name, c) in presets::JULIA_CONSTANTS {
                 if ui.selectable_label(self.project.shape.julia_c == *c, *name).clicked() {
                     self.project.shape.julia_c = *c;
-                    self.refit = true;
+                    self.refit = !self.in_move;
                 }
             }
         });
@@ -438,7 +463,7 @@ impl App {
         slider(ui, "Third axis", j, -1.0..=1.0, 0.0, "", "Lifts the set out of the plane, into quaternions");
     }
 
-    fn warp_tab(&mut self, ui: &mut Ui) {
+    pub(super) fn warp_tab(&mut self, ui: &mut Ui) {
         grid(ui, THIRD, PICTURE, Warp::ALL.len(), |ui, size, i| {
             let warp = Warp::ALL[i];
             let make = || {
@@ -460,20 +485,24 @@ impl App {
                 miniature(p)
             };
             if self.scene_tile(ui, size, &format!("warp{i}"), warp.label(), self.project.shape.warp == warp, 0, WARP_HELP[i], make) {
-                if warp != Warp::None && self.project.transform.warp == 0.0 {
+                if warp != Warp::None && (self.project.transform.warp == 0.0 || self.in_move) {
                     self.project.transform.warp = 1.0;
                 }
                 self.project.shape.warp = warp;
-                self.select(None);
-                self.refit = true;
+                self.from_start();
             }
         });
+        if !self.in_move {
+            self.changes_later(ui, |s| s.bend.is_some());
+        }
         if self.project.shape.warp == Warp::None {
             note(ui, "Moves, turns and scales keep straight lines straight. Pick a warp to curve the space your copies live in.");
             return;
         }
         slider(ui, "Strength", &mut self.project.transform.warp, -3.0..=3.0, 1.0, "", "How strongly space is bent. Can be animated.");
-        slider(ui, "Phase", &mut self.project.transform.morph, -360.0..=360.0, 0.0, "°", "Moves the bend along. Can be animated: 360° loops.");
+        if !self.in_move {
+            slider(ui, "Phase", &mut self.project.transform.morph, -360.0..=360.0, 0.0, "°", "Moves the bend along. Can be animated: 360° loops.");
+        }
         slider(ui, "Reach", &mut self.project.shape.warp_radius, 0.5..=20.0, 3.0, "", "Distance over which it bends");
         ui.checkbox(&mut self.project.shape.warp_each, "Bend at every step")
             .on_hover_text("Each copy is bent again on the way to the next, so the curve itself is iterated");

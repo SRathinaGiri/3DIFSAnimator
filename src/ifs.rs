@@ -3,7 +3,7 @@
 //! A finished form is `fold * step^i * structure` applied to one base mesh, so
 //! only the matrices are ever recomputed; the GPU repeats the mesh.
 
-use crate::effects::Works;
+use crate::effects::{Build, Works};
 use crate::equations;
 use crate::letters::{self, Crowd, Words};
 use crate::magnet;
@@ -523,8 +523,11 @@ pub fn half_of_copy(s: &Shape) -> Vec3 {
     vec3(s.size_x * 0.85, s.size_y * s.text.thick, s.size_z) * 0.5
 }
 
-/// Everything one object repeats, before it is placed in the scene.
-struct Form {
+/// Everything one object repeats in one way, before it is placed in the scene.
+struct Form<'a> {
+    of: Build<'a>,
+    /// Whether copies were left out as there are too many.
+    trimmed: bool,
     /// Copies of an equation structure, instead of maps.
     cloud: Option<Arc<equations::Cloud>>,
     /// Pieces that write a text, which `cloud` then shows at one moment.
@@ -537,9 +540,9 @@ struct Form {
     iterations: usize,
 }
 
-impl Form {
-    fn new(p: &Project, n: usize, tr: &Transform) -> Self {
-        let shape = p.shape_of(n);
+impl<'a> Form<'a> {
+    fn new(p: &'a Project, n: usize, of: Build<'a>) -> Self {
+        let (shape, tr) = (&*of.shape, &of.tr);
         let half = half_size(shape);
         let maps: Vec<Affine3A> =
             structure_maps(shape.structure, &shape.maps).iter().map(|m| map_affine(m, half, tr.twist, tr.spread)).collect();
@@ -552,14 +555,16 @@ impl Form {
             depth: if maps.is_empty() && !equations::is_equation(shape.structure) { 0 } else { shape.structure_depth.max(1) as u32 },
             iterations: (tr.iterations.clamp(1.0, MAX_ITERATIONS as f32) - 1e-4).ceil().max(1.0) as usize,
             maps,
+            trimmed: false,
+            of,
         };
-        made.fill(p, n, tr);
+        made.fill(p, n);
         made
     }
 
     /// Work out the copies of an equation or a text for the current depth.
-    fn fill(&mut self, p: &Project, n: usize, tr: &Transform) {
-        let shape = p.shape_of(n);
+    fn fill(&mut self, p: &Project, n: usize) {
+        let (shape, tr) = (&*self.of.shape, &self.of.tr);
         if shape.structure == StructureKind::Writing {
             let mut texts: Vec<Words> = p.forms_of(n).iter().map(|s| s.says).collect();
             if texts.iter().all(|t| *t == texts[0]) {
@@ -591,33 +596,23 @@ impl Form {
     }
 
     /// Give up depth first, then iterations.
-    fn trim(&mut self, budget: usize, p: &Project, n: usize, tr: &Transform) -> bool {
+    fn trim(&mut self, budget: usize, p: &Project, n: usize) {
         let before = self.iterations;
         while self.depth > 1 && self.count() > budget {
             self.depth -= 1;
-            self.fill(p, n, tr);
+            self.fill(p, n);
         }
         if self.count() > budget {
             self.iterations = (budget / self.per_iteration()).max(1);
         }
-        self.iterations != before
+        self.trimmed = self.iterations != before;
     }
 
-    /// As a limit for other moments: only a trimmed number of copies counts.
-    fn at_most(mut self, trimmed: bool) -> Self {
-        if !trimmed {
-            self.iterations = MAX_ITERATIONS as usize;
-        }
-        self
-    }
-
-    /// Transform, colour position and growth of every copy, iteration by iteration.
-    fn copies(&self, shape: &Shape, tr: &Transform, source: ColorSource) -> Vec<Part> {
-        self.copies_of(shape, tr, source, &Run::default(), &|_| true)
-    }
-
-    /// The same for the copies whose place in the running order is wanted.
-    fn copies_of(&self, shape: &Shape, tr: &Transform, source: ColorSource, run: &Run, wanted: &dyn Fn(f32) -> bool) -> Vec<Part> {
+    /// Transform, colour position and growth of every copy whose place in the
+    /// running order is wanted, iteration by iteration.
+    fn copies_of(&self, source: ColorSource, run: &Run, wanted: &dyn Fn(f32) -> bool) -> Vec<Part> {
+        let (shape, tr) = (&*self.of.shape, &self.of.tr);
+        let [goes_on, repeats, always] = self.of.marks;
         let spread_out = |cloud: &equations::Cloud| -> Vec<(Affine3A, f32)> {
             let half = match shape.structure {
                 k if equations::moves(k) => Vec3::splat(half_size(shape).max_element()),
@@ -705,7 +700,7 @@ impl Form {
                             Through::Branches => tag * run.length,
                             Through::Folds => f as f32,
                             Through::Letters => l as f32,
-                        };
+                        } * run.stretch;
                         if !wanted(order) {
                             continue;
                         }
@@ -725,6 +720,7 @@ impl Form {
                             _ => i as f32 / (iter_f - 1.0).max(1e-3),
                         };
                         let id = (i as u64) << 40 | (f as u64) << 32 | (b_i as u64) << 9 | if turns { 0 } else { l as u64 };
+                        let id = id ^ always ^ if i > 0 { goes_on } else { 0 } ^ if f > 0 { repeats } else { 0 };
                         out.push(Part { at, t, grown, id, kin: 0, order, form: tr.form, apart: Apart::of(tr), letter: l as u32, faded: 0.0, there: 1.0 });
                     }
                 }
@@ -742,6 +738,104 @@ impl Form {
         }
         out.truncate(most.max(MIN_LAYERED));
         out
+    }
+}
+
+/// All ways in which the copies of an object are made at one moment: two while
+/// a move changes that, or else one.
+struct Forms<'a> {
+    all: Vec<Form<'a>>,
+    /// What they had to keep to, if that was not enough.
+    budget: Option<usize>,
+}
+
+impl<'a> Forms<'a> {
+    fn new(p: &'a Project, n: usize, tr: &Transform) -> Self {
+        Self { all: p.builds(n, tr).into_iter().map(|b| Form::new(p, n, b)).collect(), budget: None }
+    }
+
+    /// How many copies an object asks for.
+    fn asked(p: &'a Project, pose: &Pose, n: usize) -> usize {
+        let mut tr = *pose.of(n);
+        let mut works = tr.works(p.shape_of(n));
+        // In a wave some have changed over and others have not.
+        if works.build != works.build_was && waves_now(p, pose, n) && crate::timeline::segment_at(p, pose.frame.max(0.0) as u32) <= works.build {
+            works.built = 0.5;
+            tr.now = Some(works);
+        }
+        Self::new(p, n, &tr).count()
+    }
+
+    fn count(&self) -> usize {
+        self.all.iter().fold(0, |sum, f| sum.saturating_add(f.count()))
+    }
+
+    fn trim(&mut self, budget: usize, p: &Project, n: usize) {
+        if let [one] = &mut self.all[..] {
+            one.trim(budget, p, n);
+        } else {
+            let asked: Vec<usize> = self.all.iter().map(Form::count).collect();
+            let share = shares(&asked, &vec![budget; asked.len()]);
+            self.all.iter_mut().zip(share).for_each(|(f, share)| f.trim(share.max(1), p, n));
+        }
+        self.budget = Some(budget);
+    }
+
+    /// As a limit for other moments: only a trimmed number of copies counts.
+    fn at_most(mut self) -> Self {
+        self.all.iter_mut().filter(|f| !f.trimmed).for_each(|f| f.iterations = MAX_ITERATIONS as usize);
+        self
+    }
+
+    /// Keep to the limit of another moment.
+    fn hold_to(&mut self, limit: &Forms, p: &Project, n: usize) {
+        for own in &mut self.all {
+            let Some(form) = limit.all.iter().find(|f| f.of.stage == own.of.stage) else {
+                if let Some(budget) = limit.budget {
+                    own.trim(budget, p, n);
+                }
+                continue;
+            };
+            if own.depth != form.depth {
+                own.depth = form.depth;
+                if form.crowd.is_some() { own.fill(p, n) } else { own.cloud.clone_from(&form.cloud) }
+            }
+            own.iterations = own.iterations.min(form.iterations);
+        }
+    }
+
+    /// Every copy whose place in the running order is wanted.
+    fn copies(&self, source: ColorSource, runs: &Runs, wanted: &dyn Fn(f32) -> bool) -> Vec<Part> {
+        let made = |f: &Form| f.copies_of(source, &runs.at(f.of.stage), wanted);
+        let [old, new] = &self.all[..] else {
+            return self.all.last().map_or(vec![], |f| {
+                let mut all = made(f);
+                if f.of.size < 1.0 {
+                    all.iter_mut().for_each(|c| c.shrink(f.of.size));
+                }
+                all
+            });
+        };
+        // What is in the same place before and after just stays there.
+        let place = |c: &Part| [c.at.translation, c.at.matrix3.x_axis, c.at.matrix3.z_axis].map(|v| (v * 4096.0).round().as_ivec3().to_array());
+        let (before, mut after) = (made(old), made(new));
+        let mut there: std::collections::HashMap<_, usize> = before.iter().enumerate().map(|(i, c)| (place(c), i)).collect();
+        let mut stays = vec![false; before.len()];
+        for c in &mut after {
+            match there.remove(&place(c)) {
+                Some(i) => {
+                    stays[i] = true;
+                    c.t = before[i].t + (c.t - before[i].t) * new.of.size;
+                }
+                None => c.shrink(new.of.size),
+            }
+        }
+        let goes = before.into_iter().zip(stays).filter(|(_, stays)| !stays);
+        after.extend(goes.map(|(mut c, _)| {
+            c.shrink(old.of.size);
+            c
+        }));
+        after
     }
 }
 
@@ -770,7 +864,13 @@ pub(crate) struct Part {
 
 impl Part {
     /// The smallest a missing copy gets, as others may still count on it.
-    const SPECK: f32 = 1e-4;
+    pub(crate) const SPECK: f32 = 1e-4;
+
+    fn shrink(&mut self, size: f32) {
+        let size = size.max(Self::SPECK);
+        self.at.matrix3 *= size;
+        self.there *= size;
+    }
 
     /// Fade with its object and wait for its turn to come or go, where `last`
     /// is the place of the last copy.
@@ -866,9 +966,10 @@ fn carried(p: &Project, pose: &Pose, n: usize) -> f32 {
 /// Size of the first copy of an object.
 fn first_size(p: &Project, pose: &Pose, n: usize) -> f32 {
     let tr = pose.of(n);
-    let mut form = Form::new(p, n, tr);
-    form.iterations = 1;
-    let own = form.copies(p.shape_of(n), tr, ColorSource::Iteration).first().map_or(1.0, |c| size_of(&c.at));
+    let mut forms = Forms::new(p, n, tr);
+    forms.all.drain(..forms.all.len() - 1);
+    (forms.all[0].iterations, forms.all[0].of.size) = (1, 1.0);
+    let own = forms.copies(ColorSource::Iteration, &Runs::default(), &|_| true).first().map_or(1.0, |c| size_of(&c.at));
     let spot = n.checked_sub(1).map_or(1.0, |i| p.objects[i].size);
     own * spot * p.parent_of(n).map_or(1.0, |a| first_size(p, pose, a))
 }
@@ -903,32 +1004,33 @@ enum Through {
     Letters,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Run {
     through: Through,
     /// The place of the last one.
     length: f32,
+    /// All ways in which an object is made take equally long.
+    stretch: f32,
 }
 
-impl Run {
-    /// The same all through the animation, so that no copy changes its place.
+/// That of every way in which an object is made, by [`Build::stage`].
+#[derive(Default)]
+struct Runs {
+    all: Vec<(usize, Run)>,
+    /// The place of the last copy in any of them.
+    length: f32,
+}
+
+impl Runs {
     fn of(p: &Project, n: usize) -> Self {
-        let most = states(p).map(|s| s.of(n).iterations).fold(1.0, f32::max).min(MAX_ITERATIONS as f32);
-        let s = p.shape_of(n);
-        let maps = structure_maps(s.structure, &s.maps).len();
-        let folds = fold_matrices(s.fold_mode, s.fold_count).len();
-        let letters = Cast::of(p, n).count();
-        if letters > 1 && most <= 1.0 && s.structure == StructureKind::None {
-            Self { through: Through::Letters, length: letters as f32 - 1.0 }
-        } else if most > 1.0 {
-            Self { through: Through::Copies, length: most.ceil() - 1.0 }
-        } else if equations::is_equation(s.structure) {
-            Self { through: Through::Branches, length: 24.0 }
-        } else if maps > 0 {
-            Self { through: Through::Branches, length: if keeps_levels(s) { s.structure_depth.max(1) as f32 } else { maps.max(2) as f32 - 1.0 } }
-        } else {
-            Self { through: Through::Folds, length: folds as f32 - 1.0 }
-        }
+        let mut all: Vec<(usize, Run)> = p.stages(n).into_iter().map(|stage| (stage, Run::of(p, n, stage))).collect();
+        let length = all.iter().map(|r| r.1.length).fold(0.0, f32::max);
+        all.iter_mut().filter(|r| r.1.length > 0.0).for_each(|(_, r)| r.stretch = length / r.length);
+        Self { all, length }
+    }
+
+    fn at(&self, stage: usize) -> Run {
+        self.all.iter().find(|r| r.0 == stage).map_or(Run { through: Through::Copies, length: 0.0, stretch: 1.0 }, |r| r.1)
     }
 
     /// The place of the last copy when counting on from the parent's.
@@ -937,21 +1039,46 @@ impl Run {
     }
 }
 
+impl Run {
+    /// The same all through the animation, so that no copy changes its place.
+    fn of(p: &Project, n: usize, stage: usize) -> Self {
+        let first = stage.checked_sub(1).and_then(|i| p.step_of(n, i).pattern).map_or(1.0, |q| q.iterations);
+        let most = states(p).map(|s| *s.of(n)).filter(|t| t.works(p.shape_of(n)).build == stage).map(|t| t.iterations).fold(first, f32::max).min(MAX_ITERATIONS as f32);
+        let s = &*p.shape_after(n, stage);
+        let stretch = 1.0;
+        let maps = structure_maps(s.structure, &s.maps).len();
+        let folds = fold_matrices(s.fold_mode, s.fold_count).len();
+        let letters = Cast::of(p, n).count();
+        if letters > 1 && most <= 1.0 && s.structure == StructureKind::None {
+            Self { through: Through::Letters, length: letters as f32 - 1.0, stretch }
+        } else if most > 1.0 {
+            Self { through: Through::Copies, length: most.ceil() - 1.0, stretch }
+        } else if equations::is_equation(s.structure) {
+            Self { through: Through::Branches, length: 24.0, stretch }
+        } else if maps > 0 {
+            Self { through: Through::Branches, length: if keeps_levels(s) { s.structure_depth.max(1) as f32 } else { maps.max(2) as f32 - 1.0 }, stretch }
+        } else {
+            Self { through: Through::Folds, length: folds as f32 - 1.0, stretch }
+        }
+    }
+}
+
 /// Whether an object has copies that could move one after another.
 pub fn has_order(p: &Project, n: usize) -> bool {
-    Run::total(p, n) > 0.0
+    Runs::total(p, n) > 0.0
 }
 
 /// The copies of a wave, each in the state of its own time. A wave runs on
 /// from the copies of a parent into those of the child. `form` holds the limits
 /// on depth and copies, `kept` the spots there is room for.
-fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, source: ColorSource, kept: Option<&HashSet<u64>>) -> Vec<Part> {
+fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], forms: &Forms, source: ColorSource, kept: Option<&HashSet<u64>>) -> Vec<Part> {
     /// Moments looked at; longer orders share them.
     const MOMENTS: f32 = 256.0;
     let shape = p.shape_of(n);
     let works = pose.of(n).works(shape);
-    let run = Run::of(p, n);
-    let total = Run::total(p, n);
+    let runs = Runs::of(p, n);
+    let total = Runs::total(p, n);
+    let costly = forms.all.iter().any(|f| f.cloud.is_some() && f.crowd.is_none());
     let last = total.ceil().clamp(1.0, MOMENTS);
     let bucket = |order: f32| if total > 0.0 { (order / total * last).round().clamp(0.0, last) as usize } else { 0 };
     let has_parent = p.parent_of(n).is_some();
@@ -984,20 +1111,16 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
             if presence < 1e-3 {
                 return vec![];
             }
-            if form.cloud.is_some() && form.crowd.is_none() {
+            if costly {
                 // Too costly to work out for every moment.
                 let now = *pose.of(n);
                 let t = then.of_mut(n);
                 (t.twist, t.morph) = (now.twist, now.morph);
             }
             let tr = *then.of(n);
-            let mut own = Form::new(p, n, &tr);
-            if own.depth != form.depth {
-                own.depth = form.depth;
-                if form.crowd.is_some() { own.fill(p, n, &tr) } else { own.cloud.clone_from(&form.cloud) }
-            }
-            own.iterations = own.iterations.min(form.iterations);
-            let copies = own.copies_of(shape, &tr, source, &run, &|order| starts.iter().any(|s| bucket(s + order) == b));
+            let mut own = Forms::new(p, n, &tr);
+            own.hold_to(forms, p, n);
+            let copies = own.copies(source, &runs, &|order| starts.iter().any(|s| bucket(s + order) == b));
             if copies.is_empty() {
                 return vec![];
             }
@@ -1015,7 +1138,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
                 let k = places.get(k / sides).map_or(0, |i| i * sides) + k % sides;
                 let at = Affine3A { matrix3: s.at.matrix3 * presence, ..s.at };
                 for c in copies.iter().filter(|c| bucket(s.order + c.order) == b) {
-                    out.push((k, Part { at: at * c.at, t: c.t, grown: c.grown * s.grown, id: c.id, kin: s.id, order: s.order + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(s.apart), faded: s.faded, there: s.there }.passing(&tr.passing, total)));
+                    out.push((k, Part { at: at * c.at, t: c.t, grown: c.grown * s.grown, id: c.id, kin: s.id, order: s.order + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(s.apart), faded: s.faded, there: s.there * c.there }.passing(&tr.passing, total)));
                 }
             }
             out
@@ -1110,17 +1233,17 @@ pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
     }
     let mut spots = spots(p, pose, n, &above, None);
     spots.truncate(MAX_INSTANCES);
-    let (shape, tr) = (p.shape_of(n), pose.of(n));
-    let mut form = Form::new(p, n, tr);
-    let trimmed = form.trim((MAX_INSTANCES / spots.len().max(1)).max(1), p, n, tr);
+    let tr = pose.of(n);
+    let mut forms = Forms::new(p, n, tr);
+    forms.trim((MAX_INSTANCES / spots.len().max(1)).max(1), p, n);
     if waves {
-        return waving(p, pose, n, &above, &form.at_most(trimmed), ColorSource::Iteration, None);
+        return waving(p, pose, n, &above, &forms.at_most(), ColorSource::Iteration, None);
     }
-    let copies = form.copies_of(shape, tr, ColorSource::Iteration, &Run::of(p, n), &|_| true);
-    let last = Run::total(p, n);
+    let copies = forms.copies(ColorSource::Iteration, &Runs::of(p, n), &|_| true);
+    let last = Runs::total(p, n);
     let one = |s: &Spot| {
         let (at, grown, id, from, apart, faded, there) = (Affine3A { matrix3: s.at.matrix3 * presence, ..s.at }, s.grown, s.id, s.order, s.apart, s.faded, s.there);
-        copies.iter().map(move |c| Part { at: at * c.at, t: c.t, grown: c.grown * grown, id: number(id, c.id as usize), kin: id, order: from + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(apart), faded, there }.passing(&tr.passing, last)).filter(|c| c.at.is_finite())
+        copies.iter().map(move |c| Part { at: at * c.at, t: c.t, grown: c.grown * grown, id: number(id, c.id as usize), kin: id, order: from + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(apart), faded, there: there * c.there }.passing(&tr.passing, last)).filter(|c| c.at.is_finite())
     };
     spots.par_iter().flat_map_iter(one).collect()
 }
@@ -1130,7 +1253,7 @@ pub(crate) fn copies_count(p: &Project, pose: &Pose, n: usize) -> usize {
     if presence(pose, n) < 1e-3 {
         return 0;
     }
-    let own = Form::new(p, n, pose.of(n)).count();
+    let own = Forms::asked(p, pose, n);
     let Some(above) = p.parent_of(n) else { return own };
     let o = &p.objects[n - 1];
     let on = copies_count(p, &seen(p, pose, n), above);
@@ -1141,7 +1264,7 @@ pub(crate) fn copies_count(p: &Project, pose: &Pose, n: usize) -> usize {
 pub fn requested_copies(p: &Project, pose: &Pose) -> Vec<usize> {
     let mut asked: Vec<usize> = Vec::with_capacity(p.objects.len() + 1);
     for n in 0..=p.objects.len() {
-        let own = Form::new(p, n, pose.of(n)).count();
+        let own = Forms::asked(p, pose, n);
         let places = p.parent_of(n).map_or(1, |parent| {
             let o = &p.objects[n - 1];
             let on = if o.takes_moves { asked[parent] } else { copies_count(p, &seen(p, pose, n), parent) };
@@ -1263,7 +1386,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
     for n in 0..objects {
         let (shape, tr) = (p.shape_of(n), pose.of(n));
         let cast = Cast::of(p, n);
-        let mut form = Form::new(p, n, tr);
+        let mut forms = Forms::new(p, n, tr);
         let mut spots = match p.parent_of(n) {
             None => spots(p, pose, n, &[], None),
             Some(parent) if p.objects[n - 1].takes_moves => spots(p, pose, n, &used(p, n, &placed[parent]), None),
@@ -1279,8 +1402,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         } else if presence != 1.0 {
             spots.iter_mut().for_each(|s| s.at.matrix3 *= presence);
         }
-        let asked = spots.len().saturating_mul(form.count());
-        let mut trimmed = false;
+        let asked = spots.len().saturating_mul(forms.count());
         let mut kept = None;
         if asked > share[n] && share[n] > 0 {
             // Shed the smallest spots and the last copies about equally.
@@ -1293,7 +1415,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
                 spots.truncate(keep);
                 kept = Some(spots.iter().map(|s| s.id).collect::<HashSet<u64>>());
             }
-            trimmed = form.trim((share[n] / keep).max(1), p, n, tr);
+            forms.trim((share[n] / keep).max(1), p, n);
         }
         let sane = |at: &Affine3A| {
             let r = at.matrix3;
@@ -1302,18 +1424,18 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         };
         let all: Vec<Part> = if waves {
             let parent = p.parent_of(n).map_or(vec![], |a| used(p, n, &placed[a]));
-            let mut all = waving(p, pose, n, &parent, &form.at_most(trimmed), m.gradient_source, kept.as_ref());
+            let mut all = waving(p, pose, n, &parent, &forms.at_most(), m.gradient_source, kept.as_ref());
             all.retain(|c| sane(&c.at));
             all
         } else {
-            let copies = form.copies_of(shape, tr, m.gradient_source, &Run::of(p, n), &|_| true);
-            let last = Run::total(p, n);
+            let copies = forms.copies(m.gradient_source, &Runs::of(p, n), &|_| true);
+            let last = Runs::total(p, n);
             spots
             .par_iter()
             .flat_map_iter(|spot| {
                 copies.iter().filter_map(move |c| {
                     let at = spot.at * c.at;
-                    sane(&at).then_some(Part { at, t: c.t, grown: c.grown * spot.grown, id: number(spot.id, c.id as usize), kin: spot.id, order: spot.order + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(spot.apart), faded: spot.faded, there: spot.there }.passing(&tr.passing, last))
+                    sane(&at).then_some(Part { at, t: c.t, grown: c.grown * spot.grown, id: number(spot.id, c.id as usize), kin: spot.id, order: spot.order + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(spot.apart), faded: spot.faded, there: spot.there * c.there }.passing(&tr.passing, last))
                 })
             })
             .collect()

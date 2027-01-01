@@ -1,7 +1,7 @@
 //! Keyframe evaluation: which transform and camera apply at a given frame.
 
 use crate::effects::Works;
-use crate::project::{Beat, Camera, Easing, KeyframeConfig, MAX_ITERATIONS, Passage, Project, Side, Transform};
+use crate::project::{Beat, Pattern, Camera, Easing, KeyframeConfig, MAX_ITERATIONS, Passage, Project, Side, Transform};
 
 /// Fully resolved animated state for one frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,7 +94,12 @@ pub fn state_before(p: &Project, index: usize) -> Pose {
 fn told(p: &Project, mut pose: Pose, moves: usize, linear: f32) -> Pose {
     for n in 0..=p.objects.len() {
         let travel = pose.of(n).travel;
-        pose.of_mut(n).now = Some(Works::after(p, n, moves, linear, pose.frame, travel));
+        let works = Works::after(p, n, moves, linear, pose.frame, travel);
+        let t = pose.of_mut(n);
+        if p.steps(n).any(|s| s.bend.is_some()) {
+            t.warp = works.bend.strength;
+        }
+        t.now = Some(works);
     }
     pose
 }
@@ -306,17 +311,27 @@ fn dance(p: &Project, pose: &mut Pose, frame: f32) {
             continue;
         }
         let t = pose.of_mut(n);
+        let build = t.now.map_or(0, |w| w.build);
+        // While one pattern gives way to another, both dance.
+        let mut old = t.now.and_then(|w| w.pattern_was).map(|p| p.onto(t));
         t.beat = Beat { size: now.of(&d.size).max(-0.99), pulse: now.of(&d.pulse).max(-0.99), jump: now.of(&d.jump) };
         if d.grow.amount != 0.0 {
             // What is there without music, and the rest by how loud it is.
             let part = d.grow.amount.clamp(0.0, 1.0);
-            t.iterations = (t.iterations * (1.0 - part + now.of(&d.grow))).clamp(1.0, MAX_ITERATIONS as f32);
+            for t in std::iter::once(&mut *t).chain(&mut old) {
+                t.iterations = (t.iterations * (1.0 - part + now.of(&d.grow))).clamp(1.0, MAX_ITERATIONS as f32);
+            }
         }
         let open = (1.0 + now.of(&d.open)).max(0.0);
         [&mut t.add_x, &mut t.add_y, &mut t.add_z, &mut t.spread].into_iter().for_each(|v| *v *= open);
         let curl = 20.0 * now.of(&d.curl);
         t.rotate_z += curl;
-        if !crate::equations::is_equation(shape.structure) {
+        if let (Some(mut o), Some(w)) = (old, &mut t.now) {
+            [&mut o.add_x, &mut o.add_y, &mut o.add_z].into_iter().for_each(|v| *v *= open);
+            o.rotate_z += curl;
+            w.pattern_was = w.pattern_was.map(|p| Pattern::of(&o, p.rule));
+        }
+        if !crate::equations::is_equation(p.shape_after(n, build).structure) {
             t.twist += curl;
         }
         if d.spin.amount != 0.0 {
@@ -343,11 +358,13 @@ fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Po
         }
         transform
     };
+    // A pattern of this move is there from its beginning.
+    let set = |n: usize, a: &Transform| p.step_of(n, index).pattern.map_or(*a, |q| q.onto(a));
     let total = total_frames(p);
     let denom = if p.animation.seamless_loop { total } else { (total - 1).max(1) };
     let mut pose = Pose {
-        transform: blend(&from.transform, &to.transform),
-        objects: from.objects.iter().zip(&to.objects).map(|(a, b)| blend(a, b)).collect(),
+        transform: blend(&set(0, &from.transform), &to.transform),
+        objects: from.objects.iter().zip(&to.objects).enumerate().map(|(i, (a, b))| blend(&set(i + 1, a), b)).collect(),
         camera: from.camera.lerp(&to.camera, t),
         flash: 0.0,
         progress: (frame / denom as f32).min(1.0),
@@ -361,6 +378,14 @@ fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Po
         }
     }
     let mut pose = told(p, pose, index + 1, linear);
+    for n in (0..=p.objects.len()).filter(|n| p.step_of(*n, index).pattern.is_some()) {
+        // The old one goes on with what the move does until it is gone.
+        let (a, rule) = (from.of(n), p.shape_after(n, index).rule);
+        let old = blend(a, &a.then(&Transform { pattern: None, ..*p.step_of(n, index) }));
+        if let Some(w) = &mut pose.of_mut(n).now {
+            w.pattern_was = Some(Pattern::of(&old, rule));
+        }
+    }
     dance(p, &mut pose, heard);
     pose
 }

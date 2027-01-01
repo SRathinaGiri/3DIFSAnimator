@@ -250,6 +250,8 @@ pub struct App {
     drawing_for: Option<usize>,
     /// The path of a move is open on the right, so its dots are shown.
     bending: bool,
+    /// The controls of a tab are shown for a move, not for the start.
+    in_move: bool,
     /// Draw on the ground rather than facing the camera.
     draw_flat: bool,
     /// The point of a path that was used last, and where the pointer holds it.
@@ -539,6 +541,7 @@ impl App {
             drawing: None,
             drawing_for: None,
             bending: false,
+            in_move: false,
             draw_flat: true,
             bend: (0, None),
             look: None,
@@ -855,6 +858,8 @@ impl App {
         let before = *self.selected_transform();
         let own_path = |app: &Self| selected.and_then(|i| Some((app.project.step_of(object, i).path? > 0, app.project.set_out_for(object, i).cloned())));
         let path = own_path(self);
+        let own_fractal = |app: &Self| selected.and_then(|i| app.project.step_of(object, i).fractal.map(|k| (k > 0).then(|| Fractal::of(&app.project.shape_after(object, i + 1)))));
+        let fractal = own_fractal(self);
         let result = edit(self);
         if (self.object, self.selected) != (object, selected) {
             return result;
@@ -869,6 +874,17 @@ impl App {
                         self.project.step_mut(*n, i).path = other.as_ref().map(|_| 0);
                         self.project.tidy_paths(*n);
                     }
+                }
+            }
+        }
+        let now = own_fractal(self);
+        if let Some(i) = selected.filter(|_| fractal != now) {
+            for n in &others {
+                if let Some(Some(f)) = &now {
+                    self.project.set_fractal(*n, i, f.clone());
+                } else {
+                    self.project.step_mut(*n, i).fractal = now.as_ref().map(|_| 0);
+                    self.project.tidy_fractals(*n);
                 }
             }
         }

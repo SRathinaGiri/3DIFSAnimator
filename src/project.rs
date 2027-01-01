@@ -868,6 +868,8 @@ pub struct Shape {
     pub path: Route,
     /// Others that moves set out on, see [`Transform::path`].
     pub paths: Vec<Route>,
+    /// What moves make of the fractal, see [`Transform::fractal`].
+    pub fractals: Vec<Fractal>,
     pub dance: Dance,
     pub magnet: Magnet,
     pub surface: Surface,
@@ -905,6 +907,7 @@ impl Default for Shape {
             wave: Wave::default(),
             path: Route::default(),
             paths: vec![],
+            fractals: vec![],
             dance: Dance::default(),
             magnet: Magnet::default(),
             surface: Surface::default(),
@@ -1116,6 +1119,14 @@ pub struct Transform {
     /// One of [`Shape::paths`], counted from 1, which it sets out on from where it
     /// is then. 0 leaves the path and stays there.
     pub path: Option<usize>,
+    /// The copies are arranged like this from here on; the other numbers of the
+    /// move then come on top.
+    pub pattern: Option<Pattern>,
+    /// One of [`Shape::fractals`], counted from 1, or 0 for that of the shape.
+    pub fractal: Option<usize>,
+    pub symmetry: Option<Symmetry>,
+    pub bend: Option<Bend>,
+    pub change: Change,
     /// All this at the moment, where it is known.
     #[serde(skip)]
     pub now: Option<crate::effects::Works>,
@@ -1168,6 +1179,11 @@ impl Transform {
         magnet: None,
         surface: None,
         path: None,
+        pattern: None,
+        fractal: None,
+        symmetry: None,
+        bend: None,
+        change: Change::Grow,
         now: None,
     };
 }
@@ -1192,8 +1208,8 @@ impl Transform {
         let fields = |t: &Transform| serde_json::to_value(t).expect("a transform serialises");
         let (mut mine, a, b) = (fields(self), fields(before), fields(after));
         // A path belongs to one object.
-        for (k, v) in b.as_object().into_iter().flatten().filter(|(k, v)| a[k.as_str()] != **v && !["absent", "enters", "leaves", "path"].contains(&k.as_str())) {
-            let (k, parts) = (k.as_str(), ["tail", "wave", "magnet", "surface"].contains(&k.as_str()));
+        for (k, v) in b.as_object().into_iter().flatten().filter(|(k, v)| a[k.as_str()] != **v && !["absent", "enters", "leaves", "path", "fractal"].contains(&k.as_str())) {
+            let (k, parts) = (k.as_str(), ["tail", "wave", "magnet", "surface", "pattern", "symmetry", "bend"].contains(&k.as_str()));
             if let (true, Some(was), Some(now), true) = (parts, a[k].as_object(), v.as_object(), mine[k].is_object()) {
                 now.iter().filter(|(part, v)| was.get(*part) != Some(*v)).for_each(|(part, v)| mine[k][part.as_str()] = v.clone());
             } else {
@@ -1205,6 +1221,9 @@ impl Transform {
 
     /// The state reached after applying `step` on top of `self`.
     pub fn then(&self, step: &Transform) -> Transform {
+        if let Some(p) = &step.pattern {
+            return p.onto(self).then(&Transform { pattern: None, ..*step });
+        }
         Transform {
             scale_x: self.scale_x * step.scale_x,
             scale_y: self.scale_y * step.scale_y,
@@ -1250,6 +1269,11 @@ impl Transform {
             magnet: None,
             surface: None,
             path: None,
+            pattern: None,
+            fractal: None,
+            symmetry: None,
+            bend: None,
+            change: Change::Grow,
             now: None,
         }
     }
@@ -1299,8 +1323,154 @@ impl Transform {
             magnet: None,
             surface: None,
             path: None,
+            pattern: None,
+            fractal: None,
+            symmetry: None,
+            bend: None,
+            change: Change::Grow,
             now: None,
         }
+    }
+}
+
+label_enum!(
+    /// How a move passes from one pattern, fractal or symmetry to another: the old
+    /// copies shrink away while the new ones grow, or it happens at once.
+    Change {
+        Grow = "Grow over",
+        Cut = "At once",
+    }
+);
+
+/// The step from copy to copy, as a move sets it anew.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pattern {
+    pub rule: IterationRule,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub scale_z: f32,
+    pub rotate_x: f32,
+    pub rotate_y: f32,
+    pub rotate_z: f32,
+    pub add_x: f32,
+    pub add_y: f32,
+    pub add_z: f32,
+    pub iterations: f32,
+    pub raise: f32,
+    pub raise_step: f32,
+}
+impl Default for Pattern {
+    fn default() -> Self {
+        Self::of(&Transform { iterations: 1.0, ..Transform::default() }, IterationRule::Repeat)
+    }
+}
+impl Pattern {
+    /// The one in a state of an object.
+    pub fn of(t: &Transform, rule: IterationRule) -> Self {
+        Self {
+            rule,
+            scale_x: t.scale_x,
+            scale_y: t.scale_y,
+            scale_z: t.scale_z,
+            rotate_x: t.rotate_x,
+            rotate_y: t.rotate_y,
+            rotate_z: t.rotate_z,
+            add_x: t.add_x,
+            add_y: t.add_y,
+            add_z: t.add_z,
+            iterations: t.iterations,
+            raise: t.raise,
+            raise_step: t.raise_step,
+        }
+    }
+
+    /// A state with this pattern instead of its own.
+    pub fn onto(&self, t: &Transform) -> Transform {
+        Transform {
+            scale_x: self.scale_x,
+            scale_y: self.scale_y,
+            scale_z: self.scale_z,
+            rotate_x: self.rotate_x,
+            rotate_y: self.rotate_y,
+            rotate_z: self.rotate_z,
+            add_x: self.add_x,
+            add_y: self.add_y,
+            add_z: self.add_z,
+            iterations: self.iterations,
+            raise: self.raise,
+            raise_step: self.raise_step,
+            ..*t
+        }
+    }
+}
+
+/// What a move can change about the fractal of a [`Shape`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fractal {
+    pub structure: StructureKind,
+    pub structure_depth: i32,
+    pub structure_keep: bool,
+    pub maps: Vec<IfsMap>,
+    pub julia_c: [f32; 3],
+    pub chance: Chance,
+}
+impl Default for Fractal {
+    fn default() -> Self {
+        Self::of(&Shape::default())
+    }
+}
+impl Fractal {
+    pub fn of(s: &Shape) -> Self {
+        Self { structure: s.structure, structure_depth: s.structure_depth, structure_keep: s.structure_keep, maps: s.maps.clone(), julia_c: s.julia_c, chance: s.chance }
+    }
+
+    pub fn onto(&self, s: &mut Shape) {
+        (s.structure, s.structure_depth, s.structure_keep) = (self.structure, self.structure_depth, self.structure_keep);
+        (s.maps, s.julia_c, s.chance) = (self.maps.clone(), self.julia_c, self.chance);
+    }
+}
+
+/// The symmetry a move gives.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Symmetry {
+    pub fold_mode: FoldMode,
+    pub fold_count: i32,
+}
+impl Default for Symmetry {
+    fn default() -> Self {
+        Self::of(&Shape::default())
+    }
+}
+impl Symmetry {
+    pub fn of(s: &Shape) -> Self {
+        Self { fold_mode: s.fold_mode, fold_count: s.fold_count }
+    }
+}
+
+/// The warp a move gives, and how strong it is then.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bend {
+    pub warp: Warp,
+    pub strength: f32,
+    pub warp_each: bool,
+    pub warp_radius: f32,
+}
+impl Default for Bend {
+    fn default() -> Self {
+        Self::of(&Shape::default(), 1.0)
+    }
+}
+impl Bend {
+    pub fn of(s: &Shape, strength: f32) -> Self {
+        Self { warp: s.warp, strength, warp_each: s.warp_each, warp_radius: s.warp_radius }
+    }
+
+    pub fn onto(&self, s: &mut Shape) {
+        (s.warp, s.warp_each, s.warp_radius) = (self.warp, self.warp_each, self.warp_radius);
     }
 }
 
@@ -1806,7 +1976,7 @@ impl Project {
 
     /// Whether an object shows its text at any time.
     pub fn writes(&self, object: usize) -> bool {
-        self.shape_of(object).structure == StructureKind::Writing || self.forms_of(object).iter().any(|s| s.kind == ShapeKind::Text)
+        self.shape_of(object).structure == StructureKind::Writing || self.shape_of(object).fractals.iter().any(|f| f.structure == StructureKind::Writing) || self.forms_of(object).iter().any(|s| s.kind == ShapeKind::Text)
     }
 
     /// Exchange an object's shape and motion with the main form's, so anything
@@ -1873,8 +2043,9 @@ impl Project {
             (shape.kind, shape.text.says) = (now.kind, now.says.text().into());
         }
         for n in 0..=self.objects.len() {
-            let now = pose.of(n).works(self.shape_of(n));
-            *self.start_mut(n) = Transform { now: Some(crate::effects::Works { fixed: true, tail: Tail::default(), ..now }), ..*pose.of(n) };
+            let (shape, t) = self.as_built(n, pose.of(n));
+            *self.shape_mut(n) = shape;
+            *self.start_mut(n) = t;
         }
         self.keyframes = Keyframes::default();
         // Nothing moves any more.
@@ -1920,7 +2091,14 @@ impl Project {
             if most.max().unwrap_or(0) <= limit {
                 return n;
             }
+            let mut fewer = false;
+            for q in self.keyframes.items.iter_mut().filter_map(|k| k.config.objects[n - 1].pattern.as_mut()).filter(|q| q.iterations > 8.0) {
+                (q.iterations, fewer) = ((q.iterations * 0.8).floor(), true);
+            }
             let o = &mut self.objects[n - 1];
+            if fewer && o.transform.iterations <= 8.0 {
+                continue;
+            }
             if o.transform.iterations > 8.0 {
                 o.transform.iterations = (o.transform.iterations * 0.8).floor();
             } else if o.every < 12 {
@@ -2354,6 +2532,21 @@ impl Project {
                 c(&mut s.rainbow, 0.0, 1.0);
             }
         }
+        fn fractal(f: &mut Fractal) {
+            f.structure_depth = f.structure_depth.clamp(1, 12);
+            f.julia_c.iter_mut().for_each(|v| c(v, -2.0, 2.0));
+            let r = &mut f.chance;
+            r.shares = r.shares.clamp(1, 24);
+            r.share = r.share.clamp(0, r.shares - 1);
+            c(&mut r.size, 0.05, 10.0);
+            c(&mut r.trail, 1.0, 360.0);
+            f.maps.truncate(32);
+            for m in &mut f.maps {
+                c(&mut m.scale, -2.0, 2.0);
+                m.rotation.iter_mut().for_each(|v| c(v, -3600.0, 3600.0));
+                m.offset.iter_mut().for_each(|v| c(v, -20.0, 20.0));
+            }
+        }
         self.objects.truncate(MAX_OBJECTS);
         c(&mut self.music.start, 0.0, 3600.0);
         for step in [&mut self.music.glow, &mut self.music.zoom] {
@@ -2372,8 +2565,6 @@ impl Project {
             c(&mut s.vertices, 12.0, 20000.0);
             c(&mut s.faces, 12.0, 20000.0);
             s.fold_count = s.fold_count.clamp(2, 64);
-            s.structure_depth = s.structure_depth.clamp(1, 12);
-            s.julia_c.iter_mut().for_each(|v| c(v, -2.0, 2.0));
             c(&mut s.warp_radius, 0.05, 500.0);
             let p = &mut s.petal;
             c(&mut p.tip, -1.0, 1.0);
@@ -2393,11 +2584,11 @@ impl Project {
             c(&mut l.round, 0.0, 1.0);
             c(&mut l.gap, -1.0, 5.0);
             c(&mut l.lines, 0.2, 5.0);
-            let r = &mut s.chance;
-            r.shares = r.shares.clamp(1, 24);
-            r.share = r.share.clamp(0, r.shares - 1);
-            c(&mut r.size, 0.05, 10.0);
-            c(&mut r.trail, 1.0, 360.0);
+            let mut first = Fractal::of(s);
+            for f in std::iter::once(&mut first).chain(&mut s.fractals) {
+                fractal(f);
+            }
+            first.onto(s);
             c(&mut s.shine, 0.0, 4.0);
             effects(Some(&mut s.tail), Some(&mut s.wave), Some(&mut s.magnet), Some(&mut s.surface));
             c(&mut s.dance.ripple, 0.0, 10.0);
@@ -2409,12 +2600,6 @@ impl Project {
                 c(&mut r.gap, 0.0, 0.5);
                 r.points.truncate(200);
                 r.points.iter_mut().flatten().for_each(|v| c(v, -500.0, 500.0));
-            }
-            s.maps.truncate(32);
-            for m in &mut s.maps {
-                c(&mut m.scale, -2.0, 2.0);
-                m.rotation.iter_mut().for_each(|v| c(v, -3600.0, 3600.0));
-                m.offset.iter_mut().for_each(|v| c(v, -20.0, 20.0));
             }
         }
         for (i, o) in self.objects.iter_mut().enumerate() {
@@ -2476,6 +2661,18 @@ impl Project {
             }
             (t.flew, t.veered) = (None, 0.0);
             t.now = t.now.filter(|n| n.fixed);
+            if let Some(p) = &mut t.pattern {
+                let mut all = p.onto(&Transform::default());
+                transform(&mut all, false);
+                *p = Pattern::of(&all, p.rule);
+            }
+            if let Some(s) = &mut t.symmetry {
+                s.fold_count = s.fold_count.clamp(2, 64);
+            }
+            if let Some(b) = &mut t.bend {
+                c(&mut b.strength, -20.0, 20.0);
+                c(&mut b.warp_radius, 0.05, 500.0);
+            }
             effects(t.tail.as_mut(), t.wave.as_mut(), t.magnet.as_mut(), t.surface.as_mut());
             t.passing = Passing::default();
             for p in [&mut t.enters, &mut t.leaves].into_iter().flatten() {
@@ -2493,6 +2690,7 @@ impl Project {
             if !step {
                 (t.enters, t.leaves) = (None, None);
                 (t.tail, t.wave, t.magnet, t.surface, t.path) = (None, None, None, None, None);
+                (t.pattern, t.fractal, t.symmetry, t.bend, t.change) = (None, None, None, None, Change::Grow);
                 (t.becomes, t.says) = (None, Words::NONE);
             } else if let Some((end, _)) = t.says.text().char_indices().nth(crate::letters::LONGEST) {
                 t.says = Words::new(&t.says.text()[..end]);
@@ -2519,6 +2717,7 @@ impl Project {
         for n in 0..=self.objects.len() {
             self.settle_stay(n);
             self.tidy_paths(n);
+            self.tidy_fractals(n);
         }
 
         let cam = &mut self.camera;

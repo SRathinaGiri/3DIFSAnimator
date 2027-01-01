@@ -158,7 +158,8 @@ fn carrier(p: &Project, n: usize) -> Option<usize> {
     let alone = s.structure == StructureKind::None && s.fold_mode == FoldMode::None && directions(o).len() == 1;
     let same = || (0..=p.objects.len()).filter(|m| is_magnet(p, *m)).all(|m| reaches(p, m, n) == reaches(p, m, above));
     let single = || states(p).all(|s| s.of(n).iterations <= 1.0);
-    (alone && o.takes_moves && same() && single()).then_some(above)
+    let same_build = p.steps(n).all(|s| !s.rebuilds());
+    (alone && same_build && o.takes_moves && same() && single()).then_some(above)
 }
 
 /// The change to every one of these copies of an object. `placed` are the

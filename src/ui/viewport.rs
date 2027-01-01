@@ -240,7 +240,7 @@ impl App {
         } else if handles {
             busy = match self.tab {
                 Tab::Light => self.light_handles(ui, &screen, press),
-                Tab::Fractal if self.project.shape_of(self.object).structure == StructureKind::Custom => {
+                Tab::Fractal if self.project.shape_of(self.object).structure == StructureKind::Custom && self.project.steps(self.object).take(self.selected.map_or(0, |i| i + 1)).all(|s| s.fractal.is_none()) => {
                     self.focused(|app| app.map_handles(ui, &screen, press, response.clicked()))
                 }
                 Tab::Objects if self.object > 0 && self.show == Show::Selection => self.place_handle(ui, &screen, press),
