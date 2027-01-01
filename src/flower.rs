@@ -190,7 +190,7 @@ pub fn grow_for(seed: u64, wish: Wish, picture: Option<(u32, u32)>) -> Project {
         match plan {
             Colours::Any | Colours::One => (first.shade(shade), first.shade(if shade > 0.1 { -0.75 } else { 0.8 })),
             // Either layer about layer, or the second colour marks the first.
-            Colours::Two if split => if i % 2 == 0 { (first, second) } else { (second, first) },
+            Colours::Two if split => if i.is_multiple_of(2) { (first, second) } else { (second, first) },
             Colours::Two => (first.shade(shade * 0.6), second),
             Colours::Many => {
                 let own = Tint { h: first.h + hue_step * i as f32, s: first.s.max(0.55), ..first };

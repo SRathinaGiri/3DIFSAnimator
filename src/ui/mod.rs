@@ -660,13 +660,14 @@ impl App {
     fn learn(&mut self) {
         let habits = self.project.view.habits();
         let export = self.export.choice();
-        if habits != self.habits || export != self.settings.export {
-            if self.settings.follow && !self.export.open {
-                self.settings.view = habits.clone();
-                self.settings.export = export.to_owned();
-                self.settings.save();
-                self.habits = habits;
-            }
+        if (habits != self.habits || export != self.settings.export)
+            && self.settings.follow
+            && !self.export.open
+        {
+            self.settings.view = habits.clone();
+            self.settings.export = export.to_owned();
+            self.settings.save();
+            self.habits = habits;
         }
     }
 

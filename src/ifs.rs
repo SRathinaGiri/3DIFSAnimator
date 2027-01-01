@@ -467,7 +467,7 @@ fn step(t: &Transform, rule: IterationRule, i: usize) -> Affine3A {
     let mut turn = 1.0;
     match rule {
         IterationRule::Repeat => {}
-        IterationRule::Alternate => turn = if i % 2 == 0 { 1.0 } else { -1.0 },
+        IterationRule::Alternate => turn = if i.is_multiple_of(2) { 1.0 } else { -1.0 },
         IterationRule::Accelerate => turn = (i + 1) as f32 * 0.25,
         IterationRule::Wave => turn = (i as f32 * 0.6).sin() * 1.5,
         IterationRule::Reflect => scale.x = -scale.x,
@@ -679,7 +679,7 @@ impl<'a> Form<'a> {
                 ride.unwrap_or((current, 1.0))
             };
             if size < 1e-3 {
-                current = current * step(tr, shape.rule, i);
+                current *= step(tr, shape.rule, i);
                 continue;
             }
             let lift = (tr.raise + tr.raise_step * i as f32).clamp(-90.0, 90.0);
@@ -737,7 +737,7 @@ impl<'a> Form<'a> {
                     _ => *torn = true,
                 });
             } else {
-                current = current * step;
+                current *= step;
             }
         }
         out.truncate(most.max(MIN_LAYERED));

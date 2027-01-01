@@ -64,7 +64,7 @@ fn area(t: &[Corner; 3]) -> f32 {
 impl Seen {
     fn new(mesh: &Mesh) -> Self {
         let corner = |v: &Vertex| (Vec3::from_slice(&v.pos), Vec4::from(v.normal));
-        let tris: Vec<[Corner; 3]> = mesh.vertices.chunks_exact(3).map(|t| [corner(&t[0]), corner(&t[1]), corner(&t[2])]).collect();
+        let tris: Vec<[Corner; 3]> = mesh.vertices.as_chunks::<3>().0.iter().map(|t| [corner(&t[0]), corner(&t[1]), corner(&t[2])]).collect();
         let whole: f32 = tris.iter().map(area).sum::<f32>().max(1e-12);
         let mean = tris.iter().map(|t| (t[0].0 + t[1].0 + t[2].0) / 3.0 * area(t)).sum::<Vec3>() / whole;
         let mut seen = Self { tris, cells: vec![], centre: Vec3::ZERO, closed: false, radius: 1.0 };
@@ -215,7 +215,7 @@ fn spread(d: &mut [Vec3], weight: &[f32], tris: &[[u32; 3]]) {
 /// The same mesh in about so many pieces, or more if it has more triangles.
 pub fn broken(mesh: &Mesh, pieces: usize) -> Mesh {
     let corner = |v: &Vertex| (Vec3::from_slice(&v.pos), Vec4::from(v.normal));
-    let whole: Vec<[Corner; 3]> = mesh.vertices.chunks_exact(3).map(|t| [corner(&t[0]), corner(&t[1]), corner(&t[2])]).collect();
+    let whole: Vec<[Corner; 3]> = mesh.vertices.as_chunks::<3>().0.iter().map(|t| [corner(&t[0]), corner(&t[1]), corner(&t[2])]).collect();
     let (tris, long) = refined(&whole, pieces);
     let mut out = Mesh::default();
     for (p, n) in tris.into_iter().flatten() {

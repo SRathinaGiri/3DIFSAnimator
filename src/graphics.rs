@@ -241,7 +241,7 @@ pub fn run_check(system: &str) -> Result<(), String> {
     let mut r = Renderer::new(gpu.clone());
     step("a small picture");
     draw(&mut r, "Golden Spiral", 64, 64, false)?;
-    let seen = r.read()?.rgba.chunks_exact(4).filter(|c| c[3] > 100).count();
+    let seen = r.read()?.rgba.as_chunks::<4>().0.iter().filter(|c| c[3] > 100).count();
     if !(40..4090).contains(&seen) {
         return Err("the picture is wrong".into());
     }

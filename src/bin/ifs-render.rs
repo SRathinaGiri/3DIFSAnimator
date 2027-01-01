@@ -97,7 +97,8 @@ fn run() -> Result<(), String> {
         match arg.as_str() {
             "--graphics-report" => {
                 eprintln!("Trying every graphics system. This may take a few minutes.");
-                return Ok(println!("{}", graphics::report(&std::env::current_exe().map_err(|e| e.to_string())?)));
+                println!("{}", graphics::report(&std::env::current_exe().map_err(|e| e.to_string())?));
+                return Ok(());
             }
             graphics::CHECK => return graphics::run_check(&value()?),
             "--graphics" => {
@@ -107,7 +108,10 @@ fn run() -> Result<(), String> {
                     _ => Some(graphics::System::parse(&which).ok_or("--graphics is auto, vulkan, dx12 or opengl")?),
                 };
             }
-            "-h" | "--help" => return Ok(println!("{USAGE}")),
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
             "--list" => {
                 presets::STARTERS.iter().for_each(|s| println!("{:<18} {}", s.name, s.about));
                 return Ok(());

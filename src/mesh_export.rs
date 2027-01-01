@@ -40,7 +40,7 @@ fn triangles<'a>(parts: Parts<'a>) -> impl Iterator<Item = ([Vec3; 3], [Vec4; 3]
         let [x, y, z] = rows.map(|r| r.truncate());
         let mirrored = x.dot(y.cross(z)) < 0.0;
         let melted = if mesh.target.is_empty() { 0.0 } else { i.accent[3] };
-        mesh.vertices.chunks_exact(3).enumerate().map(move |(n, t)| {
+        mesh.vertices.as_chunks::<3>().0.iter().enumerate().map(move |(n, t)| {
             let p = |k: usize| {
                 let v = Vec4::from(t[k].pos);
                 let v = if melted > 0.0 { v.lerp(mesh.target[n * 3 + k].pos.into(), melted) } else { v };

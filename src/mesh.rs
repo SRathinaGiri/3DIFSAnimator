@@ -713,7 +713,7 @@ fn parse_stl(bytes: &[u8]) -> Result<RawMesh, String> {
         && bytes.len() as u64 == 84 + count as u64 * 50
     {
         within_limit(count)?;
-        for record in bytes[84..].chunks_exact(50) {
+        for record in bytes[84..].as_chunks::<50>().0 {
             let f = |i: usize| f32::from_le_bytes(record[i..i + 4].try_into().unwrap());
             for v in 0..3 {
                 m.points.push(vec3(f(12 + v * 12), f(16 + v * 12), f(20 + v * 12)));

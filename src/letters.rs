@@ -138,7 +138,7 @@ fn describe(path: &Path) -> Option<Vec<Font>> {
             if id != 1 || system == 2 {
                 continue;
             }
-            let name: String = if system == 1 { raw.iter().map(|b| *b as char).collect() } else { String::from_utf16_lossy(&raw.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect::<Vec<_>>()) };
+            let name: String = if system == 1 { raw.iter().map(|b| *b as char).collect() } else { String::from_utf16_lossy(&raw.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes([b[0], b[1]])).collect::<Vec<_>>()) };
             let rank = match (system, language) {
                 (3, 0x409) => 0,
                 (0, _) => 1,

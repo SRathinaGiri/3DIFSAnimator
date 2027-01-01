@@ -136,7 +136,7 @@ fn distance(p: &Project, reach: f32) -> f32 {
 fn run(p: &mut Project, duration: f32, morph: f32, camera_motion: CameraMotion) {
     let step = Transform { morph, ..Transform::default() };
     // Steps of scale and spread multiply, so the default changes nothing.
-    let config = KeyframeConfig { transform: step, objects: vec![step; p.objects.len()], camera_motion, ..KeyframeConfig::default() };
+    let config = KeyframeConfig { transform: step, objects: vec![step; p.objects.len()], camera_motion };
     p.keyframes.items.push(Keyframe { duration, easing: Easing::Linear, config });
 }
 

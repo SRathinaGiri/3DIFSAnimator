@@ -185,7 +185,7 @@ impl App {
         let pose = timeline::arrived(&self.project, index);
         let q = &self.project;
         let forms: Vec<_> = (0..=q.objects.len()).flat_map(|n| q.forms_before(n, index.map_or(0, |i| i + 1)).pop()).map(|s| (s.kind, s.says)).collect();
-        let sig = super::thumbs::signature(&(forms, &q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color, (q.needs_history() || (0..=q.objects.len()).any(|n| q.stages(n).len() > 1)).then(|| (&q.keyframes, &q.transform, pose.frame))));
+        let sig = super::thumbs::signature(&(forms, &q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color, (q.needs_history() || (0..=q.objects.len()).any(|n| q.stages(n).len() > 1)).then_some((&q.keyframes, &q.transform, pose.frame))));
         let picture_w = (rect.height() * 1.375).min(rect.width());
         let picture = Rect::from_min_size(rect.right_top() - vec2(picture_w, 0.0), vec2(picture_w, rect.height()));
         let project = &self.project;

@@ -153,7 +153,7 @@ fn with_ffmpeg(path: &Path) -> Option<Sound> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let out = cmd.output().ok().filter(|o| o.status.success())?.stdout;
-    let samples = out.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let samples = out.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
     Some(Sound { samples, channels: 2, rate: 44100 })
 }
 
