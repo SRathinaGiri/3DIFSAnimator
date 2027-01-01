@@ -63,6 +63,7 @@ Made a mistake? Ctrl+Z takes back every step. Tabs, effects and keys are all exp
 ### 🎬 Animate
 
 - **Moves on a timeline**: set the poses, the program does the rest
+- **Every move on its own**: which objects are there, how they come and go, and their effects, pattern, fractal, symmetry and warp
 - **Melt** one shape into another, or one word into the next
 - **Scatter** into dust and **gather** again as something else
 - **Paths** to fly, grow or parade along, ready-made or drawn by you
