@@ -649,7 +649,8 @@ fn the_window_goes_on_during_an_export() {
     let Some(mut window) = renderer() else { return };
     let dir = folder("beside");
     let mut p = wall(Surface { look: Look::Glass, ..Surface::default() });
-    (p.view.render_width, p.view.render_height) = (1280.0, 720.0);
+    // Not more, as all tests share the card.
+    (p.view.render_width, p.view.render_height, p.view.supersample) = (960.0, 540.0, false);
     p.sanitize();
     let progress = export::start(window.gpu.clone(), Job { project: p.clone(), format: Format::Sequence, path: dir.join("frames"), start: 0, end: 2, replace: Replace::Any });
     window.hurried = true;
@@ -665,7 +666,7 @@ fn the_window_goes_on_during_an_export() {
     // Both draw the same, each in its own size.
     let whole = export_picture(&dir.join("frames/frame_0000.png"));
     window.hurried = false;
-    let here = shot(&mut window, &p, Options { width: 1280, height: 720, supersample: p.view.supersample, ..OPTS });
+    let here = shot(&mut window, &p, Options { width: 960, height: 540, supersample: false, ..OPTS });
     let apart = whole.iter().zip(&here.rgba).filter(|(a, b)| a.abs_diff(**b) > 8).count();
     assert!(whole.len() == here.rgba.len() && apart < whole.len() / 1000, "{apart} of {}", whole.len());
     std::fs::remove_dir_all(&dir).unwrap();
