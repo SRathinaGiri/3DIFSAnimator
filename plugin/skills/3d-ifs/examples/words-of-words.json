@@ -7,10 +7,9 @@
     "structure_depth": 5,
     "size": 8,
     "faces": 40,
-    "wave": { "order": "First to last", "spread": 0.6 },
-    "scatter": "Swirl"
+    "wave": { "order": "First to last", "spread": 0.6 }
   },
-  "transform": { "scatter": 1 },
+  "transform": { "scatter": 1, "flies": "Swirl" },
   "material": { "preset": "Porcelain", "glow": 0.35 },
   "palette": "Sunset",
   "background": ["#070b1c", "#241236"],

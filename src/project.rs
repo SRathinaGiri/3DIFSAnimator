@@ -628,8 +628,8 @@ impl Default for Route {
     }
 }
 
-/// How the copies of a form come apart. How far they have is
-/// [`Transform::scatter`].
+/// How the copies of a form come apart, see [`Transform::flies`]. How far they
+/// have is [`Transform::scatter`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Scatter {
@@ -758,7 +758,6 @@ pub struct Shape {
     pub shine: f32,
     pub tail: Tail,
     pub wave: Wave,
-    pub scatter: Scatter,
     pub path: Route,
     pub dance: Dance,
     pub magnet: Magnet,
@@ -795,7 +794,6 @@ impl Default for Shape {
             shine: 0.0,
             tail: Tail::default(),
             wave: Wave::default(),
-            scatter: Scatter::default(),
             path: Route::default(),
             dance: Dance::default(),
             magnet: Magnet::default(),
@@ -972,6 +970,14 @@ pub struct Transform {
     /// How far the copies have come apart: 0 whole, 1 all dust. A move changes it
     /// by 1 to scatter and by -1 to gather.
     pub scatter: f32,
+    /// How the pieces fly from this move on, or none to go on as before.
+    pub flies: Option<Scatter>,
+    /// How they flew before, and how far they have changed over. Only while a
+    /// move changes it for pieces that are in the air.
+    #[serde(skip)]
+    pub flew: Option<Scatter>,
+    #[serde(skip)]
+    pub veered: f32,
     /// How much of its [`Magnet`] is switched off: 0 it works, 1 it rests.
     pub rest: f32,
     /// How far along its path it has come, where 1 is the whole way.
@@ -1012,6 +1018,9 @@ impl Default for Transform {
             turn_z: 0.0,
             grip: 0.0,
             scatter: 0.0,
+            flies: None,
+            flew: None,
+            veered: 0.0,
             rest: 0.0,
             travel: 0.0,
             becomes: None,
@@ -1024,6 +1033,11 @@ impl Default for Transform {
 impl Transform {
     pub fn base_default() -> Self {
         Self { scale_x: 0.9, scale_y: 0.9, scale_z: 0.9, rotate_z: 1.0, iterations: 12.0, ..Self::default() }
+    }
+
+    /// How the pieces fly in this state.
+    pub fn flight(&self) -> Scatter {
+        self.flies.unwrap_or_default()
     }
 
     /// Whether this move leads to another [`Stage`].
@@ -1057,6 +1071,9 @@ impl Transform {
             turn_z: self.turn_z + step.turn_z,
             grip: (self.grip + step.grip).clamp(0.0, 1.0),
             scatter: (self.scatter + step.scatter).clamp(0.0, 1.0),
+            flies: step.flies.or(self.flies),
+            flew: None,
+            veered: 0.0,
             rest: (self.rest + step.rest).clamp(0.0, 1.0),
             travel: self.travel + step.travel,
             becomes: None,
@@ -1092,6 +1109,10 @@ impl Transform {
             turn_z: l(self.turn_z, o.turn_z),
             grip: l(self.grip, o.grip),
             scatter: l(self.scatter, o.scatter),
+            flies: o.flies,
+            // What is still whole just leaves in the new way.
+            flew: (self.flight() != o.flight() && (self.scatter > 0.0 || o.scatter <= 0.0)).then(|| self.flight()),
+            veered: t.clamp(0.0, 1.0),
             rest: l(self.rest, o.rest),
             travel: l(self.travel, o.travel),
             becomes: None,
@@ -1419,6 +1440,8 @@ fn merge(dst: &mut Value, src: &Value) {
                 }
             }
         }
+        // A setting that is not set by default.
+        (d @ Value::Null, s @ Value::Object(_)) => *d = s.clone(),
         (d, s) if std::mem::discriminant(&*d) == std::mem::discriminant(s) => *d = s.clone(),
         _ => {}
     }
@@ -1689,13 +1712,13 @@ impl Project {
             size: if base.parent.is_some() { base.size } else { Object::default().size },
             shape: Shape { path: Route::default(), magnet: Magnet::default(), ..self.shape_of(on).clone() },
             // The parent's hue and turn already reach what grows on it.
-            transform: Transform { hue: 0.0, absent: 0.0, grip: 0.0, scatter: 0.0, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..transform },
+            transform: Transform { hue: 0.0, absent: 0.0, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..transform },
             ..base
         };
         let n = self.add_object(object);
         for k in &mut self.keyframes.items {
             let step = if on == 0 { k.config.transform } else { k.config.objects[on - 1] };
-            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, grip: 0.0, scatter: 0.0, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..step };
+            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..step };
         }
         loop {
             // Count at every pose, as copies may only be added by a later move.
@@ -2041,8 +2064,6 @@ impl Project {
             c(&mut s.tail.light, 0.0, 10.0);
             c(&mut s.wave.spread, 0.0, 0.95);
             c(&mut s.wave.seconds, 0.0, 60.0);
-            c(&mut s.scatter.reach, 0.05, 10.0);
-            c(&mut s.scatter.grain, 0.05, 5.0);
             c(&mut s.surface.clear, 0.0, 1.0);
             c(&mut s.surface.tint, 0.0, 1.0);
             c(&mut s.surface.bend, 1.0, 3.0);
@@ -2117,6 +2138,11 @@ impl Project {
             c(&mut t.absent, if step { -1.0 } else { 0.0 }, 1.0);
             c(&mut t.grip, if step { -1.0 } else { 0.0 }, 1.0);
             c(&mut t.scatter, if step { -1.0 } else { 0.0 }, 1.0);
+            if let Some(f) = &mut t.flies {
+                c(&mut f.reach, 0.05, 10.0);
+                c(&mut f.grain, 0.05, 5.0);
+            }
+            (t.flew, t.veered) = (None, 0.0);
             c(&mut t.rest, if step { -1.0 } else { 0.0 }, 1.0);
             c(&mut t.travel, -100.0, 100.0);
             t.form = 0.0;

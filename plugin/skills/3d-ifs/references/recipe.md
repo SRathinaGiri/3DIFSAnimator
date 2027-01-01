@@ -108,9 +108,11 @@ copies. To loop, let the last move become the first shape again.
 **Scatter and gather.** `"scatter": 1` in the transform of a move turns every copy into
 dust, and `"scatter": -1` in a later move brings it together; moves in between let it drift.
 Smaller numbers do it in part, and `"scatter": 1` in the starting transform begins with dust.
-How it flies is set on the shape: `"scatter": "Swirl"` (Burst, Swirl, Wind, Fall), or
-`"scatter": { "way": "Wind", "reach": 0.6, "grain": 0.9 }` with `reach` compared with the
-size of the form and `grain` the size of the pieces. Change `rotate`, `move`, `scale` or
+How it flies stands beside it: `"scatter": 1, "flies": "Swirl"` (Burst, Swirl, Wind, Fall), or
+`"flies": { "way": "Wind", "reach": 0.6, "grain": 0.9 }` with `reach` compared with the
+size of the form and `grain` the size of the pieces. It holds until a later move chooses
+another, so one object can burst in one move and blow away in another. Changed while it is
+dust, the pieces glide from one way into the other. Change `rotate`, `move`, `scale` or
 `becomes` while it is dust and it gathers as a different form. Objects that grow on it go
 along. Leave the camera some room (`"fit": 1.3`), and use some `glow` on a dark background.
 

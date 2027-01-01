@@ -267,7 +267,7 @@ fn copies_scatter_and_gather() {
     for way in ScatterWay::ALL {
         let mut p = plain();
         p.animation.fps = 12.0;
-        p.shape.scatter.way = *way;
+        p.transform.flies = Some(Scatter { way: *way, ..Scatter::default() });
         p.camera.distance = 9.0;
         p.keyframes.items = vec![step(1.0, None), step(-1.0, Some(ShapeKind::Sphere))];
         p.sanitize();
@@ -290,6 +290,43 @@ fn copies_scatter_and_gather() {
         let wide = |i: &Image| (0..320).filter(|x| (0..180).any(|y| px(i, *x, y)[0] > 60)).count();
         assert!(count(&dust) > 100.0 && wide(&dust) > wide(&at(&p, 0).0), "{way:?}: {} {}", count(&dust), wide(&dust));
     }
+}
+
+/// One object scatters in one way, gathers, and scatters in another.
+#[test]
+fn every_move_scatters_in_its_own_way() {
+    let Some(mut r) = renderer() else { return };
+    let flies = |way| Some(Scatter { way, reach: 0.9, grain: 0.8 });
+    let step = |scatter, flies| Keyframe { duration: 1.0, easing: Easing::Linear, config: KeyframeConfig { transform: Transform { scatter, flies, ..Transform::default() }, ..KeyframeConfig::default() } };
+    let scene = |moves: Vec<Keyframe>| {
+        let mut p = plain();
+        p.animation.fps = 12.0;
+        p.camera.distance = 9.0;
+        p.material.gradient_cycles = 0.0;
+        p.keyframes.items = moves;
+        p.sanitize();
+        p
+    };
+    let mut at = |p: &Project, frame: u32| {
+        r.render(p, &pose_at(p, frame), &OPTS).unwrap();
+        r.read().unwrap().rgba
+    };
+    use ScatterWay::*;
+    let (up, down, stay) = (1.0, -1.0, 0.0);
+    let mixed = scene(vec![step(up, flies(Burst)), step(down, None), step(up, flies(Fall)), step(down, None)]);
+    let one = |way| scene(vec![step(up, flies(way)), step(down, None), step(up, None), step(down, None)]);
+    for (frame, way) in [(8, Burst), (14, Burst), (32, Fall), (38, Fall)] {
+        assert!(at(&mixed, frame) == at(&one(way), frame), "frame {frame} is not {way:?}");
+    }
+    assert!(at(&one(Burst), 32) != at(&one(Fall), 32));
+    // Changed in the air: no jump where the change begins or ends.
+    let veers = scene(vec![step(up, flies(Burst)), step(stay, flies(Wind)), step(stay, None)]);
+    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[0].abs_diff(b[0]) > 40).count();
+    let frames: Vec<Vec<u8>> = (11..=26).map(|f| at(&veers, f)).collect();
+    let steps: Vec<usize> = frames.windows(2).map(|w| differ(&w[0], &w[1])).collect();
+    let whole = differ(&frames[1], &frames[13]);
+    assert!(whole > 200, "the ways look alike: {whole}");
+    assert!(steps.iter().all(|s| *s < whole), "a jump: {steps:?} of {whole}");
 }
 
 /// A thin wall in front of the camera, with a red cube behind the camera.

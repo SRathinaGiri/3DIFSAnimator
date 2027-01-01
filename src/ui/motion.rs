@@ -251,7 +251,8 @@ impl App {
 
     /// Let the copies come apart and together again.
     fn scatter(&mut self, ui: &mut Ui, selected: Option<usize>) {
-        let before = selected.map_or(0.0, |i| timeline::state_before(&self.project, i).transform.scatter);
+        let state = selected.map(|i| timeline::state_before(&self.project, i).transform);
+        let (before, earlier) = state.map_or((0.0, Scatter::default()), |s| (s.scatter, s.flight()));
         let t = match selected {
             None => &mut self.project.transform,
             Some(i) => &mut self.project.keyframes.items[i].config.transform,
@@ -279,10 +280,13 @@ impl App {
         if t.scatter < 0.0 && before <= 0.0 {
             note(ui, "Nothing is scattered before this move, so there is nothing to gather. Let an earlier move scatter it.");
         }
-        if !self.project.scatters(0) {
+        // Only where something is in the air, or the music may throw it there.
+        let dances = self.project.shape.dance.scatter.amount > 0.0 && !self.project.view.audio_file.is_empty();
+        if t.scatter <= 0.0 && before <= 0.0 && !dances && t.flies.is_none() {
             return;
         }
-        let s = &mut self.project.shape.scatter;
+        let own = t.flies.is_some();
+        let mut s = t.flies.unwrap_or(earlier);
         let d = Scatter::default();
         let about = ["Out in all directions", "Around the middle like a whirlwind, and it keeps circling", "Blown away to one side", "Crumbles to the ground like sand"];
         ui.horizontal(|ui| {
@@ -292,6 +296,15 @@ impl App {
         });
         slider(ui, "Reach", &mut s.reach, 0.1..=4.0, d.reach, "x", "How far the pieces go, compared with the whole form");
         slider(ui, "Grain", &mut s.grain, 0.1..=3.0, d.grain, "x", "Size of the pieces once they fly");
+        // What is the same as before goes on following it.
+        t.flies = (s != earlier).then_some(s);
+        if selected.is_none() {
+            note(ui, "Every move goes on like this until one chooses another way.");
+        } else if !own {
+            note(ui, "As in the moves before. Choose another way here to change it from this move on.");
+        } else if ui.button("As before").on_hover_text("Fly as in the moves before this one").clicked() {
+            t.flies = None;
+        }
     }
 
     /// Switch the chosen magnet on or off.
@@ -486,6 +499,10 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         turn_z: -t.turn_z,
         grip: back(t.grip, a.grip, b.grip),
         scatter: back(t.scatter, a.scatter, b.scatter),
+        // Whatever was in the air already flies as it did.
+        flies: (a.scatter > 0.0 && a.flight() != b.flight()).then(|| a.flight()),
+        flew: None,
+        veered: 0.0,
         rest: back(t.rest, a.rest, b.rest),
         travel: -t.travel,
         becomes: None,

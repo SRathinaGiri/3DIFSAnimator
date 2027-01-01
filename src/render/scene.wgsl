@@ -31,8 +31,8 @@ struct Scene {
 }
 // accent.w is how far the copy has melted towards the target of its mesh, which
 // lies pos.w (or a.w) further on.
-// For burst and middle see `Instance` in ifs.rs.
-struct Instance { r0: vec4f, r1: vec4f, r2: vec4f, color: vec4f, accent: vec4f, burst: vec4f, middle: vec4f, surface: vec4f }
+// For burst, middle and veer see `Instance` in ifs.rs.
+struct Instance { r0: vec4f, r1: vec4f, r2: vec4f, color: vec4f, accent: vec4f, burst: vec4f, middle: vec4f, veer: vec4f, surface: vec4f }
 // normal.w is how much of the accent colour shows here.
 struct Vertex { pos: vec4f, normal: vec4f }
 struct Edge { a: vec4f, b: vec4f }
@@ -71,13 +71,24 @@ struct Flight { shift: vec3f, scale: f32, axis: vec3f, angle: f32 }
 
 // How a piece of a scattered copy has left its place. Keep like scatter.rs.
 fn flight(i: Instance, at: vec3f, piece: u32) -> Flight {
-    let wide = i.burst.z;
+    var f = one_way(i, u32(i.burst.y) & 7u, i.burst.z, i.middle, at, piece);
+    if i.veer.x > 0.0 {
+        // On its way from one way of flying to another.
+        let to = one_way(i, u32(i.veer.x), i.veer.y, vec4f(i.middle.xy, i.veer.zw), at, piece);
+        let much = fract(i.veer.x);
+        f.shift = mix(f.shift, to.shift, much);
+        f.scale = mix(f.scale, to.scale, much);
+        f.angle = mix(f.angle, to.angle, much);
+    }
+    return f;
+}
+
+fn one_way(i: Instance, way: u32, wide: f32, middle: vec4f, at: vec3f, piece: u32) -> Flight {
     let code = u32(i.burst.y);
-    let way = code & 7u;
     let h = chance(vec3u(piece, code >> 3u, 1u));
     let g = chance(vec3u(piece, code >> 3u, 2u));
     let u = h * 2.0 - 1.0;
-    let origin = at - i.middle.xyz;
+    let origin = at - middle.xyz;
     let wind = vec3f(0.93, 0.28, 0.24);
     var order = h.x;
     if way == 1u { order = 0.5 * h.x + 0.5 * clamp(length(origin) / wide, 0.0, 1.0); }
@@ -103,7 +114,7 @@ fn flight(i: Instance, at: vec3f, piece: u32) -> Flight {
     } else {
         f.shift = vec3f(u.xy * 0.35 * wide * t, h.z * h.z * wide * 0.12 * t - origin.z * t * t);
     }
-    f.scale = 1.0 + (i.middle.w - 1.0) * t;
+    f.scale = 1.0 + (middle.w - 1.0) * t;
     f.axis = normalize(g * 2.0 - 1.0 + 1e-4);
     f.angle = t * (2.0 + 6.0 * g.y) + select(t * turn * often, 0.0, way == 3u);
     return f;

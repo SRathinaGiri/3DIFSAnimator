@@ -88,7 +88,8 @@ stand still.
 
 Copies can **scatter into dust and gather again**: choose *Scatter* for one move and
 *Gather* for a later one. The dust bursts out, swirls, blows away in the wind or falls like
-sand, and drifts until it is called back. Change the shape or the pattern in between, and it
+sand, and drifts until it is called back. Every move can choose its own way, reach and grain;
+without a choice it goes on as in the move before. Change the shape or the pattern in between, and it
 comes together as something else. What grows on an object goes along with it.
 
 A form can also **follow a path**. In the Objects tab pick a ready-made curve (circle, figure

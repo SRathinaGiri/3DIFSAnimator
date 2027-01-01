@@ -427,9 +427,6 @@ fn shape(mut v: Value) -> Value {
         if let Some(w) = o.get_mut("wave").filter(|w| w.is_string()) {
             *w = json!({ "order": w });
         }
-        if let Some(s) = o.get_mut("scatter").filter(|s| s.is_string()) {
-            *s = json!({ "way": s });
-        }
         if let Some(m) = o.get_mut("magnet").filter(|m| m.is_string()) {
             *m = json!({ "does": m });
         }
@@ -634,6 +631,15 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 }
             }
         }
+        (f, p) if at.ends_with(".flies") => {
+            if p.is_null() {
+                *f = Value::Null;
+            } else {
+                let mut way = if p.is_string() { json!({ "way": p }) } else { p.clone() };
+                *f = json!(Scatter::default());
+                lay_over(notes, at, f, &mut way);
+            }
+        }
         (f, p) if at.ends_with(".becomes") => {
             if p.is_null() {
                 *f = p.clone();
@@ -777,9 +783,13 @@ fn idle(notes: &mut Notes, p: &Project) {
             notes.warnings.push(format!("{at}.wave needs more than one copy to run through"));
         }
     }
-    for n in (0..=p.objects.len()).filter(|n| p.shape_of(*n).scatter != Scatter::default() && !p.scatters(*n)) {
-        let at = if n == 0 { "shape".to_owned() } else { format!("objects[{}].shape", n - 1) };
-        notes.warnings.push(format!("{at}.scatter only says how it comes apart; give a move \"scatter\": 1 in its transform, and a later one -1 to gather"));
+    let flies = |n: usize| {
+        let start = if n == 0 { &p.transform } else { &p.objects[n - 1].transform };
+        start.flies.is_some() || p.keyframes.items.iter().any(|k| if n == 0 { k.config.transform.flies } else { k.config.objects[n - 1].flies }.is_some())
+    };
+    for n in (0..=p.objects.len()).filter(|n| flies(*n) && !p.scatters(*n)) {
+        let at = if n == 0 { "transform".to_owned() } else { format!("objects[{}].transform", n - 1) };
+        notes.warnings.push(format!("{at}: \"flies\" only says how it comes apart; give a move \"scatter\": 1 in its transform, and a later one -1 to gather"));
     }
     for n in 0..=p.objects.len() {
         let mut q = p.clone();
@@ -861,10 +871,13 @@ mod tests {
         assert_eq!(c.forms_of(1)[1].kind, ShapeKind::Gem);
         assert!(cook(r#"{"transform": {"becomes": "Star"}}"#).unwrap_err().contains("a move"));
         assert!(cook(r#"{"moves": [{"transform": {"becomes": "Blob"}}]}"#).unwrap_err().contains("Blob"));
-        let c = cook(r#"{"shape": {"type": "Cube", "scatter": "swirl"}, "objects": [{}, {"takes_moves": false}], "moves": [{"transform": {"scatter": 1}}, {"transform": {"scatter": -1}}]}"#).unwrap();
-        assert_eq!((c.project.shape.scatter.way, c.warnings.len()), (ScatterWay::Swirl, 0));
+        let c = cook(r#"{"shape": "Cube", "transform": {"flies": "swirl"}, "objects": [{}, {"takes_moves": false}], "moves": [{"transform": {"scatter": 1}}, {"transform": {"scatter": -1}}, {"transform": {"scatter": 1, "flies": {"way": "wind", "reach": 2}}}]}"#).unwrap();
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        let ways: Vec<_> = crate::timeline::states(&c.project).map(|s| (s.transform.flight().way, s.transform.flight().reach)).collect();
+        assert_eq!(ways, [(ScatterWay::Swirl, 0.6), (ScatterWay::Swirl, 0.6), (ScatterWay::Swirl, 0.6), (ScatterWay::Wind, 2.0)]);
+        assert!(cook(r#"{"moves": [{"transform": {"flies": "sideways"}}]}"#).unwrap_err().contains("Burst"));
         assert_eq!([0, 1, 2].map(|n| c.project.scattered_by(n)), [Some(0), Some(0), None]);
-        assert_eq!(cook(r#"{"shape": {"type": "Cube", "scatter": "wind"}}"#).unwrap().warnings.len(), 1);
+        assert_eq!(cook(r#"{"shape": "Cube", "transform": {"flies": "wind"}}"#).unwrap().warnings.len(), 1);
         let magnet = |m: &str, on: &str| cook(&format!(r#"{{"shape": "Cube", "objects": [{{"parent": {on}, "shape": {{"type": "Sphere", "magnet": {m}}}, "transform": {{"rest": 1}}}}], "moves": [{{"objects": [{{"rest": -1}}]}}]}}"#));
         let c = magnet(r#""swirl""#, "null").unwrap();
         assert_eq!((c.project.objects[0].shape.magnet.does, c.warnings.len()), (Force::Swirl, 0), "{:?}", c.warnings);
