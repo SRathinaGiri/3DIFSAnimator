@@ -1,6 +1,6 @@
 //! The left side: one gallery per topic, with fine controls underneath.
 
-use super::thumbs::{miniature, signature, studio};
+use super::thumbs::{miniature, studio};
 use super::{App, Tab, effects, style::*};
 use crate::project::*;
 use crate::{presets, timeline};
@@ -35,13 +35,13 @@ fn equation_note(kind: StructureKind) -> &'static str {
 }
 
 impl App {
-    /// A gallery tile showing `make`'s scene, live.
+    /// A gallery tile showing `make`'s scene.
     pub(super) fn scene_tile(&mut self, ui: &mut Ui, size: Vec2, key: &str, label: &str, selected: bool, sig: u64, about: &str, make: impl FnOnce() -> Project) -> bool {
         let key = &if self.in_move { format!("move {key}") } else { key.to_owned() };
         let App { thumbs, state, .. } = self;
         let ctx = ui.ctx().clone();
-        let r = tile(ui, size, label, selected, |p, rect, hovered| {
-            let picture = thumbs.get(&ctx, state, key, sig, hovered, || {
+        let r = tile(ui, size, label, selected, |p, rect, _| {
+            let picture = thumbs.get(&ctx, state, key, sig, || {
                 let p = make();
                 let pose = timeline::pose_at(&p, 0);
                 (p, pose)
@@ -59,14 +59,12 @@ impl App {
         clicked
     }
 
-    /// The current shape and material without animation, as a gallery subject.
-    fn subject(&self) -> Project {
-        let mut p = self.project.clone();
-        p.keyframes = Keyframes::default();
-        p.objects.clear();
-        (p.hide_main, p.no_main, p.transform.absent) = (false, false, 0.0);
-        p.material.glow = 0.0;
-        p.shape.tail = Tail::default();
+    /// What the pictures on the tools show: a plain cube, always the same. The
+    /// object itself can take a slow graphics card far too long.
+    fn subject() -> Project {
+        let mut p = Project { transform: Transform { iterations: 1.0, ..Transform::default() }, ..Project::default() };
+        p.shape.kind = ShapeKind::Cube;
+        studio(&mut p);
         p
     }
 
@@ -235,12 +233,13 @@ impl App {
     }
 
     pub(super) fn pattern_tab(&mut self, ui: &mut Ui) {
-        let subject = self.subject();
-        let sig = signature(&(&subject.shape, &subject.material));
+        let subject = Self::subject();
         grid(ui, THIRD, PICTURE, presets::PATTERNS.len(), |ui, size, i| {
             let preset = &presets::PATTERNS[i];
             let make = || {
                 let mut p = subject.clone();
+                // With gaps, so that single copies can be told apart.
+                (p.shape.size_x, p.shape.size_y, p.shape.size_z) = (0.9, 0.9, 0.9);
                 (preset.apply)(&mut p);
                 // Copies nested inside a solid would be invisible, and turning
                 // a round shape shows nothing, so stand in a wire cube.
@@ -255,7 +254,7 @@ impl App {
             let mut applied = self.project.clone();
             (preset.apply)(&mut applied);
             let selected = applied.transform == self.project.transform && applied.shape.rule == self.project.shape.rule;
-            if self.scene_tile(ui, size, &format!("pattern{i}"), preset.name, selected, sig, preset.about, make) {
+            if self.scene_tile(ui, size, &format!("pattern{i}"), preset.name, selected, 0, preset.about, make) {
                 (preset.apply)(&mut self.project);
                 self.from_start();
             }
@@ -284,8 +283,7 @@ impl App {
     }
 
     pub(super) fn fractal_tab(&mut self, ui: &mut Ui) {
-        let subject = self.subject();
-        let sig = signature(&(&subject.shape, &subject.material));
+        let subject = Self::subject();
         let kinds = StructureKind::ALL;
         grid(ui, THIRD, PICTURE, kinds.len(), |ui, size, i| {
             let kind = kinds[i];
@@ -304,7 +302,7 @@ impl App {
                 miniature(p)
             };
             let selected = self.project.shape.structure == kind;
-            if self.scene_tile(ui, size, &format!("fractal{i}"), kind.label().trim_end_matches(" Tetrahedron").trim_end_matches(" Attractor").trim_end_matches(" Spheres"), selected, sig, "", make) {
+            if self.scene_tile(ui, size, &format!("fractal{i}"), kind.label().trim_end_matches(" Tetrahedron").trim_end_matches(" Attractor").trim_end_matches(" Spheres"), selected, 0, "", make) {
                 let first = self.project.shape.structure == StructureKind::None;
                 self.texted = !self.in_move && kind == StructureKind::Writing && !self.project.writes(0);
                 self.project.shape.structure = kind;
@@ -407,8 +405,7 @@ impl App {
     }
 
     pub(super) fn symmetry_tab(&mut self, ui: &mut Ui) {
-        let subject = self.subject();
-        let sig = signature(&(&subject.shape, &subject.material, &subject.transform));
+        let subject = Self::subject();
         grid(ui, THIRD, PICTURE, FoldMode::ALL.len(), |ui, size, i| {
             let fold = FoldMode::ALL[i];
             let make = || {
@@ -427,7 +424,7 @@ impl App {
                 "Repeated above and below", "Reflected on all three axes", "The 12 turns of a tetrahedron", "The 24 turns of a cube",
                 "Three mirrors meeting in a corner of a cube, 48 copies", "Three mirrors of a twelve-pointed star, 120 copies",
             ][i];
-            if self.scene_tile(ui, size, &format!("fold{i}"), fold.label(), self.project.shape.fold_mode == fold, sig, about, make) {
+            if self.scene_tile(ui, size, &format!("fold{i}"), fold.label(), self.project.shape.fold_mode == fold, 0, about, make) {
                 self.project.shape.fold_mode = fold;
             }
         });

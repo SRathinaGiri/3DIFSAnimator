@@ -383,7 +383,7 @@ impl App {
         alone.material.glow = 0.0;
         alone.shape.tail = Tail::default();
         let sig = signature(&(&alone.shape, &alone.transform, &alone.material));
-        let picture = self.thumbs.get(ui.ctx(), &self.state, &format!("object{n}"), sig, r.hovered(), || {
+        let picture = self.thumbs.get(ui.ctx(), &self.state, &format!("object{n}"), sig, || {
             let p = miniature(alone);
             let pose = crate::timeline::pose_at(&p, 0);
             (p, pose)

@@ -21,8 +21,10 @@ Everything the program does, tab by tab. New here? Start with the
 | Light | Four lights to drag on a plan or in the 3D view, real shadows and a ground |
 | View | Flat, side by side, over/under, anaglyph or interlaced, plus backdrop and fog |
 
-Every thumbnail is drawn live from the scene you are working on. Point at one to
-see it turn.
+The small pictures on the tools show what each one does to a plain cube.
+
+Where shadows, mirrors and glass take your graphics card longer than about a second,
+the 3D view draws them coarser or leaves them out. Exports always draw them in full.
 
 ## The 3D view
 

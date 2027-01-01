@@ -12,21 +12,22 @@ use std::sync::Arc;
 pub const WIDTH: u32 = 176;
 pub const HEIGHT: u32 = 128;
 const PER_FRAME: u32 = 4;
+/// Milliseconds a small picture may take.
+const PATIENCE: f32 = 600.0;
 
 struct Entry {
     id: egui::TextureId,
     texture: wgpu::Texture,
     signature: u64,
-    spinning: bool,
     outdated: bool,
+    /// Shadows, mirrors and glass took too long, so it goes without them.
+    slow: bool,
 }
 
 pub struct Thumbs {
     renderer: Renderer,
     entries: HashMap<String, Entry>,
     budget: u32,
-    /// The scene of the picture under the mouse.
-    subject: Option<(String, u64, Project, Pose)>,
     /// While a control is being dragged, thumbnails wait.
     pub frozen: bool,
 }
@@ -83,7 +84,8 @@ impl Thumbs {
     pub fn new(gpu: Arc<Gpu>) -> Self {
         let mut renderer = Renderer::new(gpu);
         renderer.hurried = true;
-        Self { renderer, entries: HashMap::new(), budget: PER_FRAME, frozen: false, subject: None }
+        renderer.patience = PATIENCE;
+        Self { renderer, entries: HashMap::new(), budget: PER_FRAME, frozen: false }
     }
 
     pub fn begin_frame(&mut self, frozen: bool) {
@@ -96,52 +98,49 @@ impl Thumbs {
         self.entries.iter_mut().filter(|e| e.0.starts_with(start)).for_each(|e| e.1.outdated = true);
     }
 
-    /// Texture for `key`, redrawn when `signature` changes or while hovered.
+    /// Texture for `key`, redrawn when `signature` changes.
     pub fn get(
         &mut self,
         ctx: &egui::Context,
         state: &egui_wgpu::RenderState,
         key: &str,
         signature: u64,
-        hovered: bool,
         make: impl FnOnce() -> (Project, Pose),
     ) -> Option<egui::TextureId> {
         if crate::graphics::leaves_out("thumbs") {
             return None;
         }
         let current = self.entries.get(key);
-        let stale = current.is_none_or(|e| e.outdated || (e.signature != signature && !self.frozen) || e.spinning != hovered);
-        if (stale || hovered) && self.budget == 0 {
+        let stale = current.is_none_or(|e| e.outdated || (e.signature != signature && !self.frozen));
+        if stale && self.budget == 0 {
             ctx.request_repaint();
-        } else if stale || hovered {
+        } else if stale {
             self.budget -= 1;
-            // The hovered picture turns, so its scene is kept rather than remade.
-            let same = |s: &(String, u64, Project, Pose)| s.0 == key && s.1 == signature;
-            let subject = self.subject.take().filter(same).unwrap_or_else(|| {
-                let (p, pose) = make();
-                (key.to_owned(), signature, p, pose)
-            });
-            let (p, mut pose) = (&subject.2, subject.3.clone());
-            if hovered {
-                pose.camera.azimuth += (ctx.input(|i| i.time) * 70.0 % 360.0) as f32;
-                ctx.request_repaint();
-            }
+            let (p, pose) = make();
             let o = Options { width: WIDTH, height: HEIGHT, quality: 100.0, supersample: true, transparent: false, draft: true };
-            if let Ok(stats) = self.renderer.render(p, &pose, &o) {
-                self.store(state, key, signature, hovered);
+            self.renderer.plain = self.entries.get(key).is_some_and(|e| e.slow && e.signature == signature);
+            let mut drawn = self.renderer.render(&p, &pose, &o);
+            if drawn.as_ref().is_ok_and(|s| s.too_slow) {
+                self.renderer.plain = true;
+                drawn = self.renderer.render(&p, &pose, &o);
+                // Enough waiting for now.
+                self.budget = 0;
+            }
+            if let Ok(stats) = drawn {
+                self.store(state, key, signature);
+                if let Some(e) = self.entries.get_mut(key) {
+                    e.slow = self.renderer.plain;
+                }
                 if stats.preparing && let Some(e) = self.entries.get_mut(key) {
                     e.outdated = true;
                     ctx.request_repaint_after(std::time::Duration::from_millis(300));
                 }
             }
-            if hovered {
-                self.subject = Some(subject);
-            }
         }
         self.entries.get(key).map(|e| e.id)
     }
 
-    fn store(&mut self, state: &egui_wgpu::RenderState, key: &str, signature: u64, spinning: bool) {
+    fn store(&mut self, state: &egui_wgpu::RenderState, key: &str, signature: u64) {
         let device = &self.renderer.gpu.device;
         let entry = self.entries.entry(key.to_owned()).or_insert_with(|| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -156,9 +155,9 @@ impl Thumbs {
             });
             let view = texture.create_view(&Default::default());
             let id = state.renderer.write().register_native_texture(device, &view, wgpu::FilterMode::Linear);
-            Entry { id, texture, signature, spinning, outdated: false }
+            Entry { id, texture, signature, outdated: false, slow: false }
         });
-        (entry.signature, entry.spinning, entry.outdated) = (signature, spinning, false);
+        (entry.signature, entry.outdated) = (signature, false);
         if let Some(out) = self.renderer.output() {
             let mut enc = device.create_command_encoder(&Default::default());
             enc.copy_texture_to_texture(out.as_image_copy(), entry.texture.as_image_copy(), entry.texture.size());

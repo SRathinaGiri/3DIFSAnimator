@@ -503,6 +503,38 @@ fn shadows_fall_where_light_is_kept_away() {
     assert!(at(&mut r, &g) < lit * 0.2);
 }
 
+/// Opening the patterns of such words once reset the graphics card, as a single
+/// tile took it half a minute.
+#[test]
+fn glass_over_glass_is_given_up_in_time() {
+    // Without a graphics card, Windows never gets such glass with shadows ready.
+    if std::env::var("IFS_GRAPHICS").is_ok_and(|g| g == "software") {
+        return;
+    }
+    let Some(mut r) = renderer() else { return };
+    let mut p = Project::default();
+    p.shape = Shape { kind: ShapeKind::Text, text: Lettering { says: "2027".into(), ..Lettering::default() }, surface: Surface { look: Look::Glass, clear: 0.94, ..Surface::default() }, ..Shape::default() };
+    (p.shape.size_x, p.shape.size_y, p.shape.size_z) = (7.8, 7.8, 7.8);
+    p.material.hollow = false;
+    p.material.shadows.on = true;
+    p.transform = Transform { iterations: 8.0, add_x: 1.3, ..Transform::default() };
+    p.camera = ifs_animator::presets::frame(&p, &Camera { elevation: 10.0, azimuth: -72.0, ..Camera::default() });
+    let o = Options { supersample: true, draft: true, ..OPTS };
+    let pose = pose_at(&p, 0);
+    // Get everything ready first, which takes its own time.
+    r.patience = 1.0;
+    r.render(&p, &pose, &o).unwrap();
+    r.patience = 400.0;
+    let began = std::time::Instant::now();
+    let slow = r.render(&p, &pose, &o).unwrap().too_slow;
+    assert!(!slow || began.elapsed().as_secs_f32() < 5.0, "{:?}", began.elapsed());
+    // The card still works, and without the glass there is a picture at once.
+    r.plain = true;
+    assert!(!r.render(&p, &pose, &o).unwrap().too_slow);
+    let i = r.read().unwrap();
+    assert!(i.rgba.chunks(4).any(|c| c[..3] != i.rgba[..3]));
+}
+
 #[test]
 fn the_ground_shows_shadows_alone() {
     let Some(mut r) = renderer() else { return };

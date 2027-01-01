@@ -200,7 +200,7 @@ impl App {
             (q, pose)
         };
         let key = index.map_or("pose-start".to_owned(), |i| format!("pose{i}"));
-        if let Some(id) = self.thumbs.get(ui.ctx(), &self.state, &key, sig, false, make) {
+        if let Some(id) = self.thumbs.get(ui.ctx(), &self.state, &key, sig, make) {
             // Fill the block, trimming the picture's sides if it is narrow.
             let u = 0.5 * picture.width() / (picture.height() * 1.375).max(1.0);
             let uv = Rect::from_min_max(pos2(0.5 - u, 0.0), pos2(0.5 + u, 1.0));

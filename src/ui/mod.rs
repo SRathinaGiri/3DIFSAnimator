@@ -476,8 +476,9 @@ fn versions_in(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Milliseconds the editor may stand still for shadows, mirrors and glass.
-const PATIENCE: f32 = 2500.0;
+/// Milliseconds the editor may stand still for shadows, mirrors and glass. What
+/// takes longer is drawn coarser, and if that does not help, without them.
+const PATIENCE: f32 = 1000.0;
 /// How long nothing may change before they are drawn, where they take long.
 const SETTLED: Duration = Duration::from_millis(400);
 
@@ -1034,7 +1035,7 @@ impl App {
         let time = self.renderer.ray_time(&o);
         if time > PATIENCE {
             // In steps, so that it does not take another size every time.
-            let part = (PATIENCE / time * 8.0).floor().max(2.0) / 8.0;
+            let part = (PATIENCE / time * 8.0).floor().max(1.0) / 8.0;
             (o.width, o.height) = ((o.width as f32 * part) as u32, (o.height as f32 * part) as u32);
         }
         o
@@ -1078,8 +1079,13 @@ impl App {
             self.stats = if most > 1 { self.renderer.render_blurred(&self.project, pose, &o, most)? } else { self.renderer.render(&self.project, pose, &o)? };
             if self.stats.too_slow {
                 // Now it is known how slow, so take what it can do.
-                self.renderer.patience = f32::INFINITY;
+                self.renderer.patience = (PATIENCE - began.elapsed().as_secs_f32() * 1000.0).max(PATIENCE * 0.3);
                 self.stats = self.renderer.render(&self.project, pose, &self.quick_enough(full))?;
+            }
+            if self.stats.too_slow {
+                // Far too slow in any size, so the picture goes without.
+                self.renderer.plain = true;
+                self.stats = Stats { too_slow: true, ..self.renderer.render(&self.project, pose, &full)? };
             }
             // Averaged, so that one slow picture does not make it flicker.
             self.picture_time += (began.elapsed().as_secs_f32() * 1000.0 / most as f32 - self.picture_time) * 0.3;

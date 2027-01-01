@@ -764,6 +764,8 @@ impl App {
         } else if self.stats.preparing {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
             "Preparing shadows, mirrors and glass. This may take a minute…".to_owned()
+        } else if self.stats.too_slow {
+            "Shown without shadows, mirrors and glass, as they take this graphics card too long here. Fewer copies or no shadows help. Exports draw them, but slowly.".to_owned()
         } else if self.playing || self.show == Show::Frame {
             String::new()
         } else {

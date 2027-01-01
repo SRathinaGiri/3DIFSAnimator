@@ -44,9 +44,14 @@ const TILE: u32 = 512;
 /// The same as long as nobody knows how fast the card is, for a draft. The real
 /// picture takes about four times as long.
 const FIRST_TILE: u32 = 128;
-const LEAST_TILE: u32 = 32;
+const LEAST_TILE: u32 = 8;
 /// Milliseconds one tile should take at most.
 const TILE_TIME: f32 = 300.0;
+/// The same on mirrors and glass, where small tiles take hardly less than larger
+/// ones, but one place can take a hundred times as long as the next.
+const GLASS_TIME: f32 = 400.0;
+/// There a GeForce GT 710 needs up to 40 milliseconds for a single pixel.
+const LEAST_GLASS: u32 = 2;
 /// The same where light has many mirrors or much glass to go through.
 const SMALL_TILE: u32 = 192;
 /// So many mirrors or glass bodies are many.
@@ -464,7 +469,7 @@ pub struct Stats {
     pub mesh_error: Option<String>,
     /// Shadows, mirrors and glass are still missing. See [`Renderer::hurried`].
     pub preparing: bool,
-    /// Given up, so there is no picture. See [`Renderer::patience`].
+    /// Given up, so there is no picture, or in the editor one without them. See [`Renderer::patience`].
     pub too_slow: bool,
 }
 
@@ -747,6 +752,8 @@ pub struct Renderer {
     /// How large all of them are together, and whether none lets light through.
     traced_size: f32,
     traced_solid: bool,
+    /// Around every copy that is a mirror or glass.
+    traced_shiny: Vec<Bounds>,
     /// Whether the last picture had shadows.
     casts: bool,
     targets: Option<Targets>,
@@ -764,8 +771,10 @@ pub struct Renderer {
     pub plain: bool,
     /// Give up on them if they would take more milliseconds than this.
     pub patience: f32,
-    /// Side of the next tile, and what scene that was found out with.
+    /// Side of the next tile, the same on mirrors and glass, and what scene that
+    /// was found out with.
     tile: Cell<u32>,
+    glass_tile: Cell<u32>,
     tile_for: Cell<(usize, [bool; 4], bool)>,
     /// Milliseconds they took in the last picture, and how many pixels it had.
     pace: Cell<(f32, f32)>,
@@ -776,6 +785,69 @@ fn next_tile(now: u32, worst: f32, most: u32) -> u32 {
     let fits = (TILE_TIME / worst.max(1e-9)).sqrt().min(TILE as f32) as u32;
     let fits = if fits.is_power_of_two() { fits } else { fits.next_power_of_two() / 2 };
     fits.min(now * 2).max(LEAST_TILE).min(most)
+}
+
+/// The side of a tile on glass that does not take too long, a power of two.
+fn glass_tile(per_pixel: f32) -> u32 {
+    let fits = ((GLASS_TIME / per_pixel.max(1e-9)).sqrt().min(TILE as f32) as u32).max(LEAST_GLASS);
+    1 << fits.ilog2()
+}
+
+/// Finds out while a picture is drawn how large tiles on mirrors and glass may be.
+/// Only their own time counts: a small tile takes longer for each pixel, so it
+/// says little about a large one.
+struct GlassPace {
+    tile: u32,
+    /// The largest tile that never took too long, for the next picture.
+    safe: u32,
+    calm: u32,
+    tiles: u32,
+    time: f32,
+    pixels: f32,
+}
+impl GlassPace {
+    fn new(tile: u32) -> Self {
+        Self { tile, safe: TILE, calm: 0, tiles: 0, time: 0.0, pixels: 0.0 }
+    }
+
+    fn took(&mut self, time: f32, pixels: f32) {
+        self.time += time;
+        self.pixels += pixels;
+        self.tiles += 1;
+        self.calm = if time * 4.0 < GLASS_TIME { self.calm + 1 } else { 0 };
+        if self.calm >= 8 && self.tile < FIRST_TILE {
+            self.tile *= 2;
+            self.calm = 0;
+        }
+        if time > GLASS_TIME * 1.3 {
+            let fits = glass_tile(time / pixels);
+            self.tile = self.tile.min(fits);
+            // The first one waits for everything before it too.
+            if self.tiles > 1 {
+                self.safe = self.safe.min(fits);
+            }
+        }
+    }
+
+    fn next(&self, most: u32) -> u32 {
+        self.safe.min(self.tile * 2).min(most)
+    }
+}
+
+/// Where in the picture something is: left, top, right and bottom. All of it if
+/// that is not known.
+fn seen_in(view: &Mat4, b: &Bounds, wide: f32, high: f32) -> [f32; 4] {
+    let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for k in 0..8 {
+        let at = vec3([b.low.x, b.high.x][k & 1], [b.low.y, b.high.y][k >> 1 & 1], [b.low.z, b.high.z][k >> 2]);
+        let c = *view * at.extend(1.0);
+        if c.w <= NEAR {
+            return [0.0, 0.0, wide, high];
+        }
+        let (x, y) = ((c.x / c.w * 0.5 + 0.5) * wide, (0.5 - c.y / c.w * 0.5) * high);
+        out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+    }
+    [out[0].clamp(0.0, wide), out[1].clamp(0.0, high), out[2].clamp(0.0, wide), out[3].clamp(0.0, high)]
 }
 
 impl Renderer {
@@ -797,6 +869,7 @@ impl Renderer {
             traced: false,
             traced_size: 1.0,
             traced_solid: false,
+            traced_shiny: vec![],
             casts: false,
             targets: None,
             slots: vec![],
@@ -808,6 +881,7 @@ impl Renderer {
             plain: false,
             patience: f32::INFINITY,
             tile: Cell::new(FIRST_TILE),
+            glass_tile: Cell::new(LEAST_GLASS),
             tile_for: Cell::default(),
             pace: Cell::new((0.0, 1.0)),
             gpu,
@@ -1084,6 +1158,7 @@ impl Renderer {
             }).collect::<Vec<_>>());
         }
         let boxes: Vec<Bounds> = found.par_iter().map(|f| f.0).collect();
+        self.traced_shiny = found.iter().filter(|f| self.built.list[f.1.info[1] as usize].surface[0] >= 2.0).map(|f| f.0).collect();
         let (nodes, order) = bvh::build(&boxes, 1);
         let sorted: Vec<Traced> = order.par_iter().map(|i| found[*i as usize].1).collect();
         self.rays[0].write(&self.gpu, bytemuck::cast_slice(&nodes));
@@ -1333,6 +1408,7 @@ impl Renderer {
             let tubes = m.wire_style == WireStyle::Tubes;
             let rgb = |c: Rgb| c.map(|v| v as f32 / 255.0);
             let lit = m.lights.iter().filter(|l| l.enabled).count() as f32;
+            let mut views = [Mat4::IDENTITY; 2];
             for (index, buffer) in self.scene.iter_mut().enumerate().take(eyes) {
                 let side = if index == 0 { -1.0 } else { 1.0 };
                 let view = if stereo { cam.offset(side * p.view.eye_separation * 0.5) } else { cam };
@@ -1347,8 +1423,9 @@ impl Renderer {
                 for (slot, l) in lights.iter_mut().zip(&m.lights) {
                     *slot = [Vec3::from(l.position).extend(l.enabled as u32 as f32).to_array(), Vec3::from(rgb(l.color)).extend(0.0).to_array()];
                 }
+                views[index] = view.view_proj(aspect, shift);
                 let uniform = SceneUniform {
-                    view_proj: view.view_proj(aspect, shift).to_cols_array_2d(),
+                    view_proj: views[index].to_cols_array_2d(),
                     // And how often light is followed further.
                     eye: view.eye.extend(if o.draft && many { 5.0 } else { 14.0 }).to_array(),
                     // World size of half a pixel at unit depth.
@@ -1376,6 +1453,8 @@ impl Renderer {
         let t = self.targets.as_ref().expect("targets were just created");
         let (began, mut drawn, mut worst) = (Instant::now(), 0.0f32, 0.0f32);
         let area = w as f32 * h as f32 * (scale * scale) as f32;
+        // For both eyes together.
+        let pace = std::cell::RefCell::new(GlassPace::new(LEAST_GLASS));
         for eye in 0..eyes {
             let buffers = [&self.scene[eye], &self.instances, &self.vertices, &self.edges, &self.order];
             let entries: Vec<wgpu::BindGroupEntry> = buffers
@@ -1480,23 +1559,47 @@ impl Renderer {
                 let (wide, high) = (w * scale, h * scale);
                 let most = if many || (shaded && self.built.list.len() > 20_000) { SMALL_TILE } else { TILE };
                 let scene = (triangles, [shiny, cast, ground, shaded], o.draft);
-                if self.tile_for.replace(scene) != scene {
+                let before = self.tile_for.replace(scene);
+                if before != scene {
                     self.tile.set(self.tile.get().min(if o.draft { FIRST_TILE } else { FIRST_TILE / 2 }));
+                    // Nobody knows how slow another glass is, so that starts with the least.
+                    let like = before.1 == scene.1 && before.2 == scene.2 && before.0.max(triangles) * 2 <= before.0.min(triangles) * 3;
+                    self.glass_tile.set(if like { (self.glass_tile.get() / 2).clamp(LEAST_GLASS, FIRST_TILE) } else { LEAST_GLASS });
                 }
+                let on_glass: Vec<[f32; 4]> = if shiny { self.traced_shiny.iter().map(|b| seen_in(&views[eye], b, wide as f32, high as f32)).collect() } else { vec![] };
+                let glass = on_glass.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or_default();
+                let glass_area = (glass[2] - glass[0]) * (glass[3] - glass[1]);
+                // The copy nearest to the middle of all, where most of them overlap.
+                let middle = |r: &[f32; 4]| vec2(r[0] + r[2], r[1] + r[3]) * 0.5;
+                let focus = on_glass.iter().map(middle).min_by(|a, b| a.distance_squared(middle(&glass)).total_cmp(&b.distance_squared(middle(&glass))));
+                let is_glass = |x: u32, y: u32, tile: u32| shiny && (x as f32) < glass[2] + 1.0 && (x + tile) as f32 > glass[0] - 1.0 && (y as f32) < glass[3] + 1.0 && (y + tile) as f32 > glass[1] - 1.0;
+                // Begin there, to find out early how slow it can be.
+                let nearest_last = |tiles: &mut [[u32; 3]]| {
+                    if let Some(f) = focus {
+                        let far = |t: &[u32; 3]| f.distance_squared(f.clamp(vec2(t[0] as f32, t[1] as f32), vec2((t[0] + t[2]) as f32, (t[1] + t[2]) as f32)));
+                        tiles.sort_by(|a, b| far(b).total_cmp(&far(a)));
+                    }
+                };
+                pace.borrow_mut().tile = self.glass_tile.get().min(most);
                 // Tiles still to do, the next one last. Too large ones are cut in four.
                 let mut left: Vec<[u32; 3]> = (0..high).step_by(most as usize).rev().flat_map(|y| (0..wide).step_by(most as usize).rev().map(move |x| [x, y, most])).collect();
+                nearest_last(&mut left);
                 let mut running = std::collections::VecDeque::new();
                 let mut clock = Instant::now();
                 let mut quick = 0;
                 // One is always under way while the next is put together.
-                let mut finish = |running: &mut std::collections::VecDeque<(wgpu::SubmissionIndex, f32)>, most: usize| {
+                let mut finish = |running: &mut std::collections::VecDeque<(wgpu::SubmissionIndex, f32, bool)>, most: usize| {
                     while running.len() > most
-                        && let Some((index, pixels)) = running.pop_front()
+                        && let Some((index, pixels, of_glass)) = running.pop_front()
                     {
                         gpu.wait_for(index)?;
                         let took = clock.elapsed().as_secs_f32() * 1000.0;
                         clock = Instant::now();
                         drawn += pixels;
+                        if of_glass {
+                            pace.borrow_mut().took(took, pixels);
+                            continue;
+                        }
                         // Narrow ones at the border say little.
                         if pixels >= (LEAST_TILE * LEAST_TILE) as f32 {
                             worst = worst.max(took / pixels);
@@ -1515,9 +1618,12 @@ impl Renderer {
                     if x >= wide || y >= high {
                         continue;
                     }
-                    if tile > self.tile.get() && tile >= 2 * LEAST_TILE {
+                    let of_glass = is_glass(x, y, tile);
+                    if tile > if of_glass { pace.borrow().tile } else { self.tile.get() } && tile >= 2 * if of_glass { LEAST_GLASS } else { LEAST_TILE } {
                         let half = tile / 2;
-                        left.extend([[x + half, y + half, half], [x, y + half, half], [x + half, y, half], [x, y, half]]);
+                        let mut parts = [[x + half, y + half, half], [x, y + half, half], [x + half, y, half], [x, y, half]];
+                        nearest_last(&mut parts);
+                        left.extend(parts);
                         continue;
                     }
                     let (across, down) = (tile.min(wide - x), tile.min(high - y));
@@ -1546,16 +1652,27 @@ impl Renderer {
                     }
                     drop(pass);
                     let index = self.send(std::mem::replace(&mut enc, gpu.device.create_command_encoder(&Default::default())));
-                    running.push_back((index, (across * down) as f32));
+                    running.push_back((index, (across * down) as f32, of_glass));
                     let (so_far, done, _) = finish(&mut running, 1)?;
-                    let whole = so_far * area * eyes as f32 / done.max(1.0);
-                    if so_far > 200.0 && whole.max(so_far) > self.patience {
+                    let mut whole = so_far * area * eyes as f32 / done.max(1.0);
+                    let mut known = true;
+                    if shiny {
+                        // The glass comes first and says little about the rest.
+                        let g = pace.borrow();
+                        let others = (so_far - g.time).max(0.0) / (done - g.pixels).max(1.0);
+                        whole = (g.time / g.pixels.max(1.0) * glass_area + others * (area - glass_area).max(0.0)) * eyes as f32;
+                        known = g.pixels > glass_area * 0.03 || so_far > self.patience * 0.5;
+                    }
+                    if so_far > 200.0 && known && whole.max(so_far) > self.patience {
                         finish(&mut running, 0)?;
                         self.pace.set((whole.max(so_far), area));
                         return Ok(Stats { too_slow: true, ..Stats::default() });
                     }
                 }
                 let (so_far, _, worst) = finish(&mut running, 0)?;
+                if shiny {
+                    self.glass_tile.set(pace.borrow().next(most));
+                }
                 if eye + 1 == eyes {
                     self.pace.set((so_far, area));
                     self.tile.set(next_tile(self.tile.get(), worst, most));
@@ -1763,6 +1880,45 @@ mod tests {
         assert_eq!(next_tile(128, 0.0, TILE), 256);
         assert_eq!(next_tile(512, 0.0, TILE), 512);
         assert_eq!(next_tile(192, 0.0, SMALL_TILE), SMALL_TILE);
-        assert_eq!(next_tile(128, 1.0, TILE), LEAST_TILE);
+        assert_eq!(next_tile(128, 1.0, TILE), 16);
+        assert_eq!(next_tile(128, 1e6, TILE), LEAST_TILE);
+    }
+
+    #[test]
+    fn no_tile_on_glass_keeps_the_card_busy_for_long() {
+        // Milliseconds that pixels take, with the slow part after so many quick tiles.
+        let longest = |quick: f32, slow: f32, after: u32| {
+            let (mut g, mut worst) = (GlassPace::new(LEAST_GLASS), 0.0f32);
+            for i in 0..200 {
+                let pixels = (g.tile * g.tile) as f32;
+                let time = 0.5 + pixels * if i < after { quick } else { slow };
+                worst = worst.max(time);
+                g.took(time, pixels);
+            }
+            (worst, g.tile, g.next(TILE))
+        };
+        // Forty glass words over each other, with shadows, took a GeForce GT 710 40 ms.
+        for after in [0, 1, 7, 8] {
+            let (worst, tile, next) = longest(0.001, 40.0, after);
+            assert!(worst < 700.0 && tile == LEAST_GLASS && next <= 2 * LEAST_GLASS, "{after}: {worst} {tile} {next}");
+        }
+        // Light work soon gets large ones, and one tile that was held up changes little.
+        assert_eq!(longest(0.0001, 0.0001, 0).1, FIRST_TILE);
+        let mut g = GlassPace::new(64);
+        [1.0, 1.0, 900.0, 1.0].into_iter().for_each(|t| g.took(t, 4096.0));
+        assert!(g.next(TILE) >= 16, "{}", g.next(TILE));
+        (0..60).for_each(|_| g.took(1.0, (g.tile * g.tile) as f32));
+        assert_eq!(g.tile, FIRST_TILE);
+    }
+
+    #[test]
+    fn what_is_seen_where() {
+        let cam = CameraFrame::new(&Camera { elevation: 0.0, azimuth: -90.0, distance: 10.0, fov: 90.0, center_x: 0.0, center_y: 0.0, center_z: 0.0 });
+        let view = cam.view_proj(1.0, Vec2::ZERO);
+        let around = |c: Vec3| seen_in(&view, &Bounds { low: c - 0.01, high: c + 0.01 }, 200.0, 200.0);
+        let [l, t, r, b] = around(vec3(5.0, 0.0, 5.0));
+        assert!(l > 148.0 && r < 152.0 && t > 48.0 && b < 52.0, "{l} {t} {r} {b}");
+        // Behind the camera or around it.
+        assert_eq!(around(vec3(0.0, -20.0, 0.0)), [0.0, 0.0, 200.0, 200.0]);
     }
 }
