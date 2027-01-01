@@ -35,6 +35,8 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("style", labels!(TailStyle)),
         ("order", labels!(WaveOrder)),
         ("way", labels!(ScatterWay)),
+        ("enters", labels!(Entry)),
+        ("leaves", labels!(Exit)),
         ("to", labels!(MusicPart)),
         ("does", labels!(Force)),
         ("look", labels!(Look)),
@@ -269,6 +271,16 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     for (i, o) in project.objects.iter().enumerate() {
         if o.parent.is_some_and(|p| p > i) {
             notes.error(&format!("objects[{i}].parent"), format!("must be 0 (the main form) to {i}; an object grows on an earlier one"));
+        }
+    }
+    // What first comes in during a move is not there before it.
+    for n in 0..=project.objects.len() {
+        let first = project.keyframes.items.iter().enumerate().find_map(|(i, _)| {
+            let t = project.step_of(n, i);
+            (t.enters.is_some() || t.leaves.is_some()).then_some(t.enters.is_some())
+        });
+        if first == Some(true) {
+            project.start_mut(n).absent = 1.0;
         }
     }
     let moves = project.keyframes.items.len();
@@ -640,6 +652,16 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 lay_over(notes, at, f, &mut way);
             }
         }
+        (f, p) if at.ends_with(".enters") || at.ends_with(".leaves") => {
+            let key = if at.ends_with(".enters") { "enters" } else { "leaves" };
+            if p.is_null() {
+                *f = Value::Null;
+            } else if !at.starts_with("moves[") {
+                notes.error(at, "belongs in the transform of a move");
+            } else if let Some(name) = notes.name(at, key, p) {
+                *f = json!(name);
+            }
+        }
         (f, p) if at.ends_with(".becomes") => {
             if p.is_null() {
                 *f = p.clone();
@@ -928,6 +950,13 @@ mod tests {
         assert_eq!(cook(&recipe("")).unwrap().project.stay_of(1), (None, None));
         assert!(cook(&recipe(r#", "arrives": 4"#)).unwrap_err().contains("objects[0].arrives: needs the number of a move, 1 to 3"));
         assert!(cook(&recipe(r#", "arrives": 2, "leaves": 2"#)).unwrap_err().contains("later move"));
+        // Or move by move, as often as one likes, the main form too.
+        let moves = |m: &str| cook(&format!(r#"{{"objects": [{{"shape": "Cone", "parent": null}}], "moves": [{m}]}}"#));
+        let p = moves(r#"{"objects": [{"enters": "grow", "leaves": "just hide"}]}, {"transform": {"leaves": "Shrink"}}, {"objects": [{"enters": "Just show"}]}"#).unwrap().project;
+        let eyes = |n| [0, 1, 2].map(|i| p.eye(n, Some(i)));
+        assert_eq!((eyes(0), eyes(1)), ([true, true, false], [true, false, true]));
+        assert!(!p.eye(1, None) && p.step_of(1, 0).enters == Some(Entry::Grow));
+        assert!(moves(r#"{"transform": {"enters": "explode"}}"#).unwrap_err().contains("Just show, Grow"));
     }
 
     #[test]

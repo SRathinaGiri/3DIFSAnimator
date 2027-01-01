@@ -142,7 +142,7 @@ impl App {
         let mut subject = self.project.clone();
         subject.keyframes = Keyframes::default();
         subject.objects.clear();
-        (subject.hide_main, subject.no_main) = (false, false);
+        (subject.hide_main, subject.no_main, subject.transform.absent) = (false, false, 0.0);
         let sig = signature(&(&subject.shape.text, &subject.shape.kind));
         grid(ui, 3, 0.72, MADE.len(), |ui, size, i| {
             let (kind, name, about) = MADE[i];

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 enum Step {
     Events(Vec<Event>),
     Shot(String),
+    Ctrl(bool),
     Close,
     Crash,
     Lose,
@@ -26,6 +27,7 @@ pub struct Script {
     steps: VecDeque<Step>,
     saving: Arc<AtomicBool>,
     active: bool,
+    ctrl: bool,
 }
 
 impl Script {
@@ -87,6 +89,8 @@ impl Script {
                 Some("text") => push(vec![Event::Text(w[1..].join(" "))]),
                 Some("wait") => (0..n(1) as u32).for_each(|_| push(vec![])),
                 Some("shot") => steps.push_back(Step::Shot(w[1..].join(" "))),
+                // Held down until `ctrl up`.
+                Some("ctrl") => steps.push_back(Step::Ctrl(w.get(1) != Some(&"up"))),
                 Some("close") => steps.push_back(Step::Close),
                 Some("quit") => steps.push_back(Step::Quit),
                 // As if the graphics card were reset, or the program hung.
@@ -97,7 +101,7 @@ impl Script {
                 _ => {}
             }
         }
-        Self { steps, saving: Arc::default(), active: true }
+        Self { steps, saving: Arc::default(), active: true, ctrl: false }
     }
 
     pub fn feed(&mut self, input: &mut RawInput) {
@@ -112,7 +116,7 @@ impl Script {
             && let Some(Step::Events(e)) = self.steps.pop_front()
         {
             let modifiers = e.iter().find_map(|e| if let Event::Key { modifiers, .. } | Event::MouseWheel { modifiers, .. } = e { Some(*modifiers) } else { None });
-            input.events.push(Event::ModifiersChanged(modifiers.unwrap_or_default()));
+            input.events.push(Event::ModifiersChanged(modifiers.unwrap_or(if self.ctrl { Modifiers::CTRL | Modifiers::COMMAND } else { Modifiers::NONE })));
             input.events.extend(e);
         }
     }
@@ -138,6 +142,10 @@ impl Script {
                     }
                     saving.store(false, SeqCst);
                 })));
+                self.steps.pop_front();
+            }
+            Some(Step::Ctrl(down)) => {
+                self.ctrl = *down;
                 self.steps.pop_front();
             }
             Some(Step::Close) => {

@@ -63,7 +63,7 @@ impl App {
         let mut p = self.project.clone();
         p.keyframes = Keyframes::default();
         p.objects.clear();
-        (p.hide_main, p.no_main) = (false, false);
+        (p.hide_main, p.no_main, p.transform.absent) = (false, false, 0.0);
         p.material.glow = 0.0;
         p.shape.tail = Tail::default();
         p

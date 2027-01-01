@@ -243,17 +243,17 @@ impl App {
                     self.focused(|app| app.map_handles(ui, &screen, press, response.clicked()))
                 }
                 Tab::Objects if self.object > 0 && self.show == Show::Selection => self.place_handle(ui, &screen, press),
-                _ if self.show == Show::Selection => self.step_handle(ui, &screen, press),
+                _ if self.show == Show::Selection => self.alike(|app| app.step_handle(ui, &screen, press)),
                 _ => false,
             };
         } else {
             self.grab = None;
         }
         if !busy && response.clicked() && !self.project.objects.is_empty() && !self.playing && self.project.view.mode == ViewMode::Mono {
-            self.pick(&screen, response.interact_pointer_pos());
+            self.pick(&screen, response.interact_pointer_pos(), ui.input(|i| i.modifiers.command));
         }
         if !busy {
-            self.orbit(ui, &response, &screen);
+            self.alike(|app| app.orbit(ui, &response, &screen));
         }
         self.ball(ui, area, &screen);
         if busy || self.grab.is_some() {
@@ -421,7 +421,7 @@ impl App {
     }
 
     /// Choose the object whose copy is under the pointer.
-    fn pick(&mut self, s: &Screen, pointer: Option<Pos2>) {
+    fn pick(&mut self, s: &Screen, pointer: Option<Pos2>, more: bool) {
         let Some(pointer) = pointer else { return };
         let built = self.renderer.placed();
         let mut best: Option<(f32, usize)> = None;
@@ -439,7 +439,7 @@ impl App {
             }
         }
         if let Some((_, object)) = best {
-            self.object = object;
+            self.choose(object, more);
         }
     }
 
@@ -447,7 +447,7 @@ impl App {
         let shape = &self.project.shape;
         let half = crate::ifs::half_size(shape);
         // The chosen object stands in for the main form here.
-        let place = half * timeline::state_before(&self.project, self.selected.map_or(0, |i| i + 1)).transform.spread;
+        let place = half * timeline::arrived(&self.project, self.selected).transform.spread;
         let at = |m: &IfsMap| Vec3::from(m.offset) * place;
         let painter = ui.painter_at(s.rect);
         let pointer = ui.input(|i| i.pointer.latest_pos());

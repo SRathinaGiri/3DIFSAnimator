@@ -53,6 +53,107 @@ impl App {
         ui.add_space(4.0);
     }
 
+    /// Where an object is that is missing in the selected move.
+    fn whereabouts(&self, n: usize) -> String {
+        let p = &self.project;
+        let now = self.selected.map_or(0, |i| i + 1);
+        if let Some(i) = (now..p.keyframes.items.len()).find(|i| p.step_of(n, *i).enters.is_some()) {
+            return format!("Comes in Move {}", i + 1);
+        }
+        match (0..now).rev().find(|i| p.step_of(n, *i).leaves.is_some()) {
+            Some(i) => format!("Left in Move {}", i + 1),
+            None => "In no move yet".into(),
+        }
+    }
+
+    /// The objects in the selected move, each with an eye that brings it in or
+    /// takes it away.
+    pub(super) fn eyes(&mut self, ui: &mut Ui) {
+        const HEIGHT: f32 = 26.0;
+        let index = self.selected;
+        let order: Vec<usize> = self.project.tree().into_iter().filter(|n| *n > 0 || !self.project.no_main).collect();
+        let others = self.others();
+        let here: Vec<usize> = order.iter().copied().filter(|n| self.project.eye(*n, index)).collect();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(if index.is_none() { "Objects at the start" } else { "Objects in this move" }).size(13.0).strong());
+            if here.len() > 1 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let all = others.len() + 1 >= here.len();
+                    let help = "Choose every object in this move, to change them together. Ctrl+click adds or takes out a single one, also in the 3D view.";
+                    if ui.small_button(if all { "Only one" } else { "Choose all" }).on_hover_text(help).clicked() {
+                        self.also = if all { Default::default() } else { (self.object, here.iter().copied().collect()) };
+                        if !all && !here.contains(&self.object) {
+                            self.object = here[0];
+                            self.also.0 = here[0];
+                        }
+                    }
+                });
+            }
+        });
+        let list = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for n in &order {
+                let n = *n;
+                let (lead, chosen) = (self.object == n, self.object == n || others.contains(&n));
+                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
+                let name = self.object_name(n);
+                r.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, &name));
+                let open = self.project.eye(n, index);
+                let hidden = self.project.hidden_by(n, index);
+                let p = ui.painter_at(rect.expand(1.0));
+                p.rect_filled(rect, 5.0, if chosen { look().selection } else if r.hovered() { look().hover } else { look().card });
+                if lead {
+                    p.rect_stroke(rect, 5.0, Stroke::new(1.5, look().accent), StrokeKind::Inside);
+                }
+                let spot = Rect::from_min_size(rect.min, vec2(30.0, HEIGHT));
+                let e = ui.interact(spot, ui.scope_id().with(("eye", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                e.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, open, format!("Eye of {name}")));
+                let color = if e.hovered() { look().accent } else if !open || hidden.is_some() { look().dim } else { look().text };
+                eye(&p, spot.center(), open, color);
+                let dim = !open || hidden.is_some();
+                let indent = (self.project.level_of(n) as f32 * 12.0).min(60.0);
+                let says = match (hidden, index) {
+                    _ if !open => self.whereabouts(n),
+                    (Some(on), _) => format!("hidden with {}", self.object_number(on)),
+                    (None, Some(i)) => {
+                        let t = self.project.step_of(n, i);
+                        let comes = t.enters.map(|e| match e { Entry::Show => "appears", Entry::Grow => "grows in" });
+                        let goes = t.leaves.map(|l| match l { Exit::Hide => "then goes", Exit::Shrink => "shrinks away" });
+                        [comes, goes].into_iter().flatten().collect::<Vec<_>>().join(", ")
+                    }
+                    _ => String::new(),
+                };
+                let status = p.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, says, FontId::proportional(10.5), look().dim);
+                let clip = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(status.left() - 6.0, rect.max.y)));
+                clip.text(rect.left_center() + vec2(32.0 + indent, 0.0), Align2::LEFT_CENTER, &name, FontId::proportional(13.0), if dim { look().dim } else { look().text });
+                let help = match (open, index) {
+                    (true, None) => "Let it be away at the start",
+                    (true, _) => "Take it away from this move on, until a later move brings it back",
+                    (false, None) => "Have it there from the start",
+                    (false, _) => "Bring it into this move. It stays for the next ones.",
+                };
+                if e.on_hover_text(help).clicked() {
+                    // One eye of several chosen objects opens or closes them all.
+                    let family = if chosen && !others.is_empty() { others.iter().copied().chain([self.object]).collect() } else { vec![n] };
+                    family.into_iter().for_each(|n| self.project.set_eye(n, index, !open));
+                    self.show_selection();
+                } else if r.on_hover_text(format!("Edit {name}. Ctrl+click to choose several.")).clicked() {
+                    let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                    self.choose(n, more);
+                }
+            }
+        };
+        if order.len() > 9 {
+            ScrollArea::vertical().max_height(9.5 * (HEIGHT + 2.0)).auto_shrink([false, true]).show(ui, list);
+        } else {
+            ui.scope(list);
+        }
+        if !others.is_empty() {
+            note(ui, &format!("{} objects are chosen. What you change below changes in all of them.", others.len() + 1));
+        }
+    }
+
     /// Settle a new object: list it behind the one it grows on and choose it.
     pub(super) fn choose_new(&mut self, n: usize) {
         // Colours of its own, so each level stands out.
@@ -75,6 +176,7 @@ impl App {
         let new = |n: usize| numbers.get(n).copied().flatten();
         self.object = new(self.object).unwrap_or(*self.project.listed().start());
         self.folded = self.folded.iter().filter_map(|n| new(*n)).collect();
+        self.also.1.clear();
     }
 
     /// One more level of an object on itself, on the deepest there is.
@@ -199,7 +301,7 @@ impl App {
             note(ui, "Press + on an object to grow something on it.");
         }
         note(ui, &match self.arrival() {
-            Some(i) => format!("New objects grow in during Move {}. Select Start to have them from the beginning.", i + 1),
+            Some(i) => format!("New objects grow in during Move {}. Select Start to have them from the beginning. The eyes on the right say what is there in each move.", i + 1),
             None => "New objects are there from the start. Select a move on the timeline to make them grow in during it.".into(),
         });
         if !room {
@@ -269,7 +371,7 @@ impl App {
             [alone.material.gradient_left, alone.material.gradient_mid, alone.material.gradient_right] = o.colors;
         }
         alone.objects.clear();
-        (alone.hide_main, alone.no_main) = (false, false);
+        (alone.hide_main, alone.no_main, alone.transform.absent) = (false, false, 0.0);
         alone.keyframes = Keyframes::default();
         alone.material.glow = 0.0;
         alone.shape.tail = Tail::default();
@@ -297,13 +399,8 @@ impl App {
             Some(Object { parent: None, .. }) => ", on its own".into(),
             Some(o) => format!(", {} {}", if self.project.follows(n) { "on" } else { "loose on" }, self.object_number(o.parent.unwrap_or(0))),
         };
-        let (count, place) = if n > 0 && pose.of(n).absent > 0.999 {
-            let when = match self.project.stay_of(n) {
-                (Some(a), l) if self.selected.is_none_or(|s| s < a) || l.is_none() => format!("Grows in during Move {}", a + 1),
-                (_, Some(l)) => format!("Gone since Move {}", l + 1),
-                _ => "Not in this pose".into(),
-            };
-            (when, String::new())
+        let (count, place) = if pose.of(n).absent > 0.999 {
+            (self.whereabouts(n), String::new())
         } else {
             (if copies == 1 { "Single".to_owned() } else { format!("{copies} copies") }, place)
         };
@@ -325,7 +422,7 @@ impl App {
             wish = Some(Wish::Delete(n));
         }
         let mut show = visible;
-        if ui.put(place(1.0), Checkbox::without_text(&mut show)).on_hover_text("Draw this object. What grows on it stays.").changed() {
+        if ui.put(place(1.0), Checkbox::without_text(&mut show)).on_hover_text("Draw this object at all. What grows on it stays. To hide it in some moves only, use the eyes on the right.").changed() {
             if n == 0 { self.project.hide_main = !show } else { self.project.objects[n - 1].visible = show }
         }
         let grow = ui.scope_builder(UiBuilder::new().max_rect(place(2.0)).layout(Layout::centered_and_justified(Direction::TopDown)), |ui| ui.add_enabled(room, Button::new(RichText::new("+").strong().color(look().on_accent)).fill(look().accent).small().min_size(Vec2::splat(20.0)))).inner;
@@ -407,7 +504,7 @@ impl App {
         }
         // Let go of a parent that comes later, it would be there before it.
         if still {
-            let line = std::iter::successors(Some(parent), |p| self.project.parent_of(*p)).filter(|p| *p > 0);
+            let line = std::iter::successors(Some(parent), |p| self.project.parent_of(*p));
             let first = line.filter_map(|p| self.project.stay_of(p).0).max();
             let (arrives, leaves) = self.project.stay_of(n);
             if first > arrives {
@@ -713,41 +810,9 @@ impl App {
         self.bend = (0, None);
     }
 
-    /// When the object comes and goes.
-    fn stay(&mut self, ui: &mut Ui) {
-        heading(ui, "When");
-        let n = self.object;
-        let moves = self.project.keyframes.items.len();
-        let (was_in, was_out) = self.project.stay_of(n);
-        let (mut arrives, mut leaves) = (was_in, was_out);
-        let during = |what: &str, m: usize| format!("{what} during Move {}", m + 1);
-        let width = ui.available_width();
-        let text = arrives.map_or("There from the start".into(), |m| during("Grows in", m));
-        ComboBox::from_id_salt("arrives").width(width).selected_text(text).show_ui(ui, |ui| {
-            ui.selectable_value(&mut arrives, None, "There from the start");
-            for m in 0..moves {
-                ui.selectable_value(&mut arrives, Some(m), during("Grows in", m));
-            }
-        });
-        let first = arrives.map_or(0, |a| a + 1);
-        let text = leaves.map_or("Stays to the end".into(), |m| during("Shrinks away", m));
-        ComboBox::from_id_salt("leaves").width(width).selected_text(text).show_ui(ui, |ui| {
-            ui.selectable_value(&mut leaves, None, "Stays to the end");
-            for m in first..moves {
-                ui.selectable_value(&mut leaves, Some(m), during("Shrinks away", m));
-            }
-        });
-        if (arrives, leaves) != (was_in, was_out) {
-            self.project.set_stay(n, arrives, leaves);
-            // Show the pose where the object is whole.
-            self.select(if arrives != was_in { arrives } else { leaves.map_or(self.selected, |l| l.checked_sub(1)) });
-        }
-    }
-
     fn placement(&mut self, ui: &mut Ui) {
         let index = self.object - 1;
         self.following(ui);
-        self.stay(ui);
         heading(ui, "Grows on");
         let own = self.project.family(self.object);
         let parent = self.project.objects[index].parent;
@@ -851,6 +916,22 @@ impl App {
                 }
             }
         });
+    }
+}
+
+/// An open eye, or a closed one.
+fn eye(p: &Painter, at: Pos2, open: bool, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let lid = |way: f32| -> Vec<Pos2> { (0..=12).map(|i| i as f32 / 6.0 - 1.0).map(|x| at + vec2(x * 8.0, way * 4.6 * (1.0 - x * x))).collect() };
+    p.add(epaint::Shape::line(lid(1.0), stroke));
+    if open {
+        p.add(epaint::Shape::line(lid(-1.0), stroke));
+        p.circle_filled(at, 2.4, color);
+    } else {
+        for x in [-0.6, 0.0, 0.6_f32] {
+            let from = at + vec2(x * 8.0, 4.6 * (1.0 - x * x));
+            p.line_segment([from, from + vec2(x * 3.0, 3.0)], stroke);
+        }
     }
 }
 

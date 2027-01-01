@@ -228,6 +228,9 @@ pub struct App {
     object: usize,
     /// Objects whose family is folded away in the list.
     folded: std::collections::BTreeSet<usize>,
+    /// Objects that are changed together with the chosen one, and which that
+    /// was. They are let go once another is chosen.
+    also: (usize, std::collections::BTreeSet<usize>),
     /// The object that waits for an answer before it goes with its family.
     deleting: Option<usize>,
     /// Words typed before there is a text.
@@ -520,6 +523,7 @@ impl App {
             selected: None,
             object: 0,
             folded: Default::default(),
+            also: Default::default(),
             deleting: None,
             words: "2027".into(),
             font_search: String::new(),
@@ -669,6 +673,7 @@ impl App {
         self.selected = None;
         self.object = 0;
         self.folded.clear();
+        self.also.1.clear();
         self.deleting = None;
         self.look = None;
         self.map = 0;
@@ -763,6 +768,7 @@ impl App {
             self.selected = self.selected.map(|i| i.min(moves - 1));
             self.object = self.object.min(self.project.objects.len());
             self.folded.clear();
+            self.also.1.clear();
             self.deleting = None;
         }
     }
@@ -805,6 +811,60 @@ impl App {
         result
     }
 
+    /// The objects changed together with the chosen one, if they are there in
+    /// the selected move.
+    fn others(&self) -> Vec<usize> {
+        let (of, also) = &self.also;
+        also.iter().copied().filter(|n| *of == self.object && *n != self.object && self.project.listed().contains(n) && self.project.eye(*n, self.selected)).collect()
+    }
+
+    /// Choose an object, or with `more` add it to the chosen ones or take it out.
+    fn choose(&mut self, n: usize, more: bool) {
+        let mut all = self.others();
+        if !more {
+            (self.object, all) = (n, vec![]);
+        } else if n == self.object {
+            // Another one takes the lead.
+            let Some(next) = all.pop() else { return };
+            self.object = next;
+        } else if let Some(at) = all.iter().position(|o| *o == n) {
+            all.remove(at);
+        } else if self.project.eye(n, self.selected) {
+            all.push(self.object);
+            self.object = n;
+        }
+        self.also = (self.object, all.into_iter().collect());
+        self.map = 0;
+    }
+
+    /// Let an edit of the chosen object change the same settings of the others.
+    fn alike<R>(&mut self, edit: impl FnOnce(&mut Self) -> R) -> R {
+        let others = self.others();
+        if others.is_empty() {
+            return edit(self);
+        }
+        let (object, selected) = (self.object, self.selected);
+        let start = self.project.start_of(object).absent;
+        let before = *self.selected_transform();
+        let result = edit(self);
+        if (self.object, self.selected) != (object, selected) {
+            return result;
+        }
+        let after = *self.selected_transform();
+        let began = self.project.start_of(object).absent != start;
+        if let Some(i) = selected.filter(|_| before.enters != after.enters || began) {
+            others.iter().for_each(|n| self.project.set_entry(*n, i, after.enters.unwrap_or_default()));
+        }
+        if let Some(i) = selected.filter(|_| before.leaves != after.leaves) {
+            others.iter().for_each(|n| self.project.set_exit(*n, i, after.leaves));
+        }
+        for n in others {
+            let t = self.transform_of(n);
+            *t = t.with_changes(&before, &after);
+        }
+        result
+    }
+
     fn select(&mut self, which: Option<usize>) {
         self.selected = which;
         self.show_selection();
@@ -821,7 +881,7 @@ impl App {
         let mut pose = timeline::pose_at(&self.project, self.frame);
         if self.show == Show::Selection && !self.playing {
             let progress = pose.progress;
-            pose = timeline::state_before(&self.project, self.selected.map_or(0, |i| i + 1));
+            pose = timeline::arrived(&self.project, self.selected);
             pose.progress = progress;
         }
         if let Some(look) = self.look {

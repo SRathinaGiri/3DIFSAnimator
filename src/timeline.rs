@@ -1,6 +1,6 @@
 //! Keyframe evaluation: which transform and camera apply at a given frame.
 
-use crate::project::{Beat, Camera, Easing, KeyframeConfig, MAX_ITERATIONS, Project, Transform};
+use crate::project::{Beat, Camera, Easing, Entry, Exit, KeyframeConfig, MAX_ITERATIONS, Project, Transform};
 
 /// Fully resolved animated state for one frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +94,32 @@ pub fn state_before(p: &Project, index: usize) -> Pose {
         frame: segment_start(p, index) as f32,
     };
     p.keyframes.items[..index].iter().fold(start, |s, k| s.then(&k.config))
+}
+
+/// The state a move leads to, before anything leaves, or that at the start.
+pub fn arrived(p: &Project, index: Option<usize>) -> Pose {
+    let Some(i) = index else { return state_before(p, 0) };
+    let from = state_before(p, i);
+    let mut step = p.keyframes.items[i].config.clone();
+    std::iter::once(&mut step.transform).chain(&mut step.objects).for_each(|t| t.leaves = None);
+    Pose { frame: segment_start(p, i + 1) as f32, ..from.then(&step) }
+}
+
+/// How much of an object is missing during a move that it comes into or leaves.
+fn absence(from: f32, step: &Transform, linear: f32, easing: Easing) -> f32 {
+    let both = step.enters == Some(Entry::Grow) && step.leaves == Some(Exit::Shrink);
+    // Who comes and goes in one move has half of it for each.
+    let (coming, going) = if both { (linear * 2.0, linear * 2.0 - 1.0) } else { (linear, linear) };
+    let missing = match step.enters {
+        Some(Entry::Grow) => 1.0 - ease(coming, easing),
+        Some(Entry::Show) => 0.0,
+        None => from,
+    };
+    match step.leaves {
+        Some(Exit::Shrink) if going > 0.0 => missing + (1.0 - missing) * ease(going, easing),
+        // Gone with the next move, and there to the last picture of this one.
+        _ => missing,
+    }
 }
 
 /// The state at the start of every move and at the end of the last one.
@@ -257,6 +283,12 @@ fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Po
         progress: (frame / denom as f32).min(1.0),
         frame,
     };
+    for n in 0..=p.objects.len() {
+        let step = p.step_of(n, index);
+        if step.enters.is_some() || step.leaves.is_some() {
+            pose.of_mut(n).absent = absence(from.of(n).absent, step, linear, key.easing);
+        }
+    }
     dance(p, &mut pose, heard);
     pose
 }

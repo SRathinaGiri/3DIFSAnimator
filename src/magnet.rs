@@ -48,7 +48,7 @@ pub fn fields(p: &Project, pose: &Pose) -> Vec<Field> {
         .filter_map(|n| {
             let (shape, tr) = (p.shape_of(n), pose.of(n));
             let m = &shape.magnet;
-            let there = if n == 0 { 1.0 } else { 1.0 - tr.absent };
+            let there = 1.0 - tr.absent;
             let strength = m.strength * (1.0 - tr.rest.clamp(0.0, 1.0)) * there.clamp(0.0, 1.0);
             if strength == 0.0 {
                 return None;

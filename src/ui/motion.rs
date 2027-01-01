@@ -170,7 +170,7 @@ impl App {
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 7.0, if r.hovered() { look().hover } else { look().card });
 
-        let pose = timeline::state_before(&self.project, index.map_or(0, |i| i + 1));
+        let pose = timeline::arrived(&self.project, index);
         let q = &self.project;
         let forms: Vec<_> = (0..=q.objects.len()).flat_map(|n| q.forms_before(n, index.map_or(0, |i| i + 1)).pop()).map(|s| (s.kind, s.says)).collect();
         let sig = super::thumbs::signature(&(forms, &q.shape, &q.objects, q.hide_main, &q.material, &pose.transform, &pose.objects, &pose.camera, q.view.background_color, q.needs_history().then(|| (&q.keyframes, &q.transform, pose.frame))));
@@ -218,8 +218,8 @@ impl App {
         ui.add_space(2.0);
         ui.label(RichText::new(self.selected.map_or("Start".to_owned(), |i| format!("Move {}", i + 1))).size(17.0).strong());
         note(ui, if self.selected.is_none() { "How the animation begins" } else { "What changes during this move" });
-        self.object_chips(ui);
-        self.focused(|app| app.pose_controls(ui));
+        self.eyes(ui);
+        self.alike(|app| app.focused(|app| app.pose_controls(ui)));
         ui.add_space(12.0);
     }
 
@@ -338,12 +338,6 @@ impl App {
     fn pose_controls(&mut self, ui: &mut Ui) {
         let selected = self.selected;
         let before = (self.project.transform, self.project.camera, self.project.keyframes.items.clone());
-        let fractal = self.project.shape.structure != StructureKind::None;
-        let warped = self.project.shape.warp != Warp::None;
-        let on_path = self.project.shape.path.points.len() > 1;
-        let morphs = warped || crate::equations::morphs(self.project.shape.structure);
-        let folds = self.project.shape.fold_mode == FoldMode::PolyFold || self.project.shape.kind == ShapeKind::Petal;
-
         if let Some(i) = selected {
             let k = &mut self.project.keyframes.items[i];
             heading(ui, "Timing");
@@ -363,8 +357,61 @@ impl App {
             });
         }
 
+        if let Some(i) = selected.filter(|i| !self.project.eye(0, Some(*i))) {
+            ui.add_space(8.0);
+            note(ui, &format!("This object is not in Move {}. Open its eye above to bring it in.", i + 1));
+        } else {
+            self.object_controls(ui, selected);
+        }
+        self.camera_controls(ui, selected);
+        // Edits here are about the selected pose, so bring it into view.
+        if before != (self.project.transform, self.project.camera, self.project.keyframes.items.clone()) {
+            self.show_selection();
+        }
+    }
+
+    /// How the object comes into the move.
+    fn entry(&mut self, ui: &mut Ui, index: usize) {
+        if !self.project.can_enter(0, index) {
+            return;
+        }
+        heading(ui, "Entry");
+        let now = self.project.step_of(0, index).enters.unwrap_or_default();
+        ui.horizontal(|ui| {
+            for (way, about) in Entry::ALL.iter().zip(["It is there from the first picture of this move", "It grows from nothing to its full size during this move"]) {
+                if ui.selectable_label(now == *way, way.label()).on_hover_text(about).clicked() {
+                    self.project.set_entry(0, index, *way);
+                }
+            }
+        });
+    }
+
+    /// How the object goes at the end of the move, if it does.
+    fn exit(&mut self, ui: &mut Ui, index: usize) {
+        heading(ui, "Exit");
+        let now = self.project.step_of(0, index).leaves;
+        let ways = [(None, "Stays", "It is there in the next move too"), (Some(Exit::Hide), Exit::Hide.label(), "It is gone once this move is over"), (Some(Exit::Shrink), Exit::Shrink.label(), "It shrinks to nothing during this move")];
+        ui.horizontal(|ui| {
+            for (way, name, about) in ways {
+                if ui.selectable_label(now == way, name).on_hover_text(about).clicked() {
+                    self.project.set_exit(0, index, way);
+                }
+            }
+        });
+    }
+
+    fn object_controls(&mut self, ui: &mut Ui, selected: Option<usize>) {
+        let fractal = self.project.shape.structure != StructureKind::None;
+        let warped = self.project.shape.warp != Warp::None;
+        let on_path = self.project.shape.path.points.len() > 1;
+        let morphs = warped || crate::equations::morphs(self.project.shape.structure);
+        let folds = self.project.shape.fold_mode == FoldMode::PolyFold || self.project.shape.kind == ShapeKind::Petal;
         if let Some(i) = selected {
+            self.entry(ui, i);
             self.becomes(ui, i);
+        } else if !self.project.eye(0, None) {
+            ui.add_space(4.0);
+            note(ui, "Not there at the start. This is how it is when it first comes in.");
         }
         self.scatter(ui, selected);
         self.magnet_works(ui, selected);
@@ -425,8 +472,13 @@ impl App {
         if !base {
             slider(ui, "Hue", &mut t.hue, -360.0..=360.0, 0.0, "°", "Shift the colours during this move");
         }
+        if let Some(i) = selected {
+            self.exit(ui, i);
+        }
+    }
 
-        heading(ui, if base { "Camera" } else { "Camera movement" });
+    fn camera_controls(&mut self, ui: &mut Ui, selected: Option<usize>) {
+        heading(ui, if selected.is_none() { "Camera" } else { "Camera movement" });
         match selected {
             None => {
                 let c = &mut self.project.camera;
@@ -452,10 +504,6 @@ impl App {
                     *m = CameraMotion::default();
                 }
             }
-        }
-        // Edits here are about the selected pose, so bring it into view.
-        if before != (self.project.transform, self.project.camera, self.project.keyframes.items.clone()) {
-            self.show_selection();
         }
     }
 }
@@ -491,7 +539,9 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         hue: -t.hue,
         warp: -t.warp,
         morph: -t.morph,
-        absent: back(t.absent, a.absent, b.absent),
+        absent: if t.enters.is_some() || t.leaves.is_some() { 0.0 } else { back(t.absent, a.absent, b.absent) },
+        enters: t.leaves.map(|l| if l == Exit::Hide { Entry::Show } else { Entry::Grow }),
+        leaves: t.enters.map(|e| if e == Entry::Show { Exit::Hide } else { Exit::Shrink }),
         raise: -t.raise,
         raise_step: -t.raise_step,
         turn_x: -t.turn_x,
@@ -569,6 +619,31 @@ mod tests {
         p.keyframes.items[0].config.transform.becomes = Some(ShapeKind::Star);
         p.keyframes.items.push(reversed(&p, 0));
         assert_eq!(p.forms_of(0).iter().map(|s| s.kind).collect::<Vec<_>>(), [ShapeKind::Cone, ShapeKind::Star, ShapeKind::Cone]);
+    }
+
+    #[test]
+    fn a_reversed_move_brings_back_what_left() {
+        let mut p = Project::default();
+        p.objects = vec![Object { parent: None, ..Object::default() }; 2];
+        p.sanitize();
+        p.set_exit(1, 0, Some(Exit::Hide));
+        p.set_entry(2, 0, Entry::Grow);
+        let back = reversed(&p, 0);
+        p.keyframes.items.push(back);
+        p.sanitize();
+        let (one, two) = (p.step_of(1, 1), p.step_of(2, 1));
+        assert_eq!((one.enters, one.leaves, two.enters, two.leaves), (Some(Entry::Show), None, None, Some(Exit::Shrink)));
+        let there = |i| (1..3).map(|n| timeline::state_before(&p, i).of(n).absent).collect::<Vec<_>>();
+        assert_eq!([0, 1, 2].map(there), [[0.0, 1.0], [1.0, 0.0], [0.0, 1.0]]);
+    }
+
+    #[test]
+    fn a_shared_change_leaves_the_rest_alone() {
+        let before = Transform { rotate_z: 10.0, hue: 5.0, ..Transform::default() };
+        let after = Transform { rotate_z: 45.0, scatter: 1.0, flies: Some(Scatter { way: ScatterWay::Fall, ..Scatter::default() }), enters: Some(Entry::Grow), ..before };
+        let other = Transform { rotate_z: -3.0, add_x: 2.0, hue: 7.0, leaves: Some(Exit::Shrink), ..Transform::default() };
+        let want = Transform { rotate_z: 45.0, scatter: 1.0, flies: after.flies, ..other };
+        assert_eq!(other.with_changes(&before, &after), want);
     }
 
     #[test]

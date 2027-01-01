@@ -132,8 +132,19 @@ along a spiral like through a whip, children let go of their parent one by one, 
 flower opens petal by petal. All copies arrive by the end of each move, so the poses on
 the timeline stay as they are; tick *Flows on* for a wave that never stops, in a loop.
 
+**Every move has its own list of objects**, on the right, with an eye for each, like the
+layers of a picture. What was there in one move is there in the next, as that move left it.
+Close an eye and the object is gone from that move on; open it in a later move and it comes
+back, as often as you like. A closed object hides what grows on it, and what grows on it has
+eyes of its own. Under *Entry* choose how an object comes into a move: it just shows or
+grows. Under *Exit* choose whether it stays, just hides or shrinks away.
+
+**Change several objects at once:** hold Ctrl and click them in that list or in the 3D view,
+or press *Choose all*. What you then change on the right changes in all of them. Afterwards
+click a single one to set it apart again.
+
 An object can be there from the start or **grow in during a move**. Select the move on
-the timeline first and add the object, or choose under *When*. Start with a sphere, let
+the timeline first and add the object. Start with a sphere, let
 Move 1 wind it into a spiral, and let the spiral grow on itself only in Move 2. It can
 shrink away again in a later move.
 

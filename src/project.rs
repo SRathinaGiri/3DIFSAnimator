@@ -203,6 +203,20 @@ label_enum!(ScatterWay {
     Fall = "Fall",
 });
 
+label_enum!(
+/// How an object comes into a move.
+Entry {
+    Show = "Just show",
+    Grow = "Grow",
+});
+
+label_enum!(
+/// How an object goes at the end of a move.
+Exit {
+    Hide = "Just hide",
+    Shrink = "Shrink",
+});
+
 label_enum!(FoldMode {
     None = "None",
     Mirror = "Mirror",
@@ -952,8 +966,12 @@ pub struct Transform {
     /// Phase in degrees that carries a curve or equation through its shapes.
     pub morph: f32,
     /// How much of an object is missing: 0 is all there, 1 is not there yet.
-    /// A move changes it by -1 to grow the object in and by 1 to take it away.
+    /// A move may change it in part; for the whole way see the next two.
     pub absent: f32,
+    /// How the object comes in during this move, if it was not there before, and
+    /// how it goes at the end, or none if it stays. Only for moves.
+    pub enters: Option<Entry>,
+    pub leaves: Option<Exit>,
     /// Degrees each copy is lifted out of the flat plane about the centre, from
     /// 0 lying flat to 90 upright. With a PolyFold this opens and closes a flower.
     pub raise: f32,
@@ -994,41 +1012,47 @@ pub struct Transform {
 }
 impl Default for Transform {
     fn default() -> Self {
-        Self {
-            scale_x: 1.0,
-            scale_y: 1.0,
-            scale_z: 1.0,
-            rotate_x: 0.0,
-            rotate_y: 0.0,
-            rotate_z: 0.0,
-            add_x: 0.0,
-            add_y: 0.0,
-            add_z: 0.0,
-            iterations: 0.0,
-            twist: 0.0,
-            spread: 1.0,
-            hue: 0.0,
-            warp: 0.0,
-            morph: 0.0,
-            absent: 0.0,
-            raise: 0.0,
-            raise_step: 0.0,
-            turn_x: 0.0,
-            turn_y: 0.0,
-            turn_z: 0.0,
-            grip: 0.0,
-            scatter: 0.0,
-            flies: None,
-            flew: None,
-            veered: 0.0,
-            rest: 0.0,
-            travel: 0.0,
-            becomes: None,
-            says: Words::NONE,
-            form: 0.0,
-            beat: Beat::default(),
-        }
+        Self::STILL
     }
+}
+impl Transform {
+    /// A step that changes nothing.
+    pub const STILL: Self = Self {
+        scale_x: 1.0,
+        scale_y: 1.0,
+        scale_z: 1.0,
+        rotate_x: 0.0,
+        rotate_y: 0.0,
+        rotate_z: 0.0,
+        add_x: 0.0,
+        add_y: 0.0,
+        add_z: 0.0,
+        iterations: 0.0,
+        twist: 0.0,
+        spread: 1.0,
+        hue: 0.0,
+        warp: 0.0,
+        morph: 0.0,
+        absent: 0.0,
+        enters: None,
+        leaves: None,
+        raise: 0.0,
+        raise_step: 0.0,
+        turn_x: 0.0,
+        turn_y: 0.0,
+        turn_z: 0.0,
+        grip: 0.0,
+        scatter: 0.0,
+        flies: None,
+        flew: None,
+        veered: 0.0,
+        rest: 0.0,
+        travel: 0.0,
+        becomes: None,
+        says: Words::NONE,
+        form: 0.0,
+        beat: Beat { size: 0.0, pulse: 0.0, jump: 0.0 },
+    };
 }
 impl Transform {
     pub fn base_default() -> Self {
@@ -1043,6 +1067,17 @@ impl Transform {
     /// Whether this move leads to another [`Stage`].
     pub fn changes_form(&self) -> bool {
         self.becomes.is_some() || !self.says.is_empty()
+    }
+
+    /// Itself, with whatever differs between two others set as in the second.
+    /// When it is there is left alone.
+    pub fn with_changes(&self, before: &Transform, after: &Transform) -> Transform {
+        let fields = |t: &Transform| serde_json::to_value(t).expect("a transform serialises");
+        let (mut mine, a, b) = (fields(self), fields(before), fields(after));
+        for (k, v) in b.as_object().into_iter().flatten().filter(|(k, v)| a[k.as_str()] != **v && !["absent", "enters", "leaves"].contains(&k.as_str())) {
+            mine[k.as_str()] = v.clone();
+        }
+        Transform { form: self.form, beat: self.beat, ..serde_json::from_value(mine).unwrap_or(*self) }
     }
 
     /// The state reached after applying `step` on top of `self`.
@@ -1063,7 +1098,13 @@ impl Transform {
             hue: self.hue + step.hue,
             warp: self.warp + step.warp,
             morph: self.morph + step.morph,
-            absent: (self.absent + step.absent).clamp(0.0, 1.0),
+            absent: match (step.enters, step.leaves) {
+                (_, Some(_)) => 1.0,
+                (Some(_), None) => 0.0,
+                _ => (self.absent + step.absent).clamp(0.0, 1.0),
+            },
+            enters: None,
+            leaves: None,
             raise: self.raise + step.raise,
             raise_step: self.raise_step + step.raise_step,
             turn_x: self.turn_x + step.turn_x,
@@ -1102,6 +1143,8 @@ impl Transform {
             warp: l(self.warp, o.warp),
             morph: l(self.morph, o.morph),
             absent: l(self.absent, o.absent),
+            enters: None,
+            leaves: None,
             raise: l(self.raise, o.raise),
             raise_step: l(self.raise_step, o.raise_step),
             turn_x: l(self.turn_x, o.turn_x),
@@ -1712,13 +1755,13 @@ impl Project {
             size: if base.parent.is_some() { base.size } else { Object::default().size },
             shape: Shape { path: Route::default(), magnet: Magnet::default(), ..self.shape_of(on).clone() },
             // The parent's hue and turn already reach what grows on it.
-            transform: Transform { hue: 0.0, absent: 0.0, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..transform },
+            transform: Transform { hue: 0.0, absent: 0.0, enters: None, leaves: None, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..transform },
             ..base
         };
         let n = self.add_object(object);
         for k in &mut self.keyframes.items {
             let step = if on == 0 { k.config.transform } else { k.config.objects[on - 1] };
-            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..step };
+            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, enters: None, leaves: None, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..step };
         }
         loop {
             // Count at every pose, as copies may only be added by a later move.
@@ -1787,7 +1830,7 @@ impl Project {
         let (lets_go, returns) = self.grip_of(object);
         // Not before everything it grows on has come.
         let line = std::iter::successors(Some(object), |n| self.parent_of(*n));
-        let arrives = line.filter(|n| *n > 0).filter_map(|n| self.stay_of(n).0).max();
+        let arrives = line.filter_map(|n| self.stay_of(n).0).max();
         let first = segment_start(self, lets_go.max(arrives).unwrap_or(0)) as f32;
         let start = pose_between(self, first);
         let mut left = 0.0;
@@ -1821,10 +1864,10 @@ impl Project {
         // A parent that has gone since is still there for this object.
         if left < 1.0 {
             let now = pose_between(self, frame);
-            seen.objects.iter_mut().zip(now.objects).for_each(|(t, n)| t.absent = n.absent * left);
+            (0..=self.objects.len()).for_each(|n| seen.of_mut(n).absent = now.of(n).absent * left);
         }
         let mut start = start;
-        start.objects.iter_mut().for_each(|t| t.absent = 0.0);
+        (0..=self.objects.len()).for_each(|n| start.of_mut(n).absent = 0.0);
         Ties { seen, start }
     }
 
@@ -1852,45 +1895,165 @@ impl Project {
         }
     }
 
-    /// The moves during which an object grows in and shrinks away, if any.
+    /// The state of an object at the start, and what a move does to it.
+    pub fn start_of(&self, object: usize) -> &Transform {
+        if object == 0 { &self.transform } else { &self.objects[object - 1].transform }
+    }
+
+    pub fn start_mut(&mut self, object: usize) -> &mut Transform {
+        if object == 0 { &mut self.transform } else { &mut self.objects[object - 1].transform }
+    }
+
+    pub fn step_of(&self, object: usize, index: usize) -> &Transform {
+        let c = &self.keyframes.items[index].config;
+        if object == 0 { &c.transform } else { c.objects.get(object - 1).unwrap_or(&Transform::STILL) }
+    }
+
+    pub fn step_mut(&mut self, object: usize, index: usize) -> &mut Transform {
+        let c = &mut self.keyframes.items[index].config;
+        if object == 0 { &mut c.transform } else { &mut c.objects[object - 1] }
+    }
+
+    /// Keep only what makes sense: nothing comes in twice without having gone,
+    /// and nothing goes that is not there.
+    fn settle_stay(&mut self, object: usize) {
+        let mut absent = self.start_of(object).absent;
+        for i in 0..self.keyframes.items.len() {
+            let t = self.step_mut(object, i);
+            let away = absent > 0.999;
+            if t.enters.is_none() && away && t.absent < -0.999 {
+                t.enters = Some(Entry::Grow);
+            }
+            if !away {
+                t.enters = None;
+            }
+            let here = !away || t.enters.is_some();
+            if t.leaves.is_none() && here && t.absent > 0.999 {
+                t.leaves = Some(Exit::Shrink);
+            }
+            if !here {
+                t.leaves = None;
+            }
+            if t.enters.is_some() || t.leaves.is_some() {
+                t.absent = 0.0;
+            }
+            absent = match (t.enters, t.leaves) {
+                (_, Some(_)) => 1.0,
+                (Some(_), None) => 0.0,
+                _ => (absent + t.absent).clamp(0.0, 1.0),
+            };
+        }
+    }
+
+    /// Whether an object itself is there when a move begins, or at the start.
+    pub fn there_before(&self, object: usize, index: usize) -> bool {
+        (0..index).fold(*self.start_of(object), |t, i| t.then(self.step_of(object, i))).absent <= 0.999
+    }
+
+    /// Whether the eye of an object is open in a move, or at the start.
+    pub fn eye(&self, object: usize, index: Option<usize>) -> bool {
+        let step = index.map(|i| self.step_of(object, i));
+        step.is_some_and(|t| t.enters.is_some() || t.absent < 0.0) || self.there_before(object, index.unwrap_or(0))
+    }
+
+    /// What it grows on that is not there in a move and hides it too.
+    pub fn hidden_by(&self, object: usize, index: Option<usize>) -> Option<usize> {
+        let on = self.parent_of(object).filter(|_| self.follows(object))?;
+        if self.eye(on, index) { self.hidden_by(on, index) } else { Some(on) }
+    }
+
+    /// Bring an object into a move, or take it away from there on, until a later
+    /// move brings it back.
+    pub fn set_eye(&mut self, object: usize, index: Option<usize>, open: bool) {
+        self.sanitize();
+        if self.eye(object, index) == open {
+            return;
+        }
+        match (index, open) {
+            (None | Some(0), true) => self.start_mut(object).absent = 0.0,
+            (Some(i), true) => {
+                // Without the cut before it, it simply goes on.
+                let before = &mut self.step_mut(object, i - 1).leaves;
+                if *before == Some(Exit::Hide) { *before = None } else { self.step_mut(object, i).enters = Some(Entry::Show) }
+            }
+            (None, false) => self.start_mut(object).absent = 1.0,
+            (Some(i), false) => {
+                let t = self.step_mut(object, i);
+                let came = t.enters.is_some();
+                (t.enters, t.leaves) = (None, None);
+                match i.checked_sub(1) {
+                    _ if came => {}
+                    None => self.start_mut(object).absent = 1.0,
+                    Some(last) => self.step_mut(object, last).leaves = Some(Exit::Hide),
+                }
+            }
+        }
+        self.sanitize();
+    }
+
+    /// Whether an entry can be chosen: only where it was not there just before.
+    /// What is there from the start may come in during the first move instead.
+    pub fn can_enter(&self, object: usize, index: usize) -> bool {
+        index == 0 && self.eye(object, Some(0)) || !self.there_before(object, index)
+    }
+
+    pub fn set_entry(&mut self, object: usize, index: usize, entry: Entry) {
+        if !self.can_enter(object, index) {
+            return;
+        }
+        let from_start = index == 0 && entry == Entry::Show;
+        if index == 0 {
+            self.start_mut(object).absent = if from_start { 0.0 } else { 1.0 };
+        }
+        self.step_mut(object, index).enters = (!from_start).then_some(entry);
+        self.sanitize();
+    }
+
+    pub fn set_exit(&mut self, object: usize, index: usize, exit: Option<Exit>) {
+        self.step_mut(object, index).leaves = exit;
+        self.sanitize();
+    }
+
+    /// The moves during which an object first comes in and then goes, if any.
     pub fn stay_of(&self, object: usize) -> (Option<usize>, Option<usize>) {
-        let i = object - 1;
-        let step = |k: &Keyframe| k.config.objects.get(i).map_or(0.0, |t| t.absent);
-        let items = &self.keyframes.items;
-        let arrives = if self.objects[i].transform.absent > 0.5 { items.iter().position(|k| step(k) < 0.0) } else { None };
-        let from = arrives.map_or(0, |a| a + 1);
-        let leaves = items[from..].iter().position(|k| step(k) > 0.0).map(|l| l + from);
+        let moves = self.keyframes.items.len();
+        let arrives = if self.start_of(object).absent > 0.5 { (0..moves).find(|i| self.step_of(object, *i).enters.is_some()) } else { None };
+        let leaves = (arrives.unwrap_or(0)..moves).find(|i| self.step_of(object, *i).leaves.is_some());
         (arrives, leaves)
     }
 
     /// Let an object grow in during one move and shrink away during a later one.
     pub fn set_stay(&mut self, object: usize, arrives: Option<usize>, leaves: Option<usize>) {
         self.sanitize();
-        let i = object - 1;
         let leaves = leaves.filter(|l| arrives.is_none_or(|a| *l > a));
-        self.objects[i].transform.absent = if arrives.is_some() { 1.0 } else { 0.0 };
-        for (n, k) in self.keyframes.items.iter_mut().enumerate() {
-            k.config.objects[i].absent = if arrives == Some(n) { -1.0 } else if leaves == Some(n) { 1.0 } else { 0.0 };
+        self.start_mut(object).absent = if arrives.is_some() { 1.0 } else { 0.0 };
+        for i in 0..self.keyframes.items.len() {
+            let t = self.step_mut(object, i);
+            t.absent = 0.0;
+            t.enters = (arrives == Some(i)).then_some(Entry::Grow);
+            t.leaves = (leaves == Some(i)).then_some(Exit::Shrink);
         }
     }
 
-    /// Delete a move. Objects that arrived during it arrive in its neighbour.
+    /// Delete a move. Objects that came in during it come in with its neighbour.
     pub fn remove_move(&mut self, index: usize) {
-        let stays: Vec<_> = (1..=self.objects.len()).map(|n| self.stay_of(n)).collect();
         let grips: Vec<_> = (1..=self.objects.len()).map(|n| self.grip_of(n)).collect();
+        let gone: Vec<_> = (0..=self.objects.len()).map(|n| *self.step_of(n, index)).collect();
         self.keyframes.items.remove(index);
         let last = self.keyframes.items.len().saturating_sub(1);
-        let earlier = |m: usize| if m > index { m - 1 } else { m };
-        for (n, (arrives, leaves)) in stays.into_iter().enumerate() {
-            if arrives == Some(index) || leaves == Some(index) {
-                self.set_stay(n + 1, arrives.map(|a| earlier(a).min(last)), leaves.filter(|l| *l != index).map(earlier));
+        for (n, t) in gone.into_iter().enumerate() {
+            if t.enters.is_some() && t.leaves.is_none() && !self.keyframes.items.is_empty() {
+                let next = self.step_mut(n, index.min(last));
+                next.enters = next.enters.or(t.enters);
             }
         }
+        let earlier = |m: usize| if m > index { m - 1 } else { m };
         for (n, (lets_go, returns)) in grips.into_iter().enumerate() {
             if lets_go == Some(index) || returns == Some(index) {
                 self.set_grip(n + 1, lets_go.map(|l| earlier(l).min(last)), returns.filter(|r| *r != index).map(earlier));
             }
         }
+        self.sanitize();
     }
 
     /// The objects people see: all of them, without a deleted main form.
@@ -2147,6 +2310,7 @@ impl Project {
             c(&mut t.travel, -100.0, 100.0);
             t.form = 0.0;
             if !step {
+                (t.enters, t.leaves) = (None, None);
                 (t.becomes, t.says) = (None, Words::NONE);
             } else if let Some((end, _)) = t.says.text().char_indices().nth(crate::letters::LONGEST) {
                 t.says = Words::new(&t.says.text()[..end]);
@@ -2170,6 +2334,7 @@ impl Project {
             let still = KeyframeConfig { objects: vec![Transform::default(); self.objects.len()], ..KeyframeConfig::default() };
             self.keyframes.items.push(Keyframe { config: still, ..Keyframe::default() });
         }
+        (0..=self.objects.len()).for_each(|n| self.settle_stay(n));
 
         let cam = &mut self.camera;
         for v in [&mut cam.center_x, &mut cam.center_y, &mut cam.center_z] {
@@ -2334,12 +2499,49 @@ mod tests {
         assert_eq!(p.stay_of(n), (Some(0), Some(1)));
         p.remove_move(1);
         assert_eq!(p.stay_of(n), (Some(0), None));
+        // Gone and back again, as often as one likes.
+        p.keyframes.items = vec![Keyframe::default(); 6];
+        p.sanitize();
+        p.set_stay(n, None, None);
+        let eyes = |p: &Project| (0..p.keyframes.items.len()).map(|i| p.eye(n, Some(i)) as u32).collect::<Vec<_>>();
+        p.set_eye(n, Some(2), false);
+        assert_eq!((eyes(&p), p.step_of(n, 1).leaves), (vec![1, 1, 0, 0, 0, 0], Some(Exit::Hide)));
+        p.set_eye(n, Some(4), true);
+        assert_eq!((eyes(&p), p.step_of(n, 4).enters), (vec![1, 1, 0, 0, 1, 1], Some(Entry::Show)));
+        // There in every picture of a move with an open eye, and in no other.
+        for i in 0..6 {
+            for f in [0, 5, 9] {
+                let there = pose_at(&p, i * 10 + f).of(n).absent == 0.0;
+                assert_eq!(there, eyes(&p)[i as usize] == 1, "move {i} frame {f}");
+            }
+        }
+        // Closed from the first move on, and open again as if nothing had been.
+        let whole = p.clone();
+        p.set_eye(n, Some(0), false);
+        assert_eq!((eyes(&p), p.eye(n, None)), (vec![0, 0, 0, 0, 1, 1], false));
+        p.set_eye(n, Some(0), true);
+        assert_eq!((eyes(&p), p.eye(n, None)), (vec![1; 6], true));
+        p = whole;
+        // Coming and going within one move, each in half of it.
+        p.set_entry(n, 4, Entry::Grow);
+        p.set_exit(n, 4, Some(Exit::Shrink));
+        let absent = [40, 42, 45, 48].map(|f| (pose_at(&p, f).of(n).absent * 10.0).round());
+        assert_eq!((absent, eyes(&p)), ([10.0, 6.0, 0.0, 6.0], vec![1, 1, 0, 0, 1, 0]));
+        assert!(!p.can_enter(n, 1) && p.can_enter(n, 0) && p.can_enter(n, 2));
+        // A closed parent hides what grows on it, whose own eye stays open.
+        p.set_stay(n, None, None);
+        p.set_eye(0, Some(3), false);
+        assert_eq!((p.eye(n, Some(3)), p.hidden_by(n, Some(3)), p.hidden_by(n, Some(2))), (true, Some(0), None));
+        assert_eq!([0, 1].map(|o| requested_copies(&p, &pose_at(&p, 35))[o]), [0, 0]);
+        assert!(crate::ifs::build(&p, &pose_at(&p, 35), &[1, 1]).list.is_empty());
+        p.set_eye(0, Some(3), true);
+        p.keyframes.items.truncate(1);
         // Leaving before arriving makes no sense and is dropped.
         p.set_stay(n, Some(0), Some(0));
         assert_eq!(p.stay_of(n), (Some(0), None));
-        // Editing the object in the main form's place shows it whole.
+        // The main form comes and goes like any other.
         p.swap_with_main(n);
-        assert_eq!(requested_copies(&p, &pose_at(&p, 0))[0], 1);
+        assert_eq!([0, 9].map(|f| requested_copies(&p, &pose_at(&p, f))[0]), [0, 1]);
     }
 
     #[test]

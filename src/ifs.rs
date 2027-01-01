@@ -812,10 +812,9 @@ fn standing(o: &Object, whole: Affine3A) -> Affine3A {
     Affine3A { matrix3: whole.matrix3 * rotation(Vec3::from(o.turn)) * o.size, translation: Vec3A::from(o.position) + whole.translation }
 }
 
-/// Size of an object while it grows in or shrinks away. The main form always
-/// stays, whatever object's motion it may be standing in for.
+/// Size of an object while it grows in or shrinks away.
 fn presence(pose: &Pose, n: usize) -> f32 {
-    if n == 0 { 1.0 } else { (1.0 - pose.of(n).absent).max(0.0) }
+    (1.0 - pose.of(n).absent).max(0.0)
 }
 
 /// The copies of a parent an object grows on.
