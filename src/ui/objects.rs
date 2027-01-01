@@ -406,7 +406,7 @@ impl App {
             Some(Object { parent: None, .. }) => ", on its own".into(),
             Some(o) => format!(", {} {}", if self.project.follows(n) { "on" } else { "loose on" }, self.object_number(o.parent.unwrap_or(0))),
         };
-        let (count, place) = if pose.of(n).absent > 0.999 {
+        let (count, place) = if pose.of(n).absent > GONE {
             (self.whereabouts(n), String::new())
         } else {
             (if copies == 1 { "Single".to_owned() } else { format!("{copies} copies") }, place)

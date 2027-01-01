@@ -900,8 +900,9 @@ impl App {
         if let Some(i) = selected.filter(|_| before.enters != after.enters || began) {
             let (was, now) = (before.enters.unwrap_or_default(), after.enters.unwrap_or_default());
             for n in &others {
-                let own = self.project.step_of(*n, i).enters;
-                self.project.set_entry(*n, i, own.map_or(now, |p| p.with_changes(&was, &now)));
+                let own = self.project.entry_of(*n, i);
+                let all = self.project.step_of(*n, i).enters.is_none();
+                self.project.set_entry(*n, i, if all { Passage { less: own.less, ..now } } else { own.with_changes(&was, &now) });
             }
         }
         if let Some(i) = selected.filter(|_| before.leaves != after.leaves) {

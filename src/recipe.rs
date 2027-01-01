@@ -1016,7 +1016,7 @@ fn limited(notes: &mut Notes, at: &str, asked: &Value, got: &Value) {
                     let whole = (passes[0] && x <= -0.999) || (passes[1] && x >= 0.999);
                     if x.abs() > 1.001 {
                         notes.warnings.push(format!("{at}.absent: {x} is out of range and became {}", x.signum()));
-                    } else if !whole && x != 0.0 && g[k] != *v {
+                    } else if !whole && (x - g[k].as_f64().unwrap_or(0.0)).abs() > 1e-3 {
                         notes.warnings.push(format!("{at}.absent: {x} does nothing, as the entry or exit of the move decides"));
                     }
                     // A number for the whole way became an entry or an exit.
@@ -1313,6 +1313,13 @@ mod tests {
         {
             let c = both(plain, &format!(r#"{{"objects": [{move_}]}}"#)).unwrap();
             assert!(c.warnings.len() == !says.is_empty() as usize && c.warnings.iter().all(|w| w.starts_with("moves[0].objects[0].absent") && w.contains(says)), "{move_}: {:?}", c.warnings);
+        }
+        // While the entry waits or the eye is closed, the number stays and is no mistake.
+        for x in [0.1, 0.125, 0.25, 0.4, 0.5, 0.8] {
+            for (start, more, says) in [(0, "", "enters does nothing"), (1, "", "does nothing, as the entry or exit"), (0, r#", "hidden": true"#, "")] {
+                let c = both(&format!(r#""transform": {{"absent": {start}}}"#), &format!(r#"{{"objects": [{{"enters": "Grow", "absent": {x}{more}}}]}}"#)).unwrap();
+                assert!(c.warnings.len() == !says.is_empty() as usize && c.warnings.iter().all(|w| w.contains(says)), "{x} {start} {more}: {:?}", c.warnings);
+            }
         }
         // Later than its first entry, it is still away before that.
         let c = both(r#""leaves": 3"#, r#"{}, {"objects": [{"enters": "Fade"}]}, {}"#).unwrap();

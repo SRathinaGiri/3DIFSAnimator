@@ -13,6 +13,8 @@ pub const SCHEMA_VERSION: u32 = 4;
 /// Objects in a scene besides the main one.
 pub const MAX_OBJECTS: usize = 11;
 pub const MAX_ITERATIONS: i32 = 400;
+/// An object with more than this missing counts as not there.
+pub const GONE: f32 = 0.999;
 
 macro_rules! label_enum {
     ($(#[$m:meta])* $name:ident { $first:ident = $first_label:literal $(, $var:ident = $label:literal)* $(,)? }) => {
@@ -1236,7 +1238,7 @@ impl Transform {
         if self.hidden {
             return (None, None);
         }
-        let away = absent > 0.999;
+        let away = absent > GONE;
         let enters = self.enters.filter(|_| away);
         (enters, self.leaves.filter(|_| !away || enters.is_some()))
     }
@@ -2335,7 +2337,7 @@ impl Project {
         for i in 0..self.keyframes.items.len() {
             let t = self.step_mut(object, i);
             let (enters, leaves) = t.passages(absent);
-            let away = absent > 0.999;
+            let away = absent > GONE;
             if t.hidden {
                 // Nothing comes or goes behind a closed eye.
             } else if enters.is_none() && away && t.absent < -0.999 {
@@ -2352,7 +2354,7 @@ impl Project {
 
     /// Whether an object itself is there when a move begins, or at the start.
     pub fn there_before(&self, object: usize, index: usize) -> bool {
-        self.steps(object).take(index).fold(self.start_of(object).absent, |absent, t| t.absent_after(absent)) <= 0.999
+        self.steps(object).take(index).fold(self.start_of(object).absent, |absent, t| t.absent_after(absent)) <= GONE
     }
 
     /// Whether the eye of an object is open in a move, or at the start.
@@ -2402,13 +2404,20 @@ impl Project {
         index == 0 && self.eye(object, Some(0)) || !self.there_before(object, index)
     }
 
+    /// The entry of a move as its controls show it. What is there from the start
+    /// comes in at once, as much of it as there is.
+    pub fn entry_of(&self, object: usize, index: usize) -> Passage {
+        let less = Some(self.start_of(object).absent).filter(|a| index == 0 && *a <= GONE).unwrap_or(0.0);
+        self.step_of(object, index).enters.unwrap_or(Passage { less, ..Passage::CUT })
+    }
+
     pub fn set_entry(&mut self, object: usize, index: usize, entry: Passage) {
         if !self.can_enter(object, index) {
             return;
         }
         let from_start = index == 0 && entry.is_cut();
         if index == 0 {
-            self.start_mut(object).absent = if from_start { 0.0 } else { 1.0 };
+            self.start_mut(object).absent = if from_start { entry.less } else { 1.0 };
         }
         let t = self.step_mut(object, index);
         (t.enters, t.hidden) = ((!from_start).then_some(entry), false);
@@ -2476,7 +2485,7 @@ impl Project {
                     // That one may have made it larger or smaller from there.
                     let less = enters.map_or(0.0, |p| p.less) + if index > last { 0.0 } else { next.absent };
                     next.enters = enters.map(|p| Passage { less: less.max(0.0), ..p });
-                    if less > 0.999 {
+                    if less > GONE {
                         next.leaves = next.leaves.or(Some(Passage::GROW));
                     }
                 }
@@ -2783,7 +2792,7 @@ impl Project {
                 c(&mut p.far, 0.0, 20.0);
                 c(&mut p.part, 0.01, 1.0);
                 // More would mean that it never came.
-                c(&mut p.less, 0.0, 0.99);
+                c(&mut p.less, 0.0, GONE);
                 if let Some(f) = &mut p.dust {
                     c(&mut f.reach, 0.05, 10.0);
                     c(&mut f.grain, 0.05, 5.0);
@@ -3167,6 +3176,32 @@ mod tests {
         // One that waited for its turn takes over, and after the last move nothing can.
         assert_eq!(after(Transform { enters: Some(Passage::CUT), ..still }, 1), (40.0, 0.0));
         assert_eq!(after(still, 0), (40.0, 100.0));
+    }
+
+    #[test]
+    fn another_entry_keeps_how_much_comes_in() {
+        for n in 0..3 {
+            for less in [0.0, 0.4, 0.8, GONE] {
+                for index in 0..2 {
+                    let mut p = Project::default();
+                    p.objects = vec![Object::default(), Object { parent: None, ..Object::default() }];
+                    p.keyframes.items = vec![Keyframe::default(); 3];
+                    p.sanitize();
+                    p.start_mut(n).absent = 1.0;
+                    p.set_entry(n, index, Passage { less, ..Passage::GROW });
+                    // To Just show and on to another one, as the editor does it.
+                    for what in [0, 2, 0, 1] {
+                        let mut entry = p.entry_of(n, index);
+                        entry.set(what, true);
+                        p.set_entry(n, index, entry);
+                        p = Project::from_json(&p.to_json()).unwrap();
+                        assert!(p.entry_of(n, index).does(what) && p.eye(n, Some(index)));
+                        let end = crate::timeline::state_before(&p, index + 1).of(n).absent;
+                        assert!((end - less).abs() < 1e-6, "{n} {index} {what}: {less} {end}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

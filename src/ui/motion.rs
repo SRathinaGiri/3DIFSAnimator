@@ -389,7 +389,7 @@ impl App {
             return;
         }
         heading(ui, "Entry");
-        let was = self.project.step_of(0, index).enters.unwrap_or_default();
+        let was = self.project.entry_of(0, index);
         let mut now = was;
         ui.push_id("entry", |ui| self.passage(ui, index, &mut now, None));
         if now != was {
@@ -659,7 +659,7 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
             back(t.absent, a.absent, b.absent)
         },
         // What a closed eye took away is there again.
-        enters: if t.hidden { (a.absent <= 0.999).then_some(Passage { less: a.absent, ..Passage::CUT }) } else { leaves.map(|l| Passage { turn: 0.0 - l.turn, less: if enters.is_some() { 0.0 } else { a.absent }, ..l }) },
+        enters: if t.hidden { (a.absent <= GONE).then_some(Passage { less: a.absent, ..Passage::CUT }) } else { leaves.map(|l| Passage { turn: 0.0 - l.turn, less: enters.map_or(a.absent, |e| e.less), ..l }) },
         leaves: enters.map(|e| Passage { turn: 0.0 - e.turn, less: 0.0, ..e }),
         raise: 0.0 - t.raise,
         raise_step: 0.0 - t.raise_step,
@@ -825,7 +825,7 @@ mod tests {
     fn a_reversed_exit_brings_back_as_much_as_there_was() {
         for n in 0..3 {
             for leaves in [Passage::CUT, Passage::GROW, Passage { fade: true, turn: 90.0, ..Passage::GROW }] {
-                for absent in [0.0, 0.0005, 0.01, 0.4, 0.8, 0.99] {
+                for absent in [0.0, 0.0005, 0.01, 0.4, 0.8, 0.99, 0.991, 0.995, GONE] {
                     let mut p = Project::default();
                     p.objects = vec![Object::default(), Object { parent: None, ..Object::default() }];
                     p.keyframes.items = vec![Keyframe::default(); 3];
@@ -853,6 +853,39 @@ mod tests {
                     let mut q = p.clone();
                     q.remove_move(1);
                     assert!((end(&q) - absent).abs() < 1e-5, "{n} {absent} {}", end(&q));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_reversed_visit_is_as_large_halfway() {
+        for n in 0..3 {
+            for less in [0.0, 0.4, 0.8, GONE] {
+                // Shrinking mirrors growing. What just shows is compared halfway only.
+                for (way, handed) in [(Passage::GROW, false), (Passage::GROW, true), (Passage::CUT, false)] {
+                    let mut p = Project::default();
+                    p.objects = vec![Object::default(), Object { parent: None, ..Object::default() }];
+                    p.animation.fps = 10.0;
+                    p.animation.seamless_loop = false;
+                    p.keyframes.items = vec![Keyframe { duration: 1.0, easing: Easing::Linear, ..Keyframe::default() }; 3 + handed as usize];
+                    p.sanitize();
+                    p.start_mut(n).absent = 1.0;
+                    p.step_mut(n, 1).enters = Some(Passage { less, ..way });
+                    if handed {
+                        // The size comes from a deleted neighbour.
+                        p.remove_move(1);
+                    }
+                    p.step_mut(n, 1).leaves = Some(way);
+                    p.sanitize();
+                    p.keyframes.items.insert(2, reversed(&p, 1));
+                    p.sanitize();
+                    let p = Project::from_json(&p.to_json()).unwrap();
+                    let at = |f: u32| timeline::pose_at(&p, f).of(n).absent;
+                    assert!((at(15) - less).abs() < 1e-5 && (at(25) - less).abs() < 1e-5, "{n} {less} {} {}", at(15), at(25));
+                    for d in (1..10).filter(|_| !way.is_cut()) {
+                        assert!((at(20 - d) - at(20 + d)).abs() < 1e-5, "{n} {less} {d}: {} {}", at(20 - d), at(20 + d));
+                    }
                 }
             }
         }
