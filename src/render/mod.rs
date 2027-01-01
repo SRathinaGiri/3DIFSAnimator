@@ -516,13 +516,14 @@ fn samples(p: &Project, pose: &Pose, count: usize) -> Vec<Sample> {
     let last = crate::timeline::total_frames(p) as f32 - if p.animation.seamless_loop { 0.0 } else { 1.0 };
     // A view that is not the animation's own stays where it is.
     let own = crate::timeline::pose_between(p, pose.frame).camera == pose.camera;
+    let film = crate::timeline::Film::of(p);
     (0..count)
         .rev()
         .map(|i| {
             // The shutter opens at the frame and closes before the next one, so
             // nothing is mixed across the ends of a loop.
             let frame = (pose.frame + b.motion * i as f32 / count as f32).min(last.max(pose.frame));
-            let mut then = if frame == pose.frame { pose.clone() } else { crate::timeline::pose_between(p, frame) };
+            let mut then = if frame == pose.frame { pose.clone() } else { film.pose(frame) };
             if !own {
                 then.camera = pose.camera;
             }

@@ -8,7 +8,7 @@ use crate::ifs::{Part, copies_count, size_of};
 use crate::magnet::felt_at;
 use crate::motion::stick;
 use crate::project::*;
-use crate::timeline::{Pose, pose_between, total_frames};
+use crate::timeline::{Film, Pose, total_frames};
 use glam::{Affine3A, Vec3, Vec3A};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -96,10 +96,11 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
     let now = pose.frame;
     let total = total_frames(p) as f32;
     let each = copies_count(p, pose, n);
+    let film = Film::of(p);
     if tail.style == TailStyle::Echoes {
         let long = tail.seconds * p.animation.fps * works.left;
         let times: Vec<(usize, f32)> = (1..=ECHOES).map(|k| (k, now - long * k as f32 / ECHOES as f32)).collect();
-        let loops = p.animation.seamless_loop && closes(&lookup(&felt_at(p, &pose_between(p, 0.0), n), None), &lookup(&felt_at(p, &pose_between(p, total), n), None));
+        let loops = p.animation.seamless_loop && closes(&lookup(&felt_at(p, &film.pose(0.0), n), None), &lookup(&felt_at(p, &film.pose(total), n), None));
         let most = room / ECHOES;
         let here = lookup(copies, None);
         // An echo goes with its copy, not as that was before.
@@ -109,7 +110,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
             .filter(|(_, t)| *t >= works.since.max(if loops { f32::MIN } else { 0.0 }))
             .map(|(k, t)| {
                 let left = 1.0 - k as f32 / (ECHOES + 1) as f32;
-                let old = felt_at(p, &pose_between(p, if t < 0.0 { t.rem_euclid(total) } else { t }), n);
+                let old = felt_at(p, &film.pose(if t < 0.0 { t.rem_euclid(total) } else { t }), n);
                 // One that has not moved would only hide in its copy.
                 let moved = |c: &&Part| here.get(&c.id).is_none_or(|h| h.at.translation.distance(c.at.translation) > h.size * half * 0.02 || turned(&h.at, &c.at));
                 old.iter()
@@ -143,7 +144,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
         order.sort_unstable();
     }
     let wanted: HashMap<u64, usize> = order.iter().enumerate().map(|(k, i)| (copies[*i].id, k)).collect();
-    let past = |t: f32| lookup(&felt_at(p, &pose_between(p, t), n), Some(&wanted));
+    let past = |t: f32| lookup(&felt_at(p, &film.pose(t), n), Some(&wanted));
     let loops = times[0] < 0.0 && closes(&past(0.0), &past(total));
     let times: Vec<f32> = if loops { times } else { times.into_iter().filter(|t| *t >= 0.0).collect() };
     let last = times.len() - 1;
@@ -158,7 +159,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
 
     if tail.style == TailStyle::Strings {
         let centre = |t: f32| -> Vec3A {
-            let pose = pose_between(p, if t < 0.0 { t.rem_euclid(total) } else { t });
+            let pose = film.pose(if t < 0.0 { t.rem_euclid(total) } else { t });
             p.parent_of(n).and_then(|above| felt_at(p, &pose, above).first().map(|c| c.at.translation)).unwrap_or(Vec3A::ZERO)
         };
         return times

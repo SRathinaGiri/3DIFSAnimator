@@ -11,7 +11,7 @@ use crate::path::Track;
 use crate::scatter::Apart;
 use crate::project::*;
 use crate::tails;
-use crate::timeline::{Clock, Pose, states};
+use crate::timeline::{Clock, Film, Pose};
 use glam::{Affine3A, EulerRot, Mat3, Mat3A, Quat, Vec3, Vec3A, vec3};
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -346,9 +346,13 @@ pub fn structure_maps(kind: StructureKind, custom: &[IfsMap]) -> Vec<IfsMap> {
 
 /// Structures whose intermediate generations are part of the picture.
 pub fn keeps_levels(shape: &Shape) -> bool {
-    match shape.structure {
+    all_levels(shape.structure, shape.structure_keep)
+}
+
+fn all_levels(structure: StructureKind, keep: bool) -> bool {
+    match structure {
         StructureKind::Tree | StructureKind::Spiral | StructureKind::AmazingBox => true,
-        StructureKind::Custom => shape.structure_keep,
+        StructureKind::Custom => keep,
         _ => false,
     }
 }
@@ -1022,8 +1026,29 @@ struct Runs {
 }
 
 impl Runs {
+    /// The same all through the animation, so that no copy changes its place.
     fn of(p: &Project, n: usize) -> Self {
-        let mut all: Vec<(usize, Run)> = p.stages(n).into_iter().map(|stage| (stage, Run::of(p, n, stage))).collect();
+        let (shape, start) = (p.shape_of(n), p.start_of(n));
+        let letters = Cast::of(p, n).count();
+        let mut now = Stage { most: start.iterations.max(1.0), fractal: (shape.structure, &shape.maps, shape.structure_depth, shape.structure_keep), symmetry: Symmetry::of(shape) };
+        let mut all = vec![];
+        let (mut stage, mut state) = (0, *start);
+        for (i, step) in p.steps(n).enumerate() {
+            state.absent = 0.0;
+            state.iterations = state.then(step).iterations;
+            if step.rebuilds() {
+                all.push((stage, now.run(letters)));
+                (stage, now.most) = (i + 1, step.pattern.map_or(1.0, |q| q.iterations));
+                if let Some(y) = step.symmetry {
+                    now.symmetry = y;
+                }
+                if let Some(k) = step.fractal {
+                    now.fractal = k.checked_sub(1).and_then(|k| shape.fractals.get(k)).map_or((shape.structure, &shape.maps, shape.structure_depth, shape.structure_keep), |f| (f.structure, &f.maps, f.structure_depth, f.structure_keep));
+                }
+            }
+            now.most = now.most.max(state.iterations);
+        }
+        all.push((stage, now.run(letters)));
         let length = all.iter().map(|r| r.1.length).fold(0.0, f32::max);
         all.iter_mut().filter(|r| r.1.length > 0.0).for_each(|(_, r)| r.stretch = length / r.length);
         Self { all, length }
@@ -1034,38 +1059,44 @@ impl Runs {
     }
 
     /// The place of the last copy when counting on from the parent's.
-    fn total(p: &Project, n: usize) -> f32 {
-        Self::of(p, n).length + p.parent_of(n).map_or(0.0, |a| Self::total(p, a))
+    fn last(&self, p: &Project, n: usize) -> f32 {
+        self.length + p.parent_of(n).map_or(0.0, |a| Self::of(p, a).last(p, a))
     }
 }
 
-impl Run {
-    /// The same all through the animation, so that no copy changes its place.
-    fn of(p: &Project, n: usize, stage: usize) -> Self {
-        let first = stage.checked_sub(1).and_then(|i| p.step_of(n, i).pattern).map_or(1.0, |q| q.iterations);
-        let most = states(p).map(|s| *s.of(n)).filter(|t| t.works(p.shape_of(n)).build == stage).map(|t| t.iterations).fold(first, f32::max).min(MAX_ITERATIONS as f32);
-        let s = &*p.shape_after(n, stage);
-        let stretch = 1.0;
-        let maps = structure_maps(s.structure, &s.maps).len();
-        let folds = fold_matrices(s.fold_mode, s.fold_count).len();
-        let letters = Cast::of(p, n).count();
-        if letters > 1 && most <= 1.0 && s.structure == StructureKind::None {
-            Self { through: Through::Letters, length: letters as f32 - 1.0, stretch }
+/// What decides how the copies follow each other in one way of making them.
+struct Stage<'a> {
+    /// The most copies it ever has.
+    most: f32,
+    /// Its kind, branches, depth and whether all levels are kept.
+    fractal: (StructureKind, &'a [IfsMap], i32, bool),
+    symmetry: Symmetry,
+}
+
+impl Stage<'_> {
+    fn run(&self, letters: usize) -> Run {
+        let most = self.most.min(MAX_ITERATIONS as f32);
+        let (structure, maps, depth, keep) = self.fractal;
+        let run = |through, length| Run { through, length, stretch: 1.0 };
+        if letters > 1 && most <= 1.0 && structure == StructureKind::None {
+            return run(Through::Letters, letters as f32 - 1.0);
         } else if most > 1.0 {
-            Self { through: Through::Copies, length: most.ceil() - 1.0, stretch }
-        } else if equations::is_equation(s.structure) {
-            Self { through: Through::Branches, length: 24.0, stretch }
-        } else if maps > 0 {
-            Self { through: Through::Branches, length: if keeps_levels(s) { s.structure_depth.max(1) as f32 } else { maps.max(2) as f32 - 1.0 }, stretch }
+            return run(Through::Copies, most.ceil() - 1.0);
+        } else if equations::is_equation(structure) {
+            return run(Through::Branches, 24.0);
+        }
+        let maps = structure_maps(structure, maps).len();
+        if maps > 0 {
+            run(Through::Branches, if all_levels(structure, keep) { depth.max(1) as f32 } else { maps.max(2) as f32 - 1.0 })
         } else {
-            Self { through: Through::Folds, length: folds as f32 - 1.0, stretch }
+            run(Through::Folds, fold_matrices(self.symmetry.fold_mode, self.symmetry.fold_count).len() as f32 - 1.0)
         }
     }
 }
 
 /// Whether an object has copies that could move one after another.
 pub fn has_order(p: &Project, n: usize) -> bool {
-    Runs::total(p, n) > 0.0
+    Runs::of(p, n).last(p, n) > 0.0
 }
 
 /// The copies of a wave, each in the state of its own time. A wave runs on
@@ -1077,7 +1108,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], forms: &Forms, so
     let shape = p.shape_of(n);
     let works = pose.of(n).works(shape);
     let runs = Runs::of(p, n);
-    let total = Runs::total(p, n);
+    let total = runs.last(p, n);
     let costly = forms.all.iter().any(|f| f.cloud.is_some() && f.crowd.is_none());
     let last = total.ceil().clamp(1.0, MOMENTS);
     let bucket = |order: f32| if total > 0.0 { (order / total * last).round().clamp(0.0, last) as usize } else { 0 };
@@ -1089,6 +1120,9 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], forms: &Forms, so
     let mut starts: Vec<f32> = if has_parent { parent.iter().map(|c| c.order).collect() } else { vec![0.0] };
     starts.sort_by(f32::total_cmp);
     starts.dedup();
+    // Later in the order is never an earlier moment.
+    let meets = |orders: &[f32], order: f32, b: usize| orders.get(orders.partition_point(|o| bucket(o + order) < b)).is_some_and(|o| bucket(o + order) == b);
+    let film = Film::of(p);
     let made: Vec<Vec<(usize, Part)>> = (0..=last as usize)
         .into_par_iter()
         .map(|b| {
@@ -1106,7 +1140,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], forms: &Forms, so
                 let u = if works.wave.order == WaveOrder::None { u } else { place(works.wave.order) };
                 clock.echo = u * shape.dance.ripple * p.animation.fps;
             }
-            let mut then = clock.pose(p, pose.frame);
+            let mut then = clock.pose(&film, pose.frame);
             let presence = presence(&then, n);
             if presence < 1e-3 {
                 return vec![];
@@ -1120,7 +1154,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], forms: &Forms, so
             let tr = *then.of(n);
             let mut own = Forms::new(p, n, &tr);
             own.hold_to(forms, p, n);
-            let copies = own.copies(source, &runs, &|order| starts.iter().any(|s| bucket(s + order) == b));
+            let copies = own.copies(source, &runs, &|order| meets(&starts, order, b));
             if copies.is_empty() {
                 return vec![];
             }
@@ -1130,7 +1164,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], forms: &Forms, so
             orders.dedup();
             orders.sort_by(f32::total_cmp);
             orders.dedup();
-            let now = old.as_deref().unwrap_or(parent).iter().enumerate().filter(|(_, c)| orders.iter().any(|o| bucket(c.order + o) == b));
+            let now = old.as_deref().unwrap_or(parent).iter().enumerate().filter(|(_, c)| meets(&orders, c.order, b));
             let (places, on): (Vec<usize>, Vec<Part>) = now.map(|(i, c)| (i, *c)).unzip();
             let spots = spots(p, &then, n, &on, ties.as_ref());
             let mut out = vec![];
@@ -1239,8 +1273,9 @@ pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
     if waves {
         return waving(p, pose, n, &above, &forms.at_most(), ColorSource::Iteration, None);
     }
-    let copies = forms.copies(ColorSource::Iteration, &Runs::of(p, n), &|_| true);
-    let last = Runs::total(p, n);
+    let runs = Runs::of(p, n);
+    let copies = forms.copies(ColorSource::Iteration, &runs, &|_| true);
+    let last = runs.last(p, n);
     let one = |s: &Spot| {
         let (at, grown, id, from, apart, faded, there) = (Affine3A { matrix3: s.at.matrix3 * presence, ..s.at }, s.grown, s.id, s.order, s.apart, s.faded, s.there);
         copies.iter().map(move |c| Part { at: at * c.at, t: c.t, grown: c.grown * grown, id: number(id, c.id as usize), kin: id, order: from + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(apart), faded, there: there * c.there }.passing(&tr.passing, last)).filter(|c| c.at.is_finite())
@@ -1428,8 +1463,9 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             all.retain(|c| sane(&c.at));
             all
         } else {
-            let copies = forms.copies(m.gradient_source, &Runs::of(p, n), &|_| true);
-            let last = Runs::total(p, n);
+            let runs = Runs::of(p, n);
+            let copies = forms.copies(m.gradient_source, &runs, &|_| true);
+            let last = runs.last(p, n);
             spots
             .par_iter()
             .flat_map_iter(|spot| {

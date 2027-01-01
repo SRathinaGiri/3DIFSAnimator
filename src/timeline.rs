@@ -1,6 +1,6 @@
 //! Keyframe evaluation: which transform and camera apply at a given frame.
 
-use crate::effects::Works;
+use crate::effects::{Progress, Works};
 use crate::project::{Beat, Pattern, Camera, Easing, KeyframeConfig, MAX_ITERATIONS, Passage, Project, Side, Transform};
 
 /// Fully resolved animated state for one frame.
@@ -20,6 +20,10 @@ pub struct Pose {
 
 pub fn ease(t: f32, easing: Easing) -> f32 {
     let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        // At its end every move has arrived, also one that holds until then.
+        return 1.0;
+    }
     match easing {
         Easing::Linear => t,
         Easing::In => t * t,
@@ -37,7 +41,7 @@ pub fn ease(t: f32, easing: Easing) -> f32 {
             1.0 + 2.70158 * u * u * u + 1.70158 * u * u
         }
         Easing::Elastic => {
-            if t == 0.0 || t == 1.0 {
+            if t == 0.0 {
                 t
             } else {
                 2f32.powf(-10.0 * t) * ((t * 10.0 - 0.75) * std::f32::consts::TAU / 3.0).sin() + 1.0
@@ -84,45 +88,116 @@ pub fn segment_at(p: &Project, frame: u32) -> usize {
     p.keyframes.items.len() - 1
 }
 
+/// The state between two moves, which the next one starts from. Going through
+/// the moves one by one keeps long animations quick.
+#[derive(Clone)]
+struct Between {
+    /// How many moves are over.
+    index: usize,
+    from: u32,
+    pose: Pose,
+    /// What every object does, without the way it has gone on its last path.
+    works: Vec<Works>,
+    /// Objects whose warp changes by a move.
+    bent: std::sync::Arc<[bool]>,
+}
+
+impl Between {
+    fn start(p: &Project) -> Self {
+        let pose = Pose { transform: p.transform, objects: p.objects.iter().map(|o| o.transform).collect(), camera: p.camera, flash: 0.0, progress: 0.0, frame: 0.0 };
+        let all = 0..=p.objects.len();
+        Self { index: 0, from: 0, pose, works: all.clone().map(|n| Works::begin(p, n)).collect(), bent: all.map(|n| p.steps(n).any(|s| s.bend.is_some())).collect() }
+    }
+
+    fn after(p: &Project, moves: usize) -> Self {
+        let mut now = Self::start(p);
+        (0..moves).for_each(|_| now.next(p));
+        now
+    }
+
+    fn next(&mut self, p: &Project) {
+        let now = self.done();
+        for (n, w) in self.works.iter_mut().enumerate() {
+            w.go(p, n, now, self.pose.of(n).travel);
+        }
+        self.pose = self.pose.then(&p.keyframes.items[self.index].config);
+        self.from = self.from.saturating_add(segment_frames(p, self.index));
+        self.index += 1;
+        self.pose.frame = self.from as f32;
+    }
+
+    /// The next move when it is over.
+    fn done(&self) -> Progress {
+        Progress { index: self.index, from: self.from as f32, linear: 1.0, begun: true, frame: self.from as f32 }
+    }
+
+    /// Add to a pose what every object does, also in the next move as far as
+    /// that has come.
+    fn tell(&self, p: &Project, mut pose: Pose, next: Option<Progress>) -> Pose {
+        for (n, works) in self.works.iter().enumerate() {
+            let mut works = *works;
+            if let Some(next) = next {
+                works.go(p, n, next, self.pose.of(n).travel);
+            }
+            let t = pose.of_mut(n);
+            works = works.at(p.shape_of(n), t.travel);
+            if self.bent[n] {
+                t.warp = works.bend.strength;
+            }
+            t.now = Some(works);
+        }
+        pose
+    }
+
+    fn state(&self, p: &Project) -> Pose {
+        self.tell(p, self.pose.clone(), None)
+    }
+}
+
+/// The states between all moves, for whoever looks at many moments.
+pub struct Film<'a> {
+    p: &'a Project,
+    all: Vec<Between>,
+}
+
+impl<'a> Film<'a> {
+    pub fn of(p: &'a Project) -> Self {
+        let mut now = Between::start(p);
+        let all = (0..p.keyframes.items.len())
+            .map(|_| {
+                let here = now.clone();
+                now.next(p);
+                here
+            })
+            .collect();
+        Self { p, all }
+    }
+
+    /// The same as [`segment_at`].
+    fn during(&self, frame: f32) -> &Between {
+        let frame = frame.max(0.0) as u32;
+        &self.all[self.all.partition_point(|b| b.from <= frame).max(1) - 1]
+    }
+
+    /// The same as [`pose_between`].
+    pub fn pose(&self, frame: f32) -> Pose {
+        let from = self.during(frame);
+        pose_in(self.p, from, progress_from(self.p, from.index, from.from, frame), true, frame, frame)
+    }
+}
+
 /// State at the start of segment `index`, i.e. the base with all earlier steps applied.
 pub fn state_before(p: &Project, index: usize) -> Pose {
-    told(p, moved_before(p, index), index, 1.0)
-}
-
-/// Add to a pose what every object does after so many moves, where the last has
-/// come as far as `linear`.
-fn told(p: &Project, mut pose: Pose, moves: usize, linear: f32) -> Pose {
-    for n in 0..=p.objects.len() {
-        let travel = pose.of(n).travel;
-        let works = Works::after(p, n, moves, linear, pose.frame, travel);
-        let t = pose.of_mut(n);
-        if p.steps(n).any(|s| s.bend.is_some()) {
-            t.warp = works.bend.strength;
-        }
-        t.now = Some(works);
-    }
-    pose
-}
-
-fn moved_before(p: &Project, index: usize) -> Pose {
-    let start = Pose {
-        transform: p.transform,
-        objects: p.objects.iter().map(|o| o.transform).collect(),
-        camera: p.camera,
-        flash: 0.0,
-        progress: 0.0,
-        frame: segment_start(p, index) as f32,
-    };
-    p.keyframes.items[..index].iter().fold(start, |s, k| s.then(&k.config))
+    Between::after(p, index).state(p)
 }
 
 /// The state a move leads to, before anything leaves, or that at the start.
 pub fn arrived(p: &Project, index: Option<usize>) -> Pose {
     let Some(i) = index else { return state_before(p, 0) };
-    let from = state_before(p, i);
+    let from = Between::after(p, i);
     let mut step = p.keyframes.items[i].config.clone();
     std::iter::once(&mut step.transform).chain(&mut step.objects).for_each(|t| t.leaves = None);
-    told(p, Pose { frame: segment_start(p, i + 1) as f32, ..from.then(&step) }, i + 1, 1.0)
+    from.tell(p, Pose { frame: segment_start(p, i + 1) as f32, ..from.pose.then(&step) }, Some(from.done()))
 }
 
 /// Let an object come and go in a move: `linear` is how far that has come, `from`
@@ -199,12 +274,12 @@ fn missing(t: &mut Transform, p: &Passage, much: f32, way: f32, eye: &Camera, as
 
 /// The state at the start of every move and at the end of the last one.
 pub fn states(p: &Project) -> impl Iterator<Item = Pose> + '_ {
-    let mut now = state_before(p, 0);
-    let mut moves = p.keyframes.items.iter().enumerate();
-    std::iter::once(now.clone()).chain(std::iter::from_fn(move || {
-        let (i, k) = moves.next()?;
-        now = told(p, Pose { frame: (now.frame as f64 + segment_frames(p, i) as f64) as f32, ..now.then(&k.config) }, i + 1, 1.0);
-        Some(now.clone())
+    let mut now = Between::start(p);
+    std::iter::once(now.state(p)).chain(std::iter::from_fn(move || {
+        (now.index < p.keyframes.items.len()).then(|| {
+            now.next(p);
+            now.state(p)
+        })
     }))
 }
 
@@ -246,7 +321,11 @@ pub fn segment_span(p: &Project, index: usize) -> u32 {
 
 /// How far a move has come at a moment, before easing.
 pub fn progress_of(p: &Project, index: usize, frame: f32) -> f32 {
-    let (local, span) = (frame - segment_start(p, index) as f32, segment_span(p, index) as f32);
+    progress_from(p, index, segment_start(p, index), frame)
+}
+
+fn progress_from(p: &Project, index: usize, from: u32, frame: f32) -> f32 {
+    let (local, span) = (frame - from as f32, segment_span(p, index) as f32);
     if span == 0.0 { (local >= 0.0) as u32 as f32 } else { (local / span).clamp(0.0, 1.0) }
 }
 
@@ -265,34 +344,43 @@ pub struct Clock {
 impl Clock {
     /// When a move begins for this copy, and how long it takes, in frames.
     pub fn window(&self, p: &Project, index: usize) -> (f32, f32) {
-        let (from, span) = (segment_start(p, index) as f32, segment_span(p, index) as f32);
-        (from + span * self.wait + self.behind, span * (1.0 - self.wait))
+        self.window_from(p, index, segment_start(p, index))
+    }
+
+    fn window_from(&self, p: &Project, index: usize, from: u32) -> (f32, f32) {
+        let span = segment_span(p, index) as f32;
+        (from as f32 + span * self.wait + self.behind, span * (1.0 - self.wait))
     }
 
     /// How far a move has come for this copy, before easing.
     pub fn progress(&self, p: &Project, index: usize, frame: f32) -> f32 {
-        let (from, long) = self.window(p, index);
+        self.part(self.window(p, index), frame)
+    }
+
+    fn part(&self, (from, long): (f32, f32), frame: f32) -> f32 {
         if long <= 0.0 { (frame >= from) as u32 as f32 } else { ((frame - from) / long).clamp(0.0, 1.0) }
     }
 
     /// The state this copy is in at a moment.
-    pub fn pose(&self, p: &Project, frame: f32) -> Pose {
+    pub fn pose(&self, film: &Film, frame: f32) -> Pose {
+        let p = film.p;
         if self.behind == 0.0 {
-            let index = segment_at(p, frame.max(0.0) as u32);
-            return pose_in(p, index, self.progress(p, index, frame), frame, frame - self.echo);
+            let from = film.during(frame);
+            let window = self.window_from(p, from.index, from.from);
+            return pose_in(p, from, self.part(window, frame), frame >= window.0, frame, frame - self.echo);
         }
         let then = frame - self.behind;
         // A loop has been going on forever.
         let then = if p.animation.seamless_loop { then.rem_euclid(total_frames(p) as f32) } else { then.max(0.0) };
-        let index = segment_at(p, then.max(0.0) as u32);
-        Pose { frame, ..pose_in(p, index, progress_of(p, index, then), then, then - self.echo) }
+        let from = film.during(then);
+        Pose { frame, ..pose_in(p, from, progress_from(p, from.index, from.from, then), true, then, then - self.echo) }
     }
 }
 
-/// The state at any moment, also between two frames.
+/// The state at any moment, also between two frames. For many moments use a [`Film`].
 pub fn pose_between(p: &Project, frame: f32) -> Pose {
-    let index = segment_at(p, frame.max(0.0) as u32);
-    pose_in(p, index, progress_of(p, index, frame), frame, frame)
+    let from = Between::after(p, segment_at(p, frame.max(0.0) as u32));
+    pose_in(p, &from, progress_from(p, from.index, from.from, frame), true, frame, frame)
 }
 
 /// Add what the music does at a frame.
@@ -342,10 +430,11 @@ fn dance(p: &Project, pose: &mut Pose, frame: f32) {
     }
 }
 
-/// The state when a move has come so far, before easing. The music is that of
-/// the frame `heard`.
-fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Pose {
-    let from = moved_before(p, index);
+/// The state when the move after `between` has come so far, before easing. It may
+/// not have `begun` yet for a copy that waits. The music is that of the frame
+/// `heard`.
+fn pose_in(p: &Project, between: &Between, linear: f32, begun: bool, frame: f32, heard: f32) -> Pose {
+    let (index, from) = (between.index, &between.pose);
     let key = &p.keyframes.items[index];
     let to = from.then(&key.config);
     let t = ease(linear, key.easing);
@@ -377,7 +466,7 @@ fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Po
             pass(pose.of_mut(n), from.of(n), step, linear, key.easing, [&from.camera, &to.camera], aspect);
         }
     }
-    let mut pose = told(p, pose, index + 1, linear);
+    let mut pose = between.tell(p, pose, Some(Progress { index, from: between.from as f32, linear, begun, frame }));
     for n in (0..=p.objects.len()).filter(|n| p.step_of(*n, index).pattern.is_some()) {
         // The old one goes on with what the move does until it is gone.
         let (a, rule) = (from.of(n), p.shape_after(n, index).rule);
@@ -489,12 +578,43 @@ mod tests {
     }
 
     #[test]
+    fn a_last_move_that_holds_arrives_with_everything() {
+        use crate::project::{Look, Surface};
+        let mut p = two_segments();
+        let k = &mut p.keyframes.items[1];
+        (k.easing, k.config.camera_motion.pan_x) = (Easing::Hold, 2.0);
+        k.config.transform = Transform { turn_z: 90.0, surface: Some(Surface { look: Look::Glass, tint: 0.9, ..Surface::default() }), ..Transform::default() };
+        p.sanitize();
+        let last = total_frames(&p) - 1;
+        let look = |f: u32| {
+            let at = pose_at(&p, f);
+            (at.transform.turn_z, at.camera.center_x, at.transform.works(&p.shape).surface.look)
+        };
+        let before = state_before(&p, 1);
+        assert_eq!(look(last - 1), (before.transform.turn_z, before.camera.center_x, Look::Plain));
+        assert_eq!(look(last), (before.transform.turn_z + 90.0, before.camera.center_x + 2.0, Look::Glass));
+    }
+
+    #[test]
+    fn a_film_shows_the_same_as_single_moments() {
+        for scene in ["DNA", "Crystal Cage", "Words of Words", "New Year 2027"] {
+            let p = crate::presets::starter(scene).unwrap();
+            let film = Film::of(&p);
+            for i in 0..40 {
+                let f = total_frames(&p) as f32 * i as f32 / 39.0;
+                assert!(film.pose(f) == pose_between(&p, f), "{scene} {f}");
+            }
+            assert!(states(&p).enumerate().all(|(i, s)| s == Pose { ..state_before(&p, i) }), "{scene}");
+        }
+    }
+
+    #[test]
     fn easings_hit_their_ends() {
         for &e in Easing::ALL {
             assert!(ease(0.0, e).abs() < 1e-5, "{e:?}");
-            let end = if e == Easing::Hold { 0.0 } else { 1.0 };
-            assert!((ease(1.0, e) - end).abs() < 1e-4, "{e:?}");
+            assert!((ease(1.0, e) - 1.0).abs() < 1e-4, "{e:?}");
         }
+        assert_eq!(ease(0.999, Easing::Hold), 0.0);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use crate::ifs::taken_apart;
 use crate::path::Track;
 use crate::project::*;
-use crate::timeline::{ease, segment_span, segment_start};
+use crate::timeline::{ease, segment_span};
 use glam::{Affine3A, Quat, Vec3};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -124,6 +124,19 @@ fn blend(a: Surface, b: Surface, t: f32) -> Surface {
     }
 }
 
+/// How far a move has come.
+#[derive(Clone, Copy)]
+pub(crate) struct Progress {
+    pub index: usize,
+    /// The frame it starts in.
+    pub from: f32,
+    /// Its part that is over, before easing.
+    pub linear: f32,
+    /// A copy in a wave may have to wait before the move begins for it.
+    pub begun: bool,
+    pub frame: f32,
+}
+
 impl Works {
     /// As the shape says, before any move.
     fn from_start(shape: &Shape) -> Self {
@@ -154,9 +167,8 @@ impl Works {
         }
     }
 
-    /// What is in force after so many moves, where the last of them has come as
-    /// far as `linear` and the object has travelled `travel` in all.
-    pub fn after(p: &Project, n: usize, moves: usize, linear: f32, frame: f32, travel: f32) -> Self {
+    /// What is in force before any move.
+    pub(crate) fn begin(p: &Project, n: usize) -> Self {
         let (shape, start) = (p.shape_of(n), p.start_of(n));
         if let Some(w) = start.now.filter(|w| w.fixed) {
             return w;
@@ -166,54 +178,66 @@ impl Works {
             // A loop that switches it did not always have it.
             w.since = 0.0;
         }
-        let mut far = start.travel;
         w.bend.strength = start.warp;
-        for i in 0..moves {
-            let (step, key) = (p.step_of(n, i), &p.keyframes.items[i]);
-            let linear = if i + 1 == moves { linear } else { 1.0 };
-            let t = if linear >= 1.0 { 1.0 } else { ease(linear, key.easing).clamp(0.0, 1.0) };
-            (w.left, w.wave_much, w.over, w.built) = (1.0, 1.0, 1.0, 1.0);
-            let (linear_change, change) = if step.change == Change::Cut { let on = (linear > 0.0) as u32 as f32; (on, on) } else { (linear, t) };
-            if step.rebuilds() {
-                (w.build_was, w.build, w.built) = (w.build, i + 1, change);
-            }
-            match step.bend {
-                Some(new) => w.bend = bent(w.bend, Bend { strength: new.strength + step.warp, ..new }, linear_change, change),
-                None => w.bend.strength += step.warp * t,
-            }
-            if w.magnets[1].does != Force::None {
-                w.magnets = [w.magnets[1], Magnet::default()];
-            }
-            if let Some(new) = step.tail {
-                w.change_tail(new, linear, t, segment_start(p, i) as f32, segment_span(p, i) as f32, frame);
-            }
-            if let Some(new) = step.wave.filter(|new| *new != w.wave) {
-                (w.wave_was, w.wave, w.wave_from, w.wave_much) = (w.wave, new, segment_start(p, i) as f32, linear);
-            }
-            if let Some(new) = step.magnet {
-                let old = w.magnets[0];
-                w.magnets = if t >= 1.0 {
-                    [new, Magnet::default()]
-                } else if old.does == new.does {
-                    [Magnet { does: new.does, strength: mix(old.strength, new.strength, t), reach: mix(old.reach, new.reach, t) }, Magnet::default()]
-                } else {
-                    [Magnet { strength: old.strength * (1.0 - t), ..old }, Magnet { strength: new.strength * t, ..new }]
-                };
-            }
-            if let Some(new) = step.surface {
-                w.surface = blend(w.surface, new, t);
-            }
-            if let Some(new) = step.path {
-                w.ride(shape, far);
-                (w.route_was, w.came) = (w.route, far - w.began);
-                (w.route, w.began, w.over) = ((new > 0).then_some(new), far, t);
-                let first = w.flies(shape).map_or(Vec3::ZERO, |track| track.at(0.0).0);
-                w.base = (Vec3::from(w.at) - first).to_array();
-            }
-            far += step.travel;
-        }
-        w.ride(shape, travel);
         w
+    }
+
+    /// Add one more move that has come as far as `step.linear`. The object had
+    /// travelled `far` before it.
+    pub(crate) fn go(&mut self, p: &Project, n: usize, now: Progress, far: f32) {
+        let w = self;
+        if w.fixed {
+            return;
+        }
+        let Progress { index: i, from, linear, begun, frame } = now;
+        let (shape, step, key) = (p.shape_of(n), p.step_of(n, i), &p.keyframes.items[i]);
+        let t = ease(linear, key.easing).clamp(0.0, 1.0);
+        (w.left, w.wave_much, w.over, w.built) = (1.0, 1.0, 1.0, 1.0);
+        let (linear_change, change) = if step.change == Change::Cut { let on = begun as u32 as f32; (on, on) } else { (linear, t) };
+        if step.rebuilds() {
+            (w.build_was, w.build, w.built) = (w.build, i + 1, change);
+        }
+        match step.bend {
+            Some(new) => w.bend = bent(w.bend, Bend { strength: new.strength + step.warp, ..new }, linear_change, change),
+            None => w.bend.strength += step.warp * t,
+        }
+        if w.magnets[1].does != Force::None {
+            w.magnets = [w.magnets[1], Magnet::default()];
+        }
+        if let Some(new) = step.tail {
+            w.change_tail(new, linear, t, from, segment_span(p, i) as f32, frame);
+        }
+        if let Some(new) = step.wave.filter(|new| *new != w.wave) {
+            (w.wave_was, w.wave, w.wave_from, w.wave_much) = (w.wave, new, from, linear);
+        }
+        if let Some(new) = step.magnet {
+            let old = w.magnets[0];
+            w.magnets = if t >= 1.0 {
+                [new, Magnet::default()]
+            } else if old.does == new.does {
+                [Magnet { does: new.does, strength: mix(old.strength, new.strength, t), reach: mix(old.reach, new.reach, t) }, Magnet::default()]
+            } else {
+                [Magnet { strength: old.strength * (1.0 - t), ..old }, Magnet { strength: new.strength * t, ..new }]
+            };
+        }
+        if let Some(new) = step.surface {
+            w.surface = blend(w.surface, new, t);
+        }
+        if let Some(new) = step.path {
+            w.ride(shape, far);
+            (w.route_was, w.came) = (w.route, far - w.began);
+            (w.route, w.began, w.over) = ((new > 0).then_some(new), far, t);
+            let first = w.flies(shape).map_or(Vec3::ZERO, |track| track.at(0.0).0);
+            w.base = (Vec3::from(w.at) - first).to_array();
+        }
+    }
+
+    /// The same where the object has travelled so far in all.
+    pub(crate) fn at(mut self, shape: &Shape, travel: f32) -> Self {
+        if !self.fixed {
+            self.ride(shape, travel);
+        }
+        self
     }
 
     fn change_tail(&mut self, new: Tail, linear: f32, t: f32, from: f32, span: f32, frame: f32) {
@@ -588,11 +612,27 @@ mod tests {
         // Nothing jumps on the way.
         let sum = |f: f32| sizes(&p, f).iter().sum::<f32>();
         assert!((10..20).all(|f| (sum(f as f32 + 1.0) - sum(f as f32)).abs() < whole * 1.5));
-        // At once is at once, and later moves start from the new one.
+        // At once is at once, from its first picture, and later moves start from the new one.
         p.keyframes.items[1].config.transform.change = Change::Cut;
         p.keyframes.items[2].config.transform.iterations = 2.0;
-        assert_eq!((sizes(&p, 10.0).len(), sizes(&p, 11.0).len(), sizes(&p, 29.0).len()), (4, 6, 8));
-        assert_eq!(state_before(&p, 3).transform.iterations, 8.0);
+        assert_eq!((sizes(&p, 9.9).len(), sizes(&p, 10.0).len(), sizes(&p, 29.0).len()), (4, 6, 8));
+        // Even where a move has a single picture, and next to another cut.
+        p.keyframes.items[1].duration = 0.1;
+        let third = Transform { pattern: Some(Pattern { iterations: 8.0, add_x: 1.0, ..Pattern::default() }), change: Change::Cut, ..Transform::default() };
+        p.keyframes.items[2].config.transform = third;
+        assert_eq!([9.0, 10.0, 11.0, 12.0].map(|f| sizes(&p, f).len()), [4, 6, 8, 8]);
+        p.keyframes.items[0].config.transform = Transform { pattern: Some(ring), ..third };
+        assert_eq!((sizes(&p, 0.0).len(), state_before(&p, 0).transform.iterations), (6, 4.0));
+        p.animation.seamless_loop = true;
+        assert_eq!((sizes(&p, 0.0).len(), sizes(&p, 20.0).len()), (6, 8));
+        // In a wave each copy changes when its time has come.
+        p.shape.wave = Wave { order: WaveOrder::Outward, ..Wave::default() };
+        p.keyframes.items = vec![Keyframe { duration: 1.0, ..Keyframe::default() }; 2];
+        p.keyframes.items[1].config.transform = Transform { pattern: Some(Pattern { add_z: 2.0, iterations: 4.0, ..Pattern::default() }), change: Change::Cut, ..Transform::default() };
+        p.sanitize();
+        let risen = |f: f32| build(&p, &pose_between(&p, f), &[12]).list.iter().filter(|i| i.rows[2][3] > 1.0).count();
+        assert_eq!((risen(10.0), risen(19.9)), (0, 3));
+        assert!((1..3).contains(&risen(13.0)), "{}", risen(13.0));
     }
 
     #[test]
