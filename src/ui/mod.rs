@@ -853,10 +853,18 @@ impl App {
         let after = *self.selected_transform();
         let began = self.project.start_of(object).absent != start;
         if let Some(i) = selected.filter(|_| before.enters != after.enters || began) {
-            others.iter().for_each(|n| self.project.set_entry(*n, i, after.enters.unwrap_or_default()));
+            let (was, now) = (before.enters.unwrap_or_default(), after.enters.unwrap_or_default());
+            for n in &others {
+                let own = self.project.step_of(*n, i).enters;
+                self.project.set_entry(*n, i, own.map_or(now, |p| p.with_changes(&was, &now)));
+            }
         }
         if let Some(i) = selected.filter(|_| before.leaves != after.leaves) {
-            others.iter().for_each(|n| self.project.set_exit(*n, i, after.leaves));
+            for n in &others {
+                let own = self.project.step_of(*n, i).leaves;
+                let now = after.leaves.map(|now| own.zip(before.leaves).map_or(now, |(p, was)| p.with_changes(&was, &now)));
+                self.project.set_exit(*n, i, now);
+            }
         }
         for n in others {
             let t = self.transform_of(n);

@@ -37,6 +37,8 @@ pub struct Instance {
     /// Twice the number of its [`crate::project::Look`] plus how clear it is, then
     /// tint, rainbow and bend. Below 0 for trails that give light.
     pub surface: [f32; 4],
+    /// First how much of it is left while it fades; 1 if it does not.
+    pub left: [f32; 4],
 }
 
 pub const MAX_INSTANCES: usize = 400_000;
@@ -713,7 +715,7 @@ impl Form {
                             _ => i as f32 / (iter_f - 1.0).max(1e-3),
                         };
                         let id = (i as u64) << 40 | (f as u64) << 32 | (b_i as u64) << 9 | if turns { 0 } else { l as u64 };
-                        out.push(Part { at, t, grown, id, kin: 0, order, form: tr.form, apart: Apart::of(tr), letter: l as u32 });
+                        out.push(Part { at, t, grown, id, kin: 0, order, form: tr.form, apart: Apart::of(tr), letter: l as u32, faded: 0.0, there: 1.0 });
                     }
                 }
             }
@@ -750,6 +752,27 @@ pub(crate) struct Part {
     pub apart: Apart,
     /// Which letter of a text it is.
     pub letter: u32,
+    /// How much it has faded, from 0 to 1.
+    pub faded: f32,
+    /// Its size while it comes or goes one after another; 1 once it is there.
+    pub there: f32,
+}
+
+impl Part {
+    /// The smallest a missing copy gets, as others may still count on it.
+    const SPECK: f32 = 1e-4;
+
+    /// Fade with its object and wait for its turn to come or go, where `last`
+    /// is the place of the last copy.
+    fn passing(mut self, by: &Passing, last: f32) -> Self {
+        self.faded = 1.0 - (1.0 - self.faded) * (1.0 - by.fade);
+        if by.fewer > 0.0 {
+            let there = ((1.0 - by.fewer) * (last + 1.0) - self.order).clamp(Self::SPECK, 1.0);
+            self.at.matrix3 *= there;
+            self.there *= there;
+        }
+        self
+    }
 }
 
 /// A place an object grows from.
@@ -759,6 +782,8 @@ struct Spot {
     id: u64,
     order: f32,
     apart: Apart,
+    faded: f32,
+    there: f32,
 }
 
 pub(crate) fn number(of: u64, step: usize) -> u64 {
@@ -984,7 +1009,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], form: &Form, sour
                 let k = places.get(k / sides).map_or(0, |i| i * sides) + k % sides;
                 let at = Affine3A { matrix3: s.at.matrix3 * presence, ..s.at };
                 for c in copies.iter().filter(|c| bucket(s.order + c.order) == b) {
-                    out.push((k, Part { at: at * c.at, t: c.t, grown: c.grown * s.grown, id: c.id, kin: s.id, order: s.order + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(s.apart) }));
+                    out.push((k, Part { at: at * c.at, t: c.t, grown: c.grown * s.grown, id: c.id, kin: s.id, order: s.order + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(s.apart), faded: s.faded, there: s.there }.passing(&tr.passing, total)));
                 }
             }
             out
@@ -1021,6 +1046,16 @@ pub fn path_space(p: &Project, pose: &Pose, n: usize) -> Affine3A {
 /// Every spot an object grows from, given the copies of its parent it
 /// grows on and the state it sees them in, where that is not the usual.
 fn spots(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&Pose>) -> Vec<Spot> {
+    let mut spots = spots_at_rest(p, pose, n, parent, seen_in);
+    // Who flies in or out does so wherever it is turned.
+    let off = Vec3A::from(pose.of(n).passing.off);
+    if off != Vec3A::ZERO {
+        spots.iter_mut().for_each(|s| s.at.translation += off);
+    }
+    spots
+}
+
+fn spots_at_rest(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&Pose>) -> Vec<Spot> {
     let tr = pose.of(n);
     let whole = ridden(&p.shape_of(n).path, tr) * Affine3A::from_mat3(rotation(vec3(tr.turn_x, tr.turn_y, tr.turn_z)).into());
     let whole = if tr.beat == Beat::default() {
@@ -1032,7 +1067,7 @@ fn spots(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&P
     };
     let Some(above) = p.parent_of(n) else {
         let at = if n == 0 { whole } else { standing(&p.objects[n - 1], whole) };
-        return vec![Spot { at, grown: 1.0, id: 0, order: 0.0, apart: Apart::default() }];
+        return vec![Spot { at, grown: 1.0, id: 0, order: 0.0, apart: Apart::default(), faded: 0.0, there: 1.0 }];
     };
     let o = &p.objects[n - 1];
     let sides = placements(o, half_of_copy(p.shape_of(above)), whole);
@@ -1040,14 +1075,14 @@ fn spots(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&P
     let along = |c: &Part| if o.takes_moves { c.apart } else { Apart::default() };
     let loose = 1.0 - tr.grip.clamp(0.0, 1.0);
     if (o.takes_turn && o.takes_size) || loose == 0.0 {
-        return on.flat_map(|c| sides.iter().enumerate().map(move |(i, s)| Spot { at: c.at * *s, grown: c.grown, id: number(c.id, i), order: c.order, apart: along(c) })).collect();
+        return on.flat_map(|c| sides.iter().enumerate().map(move |(i, s)| Spot { at: c.at * *s, grown: c.grown, id: number(c.id, i), order: c.order, apart: along(c), faded: c.faded, there: c.there })).collect();
     }
     let fixed = (!o.takes_size).then(|| first_size(p, &p.ties_of(n, pose.frame).start, above) * carried(p, seen_in.unwrap_or(&seen(p, pose, n)), above));
     on.flat_map(|c| {
         let (mut turn, mut size, rest) = taken_apart(c.at.matrix3);
         if let Some(f) = fixed {
             // Sizes change in steps of equal proportion.
-            size = size.max(1e-9).powf(1.0 - loose) * (f * c.grown).max(1e-9).powf(loose);
+            size = size.max(1e-9).powf(1.0 - loose) * (f * c.grown * c.there).max(1e-9).powf(loose);
         }
         if !o.takes_turn {
             turn = turn.slerp(Quat::IDENTITY, loose);
@@ -1055,7 +1090,7 @@ fn spots(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: Option<&P
         // Evenly stretched the more it has let go.
         let rest = rest * (1.0 - loose) + Mat3A::IDENTITY * loose;
         let own = Mat3A::from_quat(turn) * rest * size;
-        sides.iter().enumerate().map(move |(i, s)| Spot { at: Affine3A { matrix3: own * s.matrix3, translation: (c.at * *s).translation }, grown: c.grown, id: number(c.id, i), order: c.order, apart: along(c) })
+        sides.iter().enumerate().map(move |(i, s)| Spot { at: Affine3A { matrix3: own * s.matrix3, translation: (c.at * *s).translation }, grown: c.grown, id: number(c.id, i), order: c.order, apart: along(c), faded: c.faded, there: c.there })
     })
     .collect()
 }
@@ -1076,9 +1111,10 @@ pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
         return waving(p, pose, n, &above, &form.at_most(trimmed), ColorSource::Iteration, None);
     }
     let copies = form.copies_of(shape, tr, ColorSource::Iteration, &Run::of(p, n), &|_| true);
+    let last = Run::total(p, n);
     let one = |s: &Spot| {
-        let (at, grown, id, from, apart) = (Affine3A { matrix3: s.at.matrix3 * presence, ..s.at }, s.grown, s.id, s.order, s.apart);
-        copies.iter().map(move |c| Part { at: at * c.at, t: c.t, grown: c.grown * grown, id: number(id, c.id as usize), kin: id, order: from + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(apart) }).filter(|c| c.at.is_finite())
+        let (at, grown, id, from, apart, faded, there) = (Affine3A { matrix3: s.at.matrix3 * presence, ..s.at }, s.grown, s.id, s.order, s.apart, s.faded, s.there);
+        copies.iter().map(move |c| Part { at: at * c.at, t: c.t, grown: c.grown * grown, id: number(id, c.id as usize), kin: id, order: from + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(apart), faded, there }.passing(&tr.passing, last)).filter(|c| c.at.is_finite())
     };
     spots.par_iter().flat_map_iter(one).collect()
 }
@@ -1139,6 +1175,7 @@ struct Raw {
     form: f32,
     letter: u32,
     apart: Apart,
+    faded: f32,
     seed: u32,
     /// Size of its pieces compared with the others.
     grain: f32,
@@ -1264,12 +1301,13 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             all
         } else {
             let copies = form.copies_of(shape, tr, m.gradient_source, &Run::of(p, n), &|_| true);
+            let last = Run::total(p, n);
             spots
             .par_iter()
             .flat_map_iter(|spot| {
                 copies.iter().filter_map(move |c| {
                     let at = spot.at * c.at;
-                    sane(&at).then_some(Part { at, t: c.t, grown: c.grown * spot.grown, id: number(spot.id, c.id as usize), kin: spot.id, order: spot.order + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(spot.apart) })
+                    sane(&at).then_some(Part { at, t: c.t, grown: c.grown * spot.grown, id: number(spot.id, c.id as usize), kin: spot.id, order: spot.order + c.order, form: c.form, letter: c.letter, apart: c.apart.or_more(spot.apart), faded: spot.faded, there: spot.there }.passing(&tr.passing, last))
                 })
             })
             .collect()
@@ -1291,7 +1329,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         };
         if p.is_visible(n) {
             let start = raw.len();
-            raw.extend(all.iter().map(|c| Raw { at: c.at, t: colour(&c.at, c.t), grown: c.grown, form: c.form, letter: c.letter, apart: c.apart, seed: seed(c.id), grain: 1.0 }));
+            raw.extend(all.iter().filter(|c| c.there > 2.0 * Part::SPECK).map(|c| Raw { at: c.at, t: colour(&c.at, c.t), grown: c.grown, form: c.form, letter: c.letter, apart: c.apart, faded: c.faded, seed: seed(c.id), grain: 1.0 }));
             groups.extend(sort_out(&mut raw, start, n, &cast, &looks, m.hollow, false));
         }
         if shape.tail.style != TailStyle::None && !(n == 0 && p.no_main) {
@@ -1299,7 +1337,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             let room = if echo { MAX_INSTANCES.min(MAX_TRIANGLES / mesh_triangles[n].max(1)) } else { MAX_INSTANCES };
             let start = raw.len();
             let rainbow = shape.tail.rainbow;
-            raw.extend(tails::behind(p, pose, n, all, room).into_iter().map(|c| Raw { at: c.at, t: if rainbow { c.t } else { colour(&c.at, c.t) }, grown: c.grown, form: c.form, letter: c.letter, apart: c.apart, seed: seed(c.id), grain: 1.0 }));
+            raw.extend(tails::behind(p, pose, n, all, room).into_iter().filter(|c| c.there > 2.0 * Part::SPECK).map(|c| Raw { at: c.at, t: if rainbow { c.t } else { colour(&c.at, c.t) }, grown: c.grown, form: c.form, letter: c.letter, apart: c.apart, faded: c.faded, seed: seed(c.id), grain: 1.0 }));
             if echo {
                 groups.extend(sort_out(&mut raw, start, n, &cast, &looks, m.hollow, true));
             } else {
@@ -1354,12 +1392,13 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             let [burst, middle, veer] = form_apart.map_or([[0.0; 4]; 3], |span| piece.apart.rows(span, piece.seed, piece.grain, drifted));
             Instance {
                 rows: [r.x_axis.extend(t.x).to_array(), r.y_axis.extend(t.y).to_array(), r.z_axis.extend(t.z).to_array()],
-                color: (turned(color) * shine).extend(alpha * grown).to_array(),
+                color: (turned(color) * shine).extend(alpha * grown * (1.0 - piece.faded)).to_array(),
                 accent: accent.extend(*melted).to_array(),
                 burst,
                 middle,
                 veer,
                 surface,
+                left: [1.0 - piece.faded, 0.0, 0.0, 0.0],
             }
         }));
     }
@@ -1378,6 +1417,37 @@ mod tests {
 
     fn count(p: &Project) -> usize {
         build(p, &pose_at(p, 0), &[12]).list.len()
+    }
+
+    #[test]
+    fn copies_come_one_by_one_and_take_along_what_grows_on_them() {
+        let mut p = Project::default();
+        p.transform = Transform { iterations: 4.0, add_x: 3.0, ..Transform::default() };
+        p.objects = vec![Object { parent: Some(0), takes_size: false, ..Object::default() }];
+        p.keyframes.items = vec![Keyframe { duration: 1.0, easing: Easing::Linear, ..Keyframe::default() }];
+        p.sanitize();
+        let full = build(&p, &pose_at(&p, 0), &[12, 12]);
+        p.set_entry(0, 0, Passage { each: true, ..Passage::CUT });
+        p.sanitize();
+        let at = |p: &Project, f: f32| build(p, &crate::timeline::pose_between(p, f * (crate::timeline::total_frames(p) - 1) as f32), &[12, 12]);
+        let of = |b: &Instances, n: usize| b.groups.iter().filter(|g| g.object == n).map(|g| g.end - g.start).sum::<usize>();
+        let half = at(&p, 0.499);
+        assert_eq!((of(&full, 0), of(&half, 0)), (4, 2));
+        assert_eq!(of(&half, 1) * 2, of(&full, 1));
+        // Small ones are as bright as the others.
+        assert!(at(&p, 0.45).list.iter().all(|i| i.color[3] == full.list[0].color[3]));
+        assert!((super::tests::at(&half.list[0]) - super::tests::at(&full.list[0])).length() < 1e-4);
+        // A wave goes through them all the same.
+        p.shape.wave.order = WaveOrder::Outward;
+        assert!(of(&at(&p, 0.3), 0) < 4);
+        // Fading and flying reach what grows there too.
+        p.shape.wave.order = WaveOrder::None;
+        p.set_entry(0, 0, Passage { fade: true, fly: Side::Above, ..Passage::CUT });
+        let half = at(&p, 0.5);
+        assert!(half.list.iter().all(|i| (i.left[0] - 0.5).abs() < 1e-3) && half.list.len() == full.list.len());
+        let off = super::tests::at(&half.list[0]) - super::tests::at(&full.list[0]);
+        let last = half.list.len() - 1;
+        assert!(off.z > 1.0 && (super::tests::at(&half.list[last]) - super::tests::at(&full.list[last]) - off).length() < 1e-3);
     }
 
     #[test]

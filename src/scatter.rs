@@ -139,7 +139,7 @@ mod tests {
     fn pieces_leave_and_return() {
         for way in 0..4u32 {
             let at = |amount: f32, cycles: f32| {
-                let i = Instance { rows: [[0.0; 4]; 3], color: [0.0; 4], accent: [0.0; 4], burst: [amount, (9 * 8 + way) as f32, 2.0, cycles], middle: [0.0, 0.0, 0.0, 0.5], veer: [0.0; 4], surface: [0.0; 4] };
+                let i = Instance { rows: [[0.0; 4]; 3], color: [0.0; 4], accent: [0.0; 4], left: [1.0, 0.0, 0.0, 0.0], burst: [amount, (9 * 8 + way) as f32, 2.0, cycles], middle: [0.0, 0.0, 0.0, 0.5], veer: [0.0; 4], surface: [0.0; 4] };
                 (0..200).map(|n| flight(&i, vec3(1.0, 0.5, 0.8), n)).collect::<Vec<_>>()
             };
             assert!(at(1e-6, 0.3).iter().all(|f| f.shift.length() < 1e-3 && (f.scale - 1.0).abs() < 1e-3), "{way}");
@@ -158,7 +158,7 @@ mod tests {
             let (a, b) = (of(a, 0.6, 0.9), of(b, 1.4, 0.3));
             let fly = |apart: Apart, n: u32| {
                 let [burst, middle, veer] = apart.rows(form, 77, 1.0, 0.4);
-                flight(&Instance { rows: [[0.0; 4]; 3], color: [0.0; 4], accent: [0.0; 4], burst, middle, veer, surface: [0.0; 4] }, vec3(1.5, 2.5, 3.8), n)
+                flight(&Instance { rows: [[0.0; 4]; 3], color: [0.0; 4], accent: [0.0; 4], burst, middle, veer, surface: [0.0; 4], left: [1.0, 0.0, 0.0, 0.0] }, vec3(1.5, 2.5, 3.8), n)
             };
             let plain = |flight| Apart { much: 0.8, flight, then: None };
             let veering = |much| Apart { then: Some((b, much)), ..plain(a) };

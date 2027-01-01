@@ -33,6 +33,8 @@ pub struct Piece {
     pub form: f32,
     pub letter: u32,
     pub apart: crate::scatter::Apart,
+    pub faded: f32,
+    pub there: f32,
     pub id: u64,
 }
 
@@ -95,6 +97,8 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
         let loops = p.animation.seamless_loop && closes(&lookup(&felt_at(p, &pose_between(p, 0.0), n), None), &lookup(&felt_at(p, &pose_between(p, total), n), None));
         let most = room / ECHOES;
         let here = lookup(copies, None);
+        // An echo goes with its copy, not as that was before.
+        let now_faded: HashMap<u64, f32> = copies.iter().map(|c| (c.id, c.faded)).collect();
         let made: Vec<Vec<Piece>> = times
             .into_par_iter()
             .filter(|(_, t)| *t >= 0.0 || loops)
@@ -113,6 +117,8 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
                         form: c.form,
                         letter: c.letter,
                         apart: c.apart,
+                        faded: now_faded.get(&c.id).copied().unwrap_or(c.faded),
+                        there: c.there,
                         id: c.id,
                     })
                     .collect()
@@ -158,7 +164,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
                 let mut out = vec![];
                 let mut add = |a: Vec3A, b: Vec3A, wide: f32, i: usize| {
                     if a.distance(b) > wide {
-                        out.push(Piece { at: stick(a.into(), b.into(), wide, 1.0), t: if tail.rainbow { age(*t) } else { copies[i].t }, grown: 1.0, letter: 0, form: 0.0, apart: copies[i].apart, id: copies[i].id ^ t.to_bits() as u64 });
+                        out.push(Piece { at: stick(a.into(), b.into(), wide, 1.0), t: if tail.rainbow { age(*t) } else { copies[i].t }, grown: 1.0, letter: 0, form: 0.0, apart: copies[i].apart, faded: copies[i].faded, there: copies[i].there, id: copies[i].id ^ t.to_bits() as u64 });
                     }
                 };
                 if order.len() == 1 {
@@ -201,7 +207,7 @@ pub fn behind(p: &Project, pose: &Pose, n: usize, copies: &[Part], room: usize) 
                     continue;
                 }
                 let at = stick(a.at.translation.into(), b.at.translation.into(), wide, 1.0 + (wide / legs[k]).min(0.5));
-                out.push(Piece { at, t: if tail.rainbow { age(times[k + 1]) } else { c.t }, grown: c.grown, form: 0.0, letter: c.letter, apart: c.apart, id: c.id ^ times[k].to_bits() as u64 });
+                out.push(Piece { at, t: if tail.rainbow { age(times[k + 1]) } else { c.t }, grown: c.grown, form: 0.0, letter: c.letter, apart: c.apart, faded: c.faded, there: c.there, id: c.id ^ times[k].to_bits() as u64 });
             }
             out
         })

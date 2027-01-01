@@ -294,6 +294,49 @@ fn copies_scatter_and_gather() {
 
 /// One object scatters in one way, gathers, and scatters in another.
 #[test]
+fn forms_fade_over_what_is_behind_them() {
+    let Some(mut r) = renderer() else { return };
+    // A green cube in front of a red wall, fading away in a second.
+    let scene = |surface: Surface, shadows: bool| {
+        let mut p = plain();
+        p.shape.surface = surface;
+        p.material.shadows.on = shadows;
+        p.objects = vec![Object { parent: None, position: [-6.0, 0.0, 0.0], own_colors: true, colors: [[200, 0, 0]; 3], ..Object::default() }];
+        let wall = &mut p.objects[0].shape;
+        (wall.kind, wall.size_x, wall.size_y, wall.size_z) = (ShapeKind::Cube, 0.2, 40.0, 40.0);
+        p.camera = Camera { azimuth: 0.0, elevation: 0.0, center_x: 0.0, center_y: 0.0, center_z: 0.0, ..p.camera };
+        p.keyframes.items = vec![Keyframe { duration: 1.0, easing: Easing::Linear, ..Keyframe::default() }];
+        p.sanitize();
+        p.set_exit(0, 0, Some(Passage { fade: true, ..Passage::CUT }));
+        p
+    };
+    let mut at = |p: &Project, s: f32| {
+        r.render(p, &ifs_animator::timeline::pose_between(p, s * (ifs_animator::timeline::total_frames(p) - 1) as f32), &OPTS).unwrap();
+        px(&r.read().unwrap(), 160, 90)
+    };
+    for (surface, shadows) in [(Surface::default(), false), (Surface::default(), true), (Surface { look: Look::Mirror, clear: 0.5, ..Surface::default() }, false)] {
+        let p = scene(surface, shadows);
+        let [whole, half, gone] = [0.0, 0.5, 0.9995].map(|s| at(&p, s).map(f32::from));
+        // Half of each, and nothing of its own inside.
+        for c in 0..3 {
+            assert!((half[c] - (whole[c] + gone[c]) * 0.5).abs() < 4.0, "{surface:?} {shadows}: {whole:?} {half:?} {gone:?}");
+        }
+        assert!((whole[1] - gone[1]).abs() > 20.0, "{whole:?} {gone:?}");
+    }
+    // Lines fade as well.
+    let mut p = scene(Surface::default(), false);
+    p.material.hollow = true;
+    let lit = |i: &Image| i.rgba.iter().map(|v| *v as u64).sum::<u64>();
+    let mut sum = |s: f32| {
+        p.objects[0].visible = false;
+        r.render(&p, &ifs_animator::timeline::pose_between(&p, s * (ifs_animator::timeline::total_frames(&p) - 1) as f32), &OPTS).unwrap();
+        lit(&r.read().unwrap())
+    };
+    let [whole, half, gone] = [0.0, 0.5, 1.0].map(&mut sum);
+    assert!(whole > half && half > gone, "{whole} {half} {gone}");
+}
+
+#[test]
 fn every_move_scatters_in_its_own_way() {
     let Some(mut r) = renderer() else { return };
     let flies = |way| Some(Scatter { way, reach: 0.9, grain: 0.8 });

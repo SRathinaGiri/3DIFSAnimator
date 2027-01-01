@@ -7,6 +7,19 @@ use eframe::egui::*;
 
 const MIN_BLOCK: f32 = 46.0;
 
+/// How dust flies.
+fn flying(ui: &mut Ui, s: &mut Scatter) {
+    let d = Scatter::default();
+    let about = ["Out in all directions", "Around the middle like a whirlwind, and it keeps circling", "Blown away to one side", "Crumbles to the ground like sand"];
+    ui.horizontal(|ui| {
+        for (way, about) in ScatterWay::ALL.iter().zip(about) {
+            ui.selectable_value(&mut s.way, *way, way.label()).on_hover_text(about);
+        }
+    });
+    slider(ui, "Reach", &mut s.reach, 0.1..=4.0, d.reach, "x", "How far the pieces go, compared with the whole form");
+    slider(ui, "Grain", &mut s.grain, 0.1..=3.0, d.grain, "x", "Size of the pieces once they fly");
+}
+
 impl App {
     fn add_move(&mut self, at: usize, item: Keyframe) {
         self.project.keyframes.items.insert(at, item);
@@ -287,15 +300,7 @@ impl App {
         }
         let own = t.flies.is_some();
         let mut s = t.flies.unwrap_or(earlier);
-        let d = Scatter::default();
-        let about = ["Out in all directions", "Around the middle like a whirlwind, and it keeps circling", "Blown away to one side", "Crumbles to the ground like sand"];
-        ui.horizontal(|ui| {
-            for (way, about) in ScatterWay::ALL.iter().zip(about) {
-                ui.selectable_value(&mut s.way, *way, way.label()).on_hover_text(about);
-            }
-        });
-        slider(ui, "Reach", &mut s.reach, 0.1..=4.0, d.reach, "x", "How far the pieces go, compared with the whole form");
-        slider(ui, "Grain", &mut s.grain, 0.1..=3.0, d.grain, "x", "Size of the pieces once they fly");
+        flying(ui, &mut s);
         // What is the same as before goes on following it.
         t.flies = (s != earlier).then_some(s);
         if selected.is_none() {
@@ -376,26 +381,107 @@ impl App {
             return;
         }
         heading(ui, "Entry");
-        let now = self.project.step_of(0, index).enters.unwrap_or_default();
-        ui.horizontal(|ui| {
-            for (way, about) in Entry::ALL.iter().zip(["It is there from the first picture of this move", "It grows from nothing to its full size during this move"]) {
-                if ui.selectable_label(now == *way, way.label()).on_hover_text(about).clicked() {
-                    self.project.set_entry(0, index, *way);
-                }
-            }
-        });
+        let was = self.project.step_of(0, index).enters.unwrap_or_default();
+        let mut now = was;
+        ui.push_id("entry", |ui| self.passage(ui, index, &mut now, None));
+        if now != was {
+            self.project.set_entry(0, index, now);
+        }
     }
 
     /// How the object goes at the end of the move, if it does.
     fn exit(&mut self, ui: &mut Ui, index: usize) {
         heading(ui, "Exit");
-        let now = self.project.step_of(0, index).leaves;
-        let ways = [(None, "Stays", "It is there in the next move too"), (Some(Exit::Hide), Exit::Hide.label(), "It is gone once this move is over"), (Some(Exit::Shrink), Exit::Shrink.label(), "It shrinks to nothing during this move")];
-        ui.horizontal(|ui| {
-            for (way, name, about) in ways {
-                if ui.selectable_label(now == way, name).on_hover_text(about).clicked() {
-                    self.project.set_exit(0, index, way);
+        let was = self.project.step_of(0, index).leaves;
+        let mut now = was.unwrap_or_default();
+        let mut stays = was.is_none();
+        ui.push_id("exit", |ui| self.passage(ui, index, &mut now, Some(&mut stays)));
+        let now = (!stays).then_some(now);
+        if now != was {
+            self.project.set_exit(0, index, now);
+        }
+    }
+
+    /// What an entry or an exit does, several things together if wanted. Only an
+    /// exit has the choice to stay.
+    fn passage(&self, ui: &mut Ui, index: usize, p: &mut Passage, mut stays: Option<&mut bool>) {
+        let key = &self.project.keyframes.items[index];
+        let (names, about) = if stays.is_some() {
+            (Passage::EXITS, [
+                "It is gone once this move is over",
+                "It shrinks to nothing",
+                "It becomes more and more see-through",
+                "It turns while it goes",
+                "It flies out of the picture",
+                "It bursts into dust",
+                "Its copies go one after another, the last one first",
+            ])
+        } else {
+            (Passage::ENTRIES, [
+                "It is there from the first picture of this move",
+                "It grows from nothing to its full size",
+                "It is see-through at first",
+                "It turns into its place",
+                "It flies in from outside the picture",
+                "It comes together out of dust",
+                "Its copies come one after another",
+            ])
+        };
+        ui.horizontal_wrapped(|ui| {
+            if let Some(stays) = &mut stays
+                && ui.selectable_label(**stays, "Stays").on_hover_text("It is there in the next move too").clicked()
+            {
+                **stays = true;
+            }
+            let going = stays.as_ref().is_none_or(|s| !**s);
+            for (what, (name, about)) in names.iter().zip(about).enumerate() {
+                let on = going && p.does(what);
+                if !ui.selectable_label(on, *name).on_hover_text(about).clicked() {
+                    continue;
                 }
+                if !going {
+                    p.set(0, true);
+                }
+                p.set(what, what == 0 || !on);
+                if what == 5 && !on {
+                    p.dust = Some(timeline::state_before(&self.project, index).transform.flight());
+                }
+                if let Some(stays) = &mut stays {
+                    **stays = false;
+                }
+            }
+        });
+        if p.is_cut() || stays.as_ref().is_some_and(|s| **s) {
+            return;
+        }
+        if p.fly != Side::None {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if stays.is_some() { "To" } else { "From" });
+                for side in &Side::ALL[1..] {
+                    ui.selectable_value(&mut p.fly, *side, side.label());
+                }
+            });
+            slider(ui, "Distance", &mut p.far, 0.1..=4.0, 1.0, "x", "At 1 it is just out of the picture, as the camera stands then");
+        }
+        if p.turn != 0.0 {
+            let mut turn = p.turn;
+            if slider(ui, "Turn", &mut turn, -720.0..=720.0, 180.0, "\u{b0}", "How far it turns about its upright axis") {
+                // At 0 it would be switched off and the slider gone.
+                p.turn = if turn == 0.0 { 1.0 } else { turn };
+            }
+        }
+        if let Some(dust) = &mut p.dust {
+            flying(ui, dust);
+        }
+        let mut seconds = p.part * key.duration;
+        let help = if stays.is_some() { "Seconds it takes, at the end of this move" } else { "Seconds it takes, at the beginning of this move" };
+        if slider(ui, "Takes", &mut seconds, 0.1_f32.min(key.duration)..=key.duration, key.duration, " s", help) {
+            p.part = (seconds / key.duration).clamp(0.01, 1.0);
+        }
+        ComboBox::from_id_salt("pace").width(ui.available_width()).selected_text(p.easing.map_or("Pace of the move", |e| e.label())).show_ui(ui, |ui| {
+            ui.selectable_value(&mut p.easing, None, "Pace of the move");
+            for e in Easing::ALL.iter().filter(|e| **e != Easing::Hold) {
+                ui.selectable_value(&mut p.easing, Some(*e), e.label());
             }
         });
     }
@@ -540,8 +626,8 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         warp: -t.warp,
         morph: -t.morph,
         absent: if t.enters.is_some() || t.leaves.is_some() { 0.0 } else { back(t.absent, a.absent, b.absent) },
-        enters: t.leaves.map(|l| if l == Exit::Hide { Entry::Show } else { Entry::Grow }),
-        leaves: t.enters.map(|e| if e == Entry::Show { Exit::Hide } else { Exit::Shrink }),
+        enters: t.leaves.map(|l| Passage { turn: -l.turn, ..l }),
+        leaves: t.enters.map(|e| Passage { turn: -e.turn, ..e }),
         raise: -t.raise,
         raise_step: -t.raise_step,
         turn_x: -t.turn_x,
@@ -552,6 +638,7 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         // Whatever was in the air already flies as it did.
         flies: (a.scatter > 0.0 && a.flight() != b.flight()).then(|| a.flight()),
         flew: None,
+        passing: Passing::default(),
         veered: 0.0,
         rest: back(t.rest, a.rest, b.rest),
         travel: -t.travel,
@@ -626,13 +713,13 @@ mod tests {
         let mut p = Project::default();
         p.objects = vec![Object { parent: None, ..Object::default() }; 2];
         p.sanitize();
-        p.set_exit(1, 0, Some(Exit::Hide));
-        p.set_entry(2, 0, Entry::Grow);
+        p.set_exit(1, 0, Some(Passage::CUT));
+        p.set_entry(2, 0, Passage::GROW);
         let back = reversed(&p, 0);
         p.keyframes.items.push(back);
         p.sanitize();
         let (one, two) = (p.step_of(1, 1), p.step_of(2, 1));
-        assert_eq!((one.enters, one.leaves, two.enters, two.leaves), (Some(Entry::Show), None, None, Some(Exit::Shrink)));
+        assert_eq!((one.enters, one.leaves, two.enters, two.leaves), (Some(Passage::CUT), None, None, Some(Passage::GROW)));
         let there = |i| (1..3).map(|n| timeline::state_before(&p, i).of(n).absent).collect::<Vec<_>>();
         assert_eq!([0, 1, 2].map(there), [[0.0, 1.0], [1.0, 0.0], [0.0, 1.0]]);
     }
@@ -640,8 +727,8 @@ mod tests {
     #[test]
     fn a_shared_change_leaves_the_rest_alone() {
         let before = Transform { rotate_z: 10.0, hue: 5.0, ..Transform::default() };
-        let after = Transform { rotate_z: 45.0, scatter: 1.0, flies: Some(Scatter { way: ScatterWay::Fall, ..Scatter::default() }), enters: Some(Entry::Grow), ..before };
-        let other = Transform { rotate_z: -3.0, add_x: 2.0, hue: 7.0, leaves: Some(Exit::Shrink), ..Transform::default() };
+        let after = Transform { rotate_z: 45.0, scatter: 1.0, flies: Some(Scatter { way: ScatterWay::Fall, ..Scatter::default() }), enters: Some(Passage::GROW), ..before };
+        let other = Transform { rotate_z: -3.0, add_x: 2.0, hue: 7.0, leaves: Some(Passage::GROW), ..Transform::default() };
         let want = Transform { rotate_z: 45.0, scatter: 1.0, flies: after.flies, ..other };
         assert_eq!(other.with_changes(&before, &after), want);
     }

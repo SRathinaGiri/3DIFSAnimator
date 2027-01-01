@@ -100,6 +100,9 @@ enum Traces {
     /// Ordinary forms with shadows on them.
     Shaded,
     Ground,
+    /// The same for forms that fade, over what is there.
+    FadingShiny,
+    FadingShaded,
 }
 
 /// Device handles and immutable pipelines, shared between renderers.
@@ -112,12 +115,14 @@ pub struct Gpu {
     ray_layout: wgpu::BindGroupLayout,
     /// See [`Traces`]. Each is made when first needed, as that takes the
     /// graphics card a few seconds.
-    traces: [[OnceLock<wgpu::RenderPipeline>; 4]; 2],
+    traces: [[OnceLock<wgpu::RenderPipeline>; 6]; 2],
     /// Which of these are being made, or are there already.
-    begun: [[AtomicBool; 4]; 2],
+    begun: [[AtomicBool; 6]; 2],
     solid: [wgpu::RenderPipeline; 3],
     sorted: wgpu::RenderPipeline,
     edge: [wgpu::RenderPipeline; 3],
+    /// Faces and lines that only say how far away they are.
+    hidden: [wgpu::RenderPipeline; 2],
     floor: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
@@ -196,6 +201,8 @@ impl Gpu {
                 Traces::Shiny => ("vs_shiny", "fs_shiny", Blend::Opaque),
                 Traces::Shaded => ("vs_shiny", "fs_shaded", Blend::Opaque),
                 Traces::Ground => ("vs_ground", "fs_ground", Blend::Alpha),
+                Traces::FadingShiny => ("vs_shiny", "fs_shiny", Blend::Alpha),
+                Traces::FadingShaded => ("vs_shiny", "fs_shaded", Blend::Alpha),
             };
             drawing(&self.device, &layout, &module, vs, fs, blend)
         })
@@ -287,11 +294,12 @@ impl Gpu {
         let solid = all.map(|b| draw("vs_solid", "fs_solid", b));
         let sorted = draw("vs_sorted", "fs_solid", Blend::Alpha);
         let edge = all.map(|b| draw("vs_edge", "fs_edge", b));
+        let hidden = ["vs_solid", "vs_edge"].map(|vs| draw(vs, "fs_nothing", Blend::Opaque));
         let floor = draw("vs_floor", "fs_floor", Blend::Alpha);
         let (down, up, sum) = (screen("fs_down", HDR), screen("fs_up", HDR), screen("fs_sum", sum_format(&device)));
         let (finish, stereo) = (screen("fs_finish", OUT), screen("fs_stereo", OUT));
         let blank = target(&device, 1, 1, HDR, 1).create_view(&Default::default());
-        Arc::new(Self { device, queue, scene_layout, post_layout, ray_layout, traces: Default::default(), begun: Default::default(), sampler, solid, sorted, edge, floor, down, up, sum, finish, stereo, blank })
+        Arc::new(Self { device, queue, scene_layout, post_layout, ray_layout, traces: Default::default(), begun: Default::default(), sampler, solid, sorted, edge, hidden, floor, down, up, sum, finish, stereo, blank })
     }
 }
 
@@ -948,6 +956,21 @@ impl Renderer {
         g.end > g.start && self.built.list[g.start].surface[0] >= 2.0
     }
 
+    /// The groups that fade, which are drawn over all others, farthest first.
+    /// What is see-through anyway needs nothing special.
+    fn fading(&self, cam: &CameraFrame, blend: Blend, hollow: bool, without: bool) -> Vec<usize> {
+        let mut found: Vec<(f32, usize)> = self.built.groups.iter().enumerate().filter_map(|(i, g)| {
+            let list = &self.built.list[g.start..g.end];
+            let counts = blend == Blend::Opaque || (!hollow && !without && self.shines(g));
+            (counts && list.par_iter().any(|i| i.left[0] < 1.0)).then(|| {
+                let sum: Vec3 = list.iter().map(|i| Vec3::from(i.rows.map(|r| r[3]))).sum();
+                (cam.forward.dot(sum / list.len() as f32), i)
+            })
+        }).collect();
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found.into_iter().map(|f| f.1).collect()
+    }
+
     fn shiny_copies(&self) -> usize {
         self.built.groups.iter().filter(|g| self.shines(g)).map(|g| g.end - g.start).sum()
     }
@@ -1033,7 +1056,7 @@ impl Renderer {
         self.rays[0].write(&self.gpu, bytemuck::cast_slice(&nodes));
         self.rays[2].write(&self.gpu, bytemuck::cast_slice(&sorted));
         self.traced_size = nodes.first().map_or(1.0, |n| (Vec3::from(n.high) - Vec3::from(n.low)).length()).clamp(0.01, 1e4);
-        self.traced_solid = self.built.list.par_iter().all(|i| i.surface[0] < 0.0 || (i.color[3] > 0.995 && i.surface[0] < 4.0));
+        self.traced_solid = self.built.list.par_iter().all(|i| i.surface[0] < 0.0 || (i.color[3] > 0.995 && i.left[0] > 0.995 && i.surface[0] < 4.0));
         self.traced = true;
     }
 
@@ -1237,6 +1260,8 @@ impl Renderer {
         let mut sorted_for = None;
         let mut waiting = std::collections::VecDeque::new();
         let mut preparing = false;
+        // Known from the start, so that no fading has to wait for it.
+        let fades = p.fades();
         for (number, sample) in samples.iter().enumerate() {
             let pose = &sample.pose;
             let moved = self.update_instances(p, pose);
@@ -1249,7 +1274,7 @@ impl Renderer {
             let ground = m.ground.seen != GroundLook::None;
             // What else has to wait for the light.
             let shaded = !m.hollow && blend == Blend::Opaque && (cast || self.glowing > 0);
-            let needed = [(shiny || shaded, Traces::Depth, false), (shiny, Traces::Shiny, cast), (shaded, Traces::Shaded, cast), (ground, Traces::Ground, cast)];
+            let needed = [(shiny || shaded, Traces::Depth, false), (shiny, Traces::Shiny, cast), (shaded, Traces::Shaded, cast), (ground, Traces::Ground, cast), (fades && shiny, Traces::FadingShiny, cast), (fades && shaded, Traces::FadingShaded, cast)];
             let needed: Vec<_> = needed.into_iter().filter(|n| n.0).map(|n| (n.1, n.2)).collect();
             // Those who wait may as well have them made side by side.
             preparing = !gpu.prepare(&needed) && self.hurried;
@@ -1260,6 +1285,7 @@ impl Renderer {
                 sorted_for = Some(cam.forward);
             }
 
+            let fading = self.fading(&cam, blend, m.hollow, without);
             let many = shiny && self.shiny_copies() > MANY_SHINY;
             self.casts = cast;
             if shiny || cast {
@@ -1344,9 +1370,53 @@ impl Renderer {
                 .forget_lifetime()
             };
             let copies = |pass: &mut wgpu::RenderPass, shiny: bool| {
-                for g in self.built.groups.iter().filter(|g| (!m.hollow && !without && self.shines(g)) == shiny) {
+                for (_, g) in self.built.groups.iter().enumerate().filter(|(i, g)| (!m.hollow && !without && self.shines(g)) == shiny && !fading.contains(i)) {
                     let s = &self.slots[g.mesh];
                     pass.draw(s.first_vertex..s.first_vertex + s.mesh().vertices.len() as u32, g.start as u32..g.end as u32);
+                }
+            };
+            let lines = |pass: &mut wgpu::RenderPass, g: &Group| {
+                let s = &self.slots[g.mesh];
+                pass.draw(s.first_edge * 6..(s.first_edge + s.mesh().edges.len() as u32) * 6, g.start as u32..g.end as u32);
+            };
+            let all_lines = |pass: &mut wgpu::RenderPass| {
+                if m.hollow || m.edges {
+                    pass.set_pipeline(&gpu.edge[blend as usize]);
+                    self.built.groups.iter().enumerate().filter(|(i, _)| !fading.contains(i)).for_each(|(_, g)| lines(pass, g));
+                }
+            };
+            let floor = |pass: &mut wgpu::RenderPass| {
+                if p.view.show_floor {
+                    pass.set_pipeline(&gpu.floor);
+                    pass.draw(0..18 * 6, 0..1);
+                }
+            };
+            // Each that fades hides its own inside but shows what is behind it, so
+            // all else has to be there already.
+            let fade = |pass: &mut wgpu::RenderPass, rays: Option<&wgpu::BindGroup>| {
+                for g in fading.iter().map(|i| &self.built.groups[*i]) {
+                    let s = &self.slots[g.mesh];
+                    let faces = s.first_vertex..s.first_vertex + s.mesh().vertices.len() as u32;
+                    let copies = g.start as u32..g.end as u32;
+                    let bright = !m.hollow && !without && self.shines(g);
+                    let rays = rays.filter(|_| bright || shaded);
+                    if !m.hollow {
+                        pass.set_bind_group(0, rays.unwrap_or(&group), &[]);
+                        pass.set_pipeline(if rays.is_some() { gpu.traces(Traces::Depth, false) } else { &gpu.hidden[0] });
+                        pass.draw(faces.clone(), copies.clone());
+                        pass.set_pipeline(match rays {
+                            None => &gpu.solid[Blend::Alpha as usize],
+                            Some(_) => gpu.traces(if bright { Traces::FadingShiny } else { Traces::FadingShaded }, cast),
+                        });
+                        pass.draw(faces, copies);
+                    }
+                    if m.hollow || m.edges {
+                        pass.set_bind_group(0, &group, &[]);
+                        pass.set_pipeline(&gpu.hidden[1]);
+                        lines(pass, g);
+                        pass.set_pipeline(&gpu.edge[Blend::Alpha as usize]);
+                        lines(pass, g);
+                    }
                 }
             };
             let light = shiny || shaded || ground;
@@ -1431,6 +1501,14 @@ impl Renderer {
                         pass.set_pipeline(gpu.traces(Traces::Ground, cast));
                         pass.draw(0..6, 0..1);
                     }
+                    if !fading.is_empty() {
+                        if blend == Blend::Opaque {
+                            pass.set_bind_group(0, &group, &[]);
+                            all_lines(&mut pass);
+                            floor(&mut pass);
+                        }
+                        fade(&mut pass, Some(&rays));
+                    }
                     drop(pass);
                     let index = self.send(std::mem::replace(&mut enc, gpu.device.create_command_encoder(&Default::default())));
                     running.push_back((index, (across * down) as f32));
@@ -1450,12 +1528,6 @@ impl Renderer {
                 pass = start(&mut enc, false, true);
                 pass.set_bind_group(0, &group, &[]);
             }
-            let floor = |pass: &mut wgpu::RenderPass| {
-                if p.view.show_floor {
-                    pass.set_pipeline(&gpu.floor);
-                    pass.draw(0..18 * 6, 0..1);
-                }
-            };
             // Under translucent forms, but blended over opaque depth.
             if blend != Blend::Opaque {
                 floor(&mut pass);
@@ -1469,15 +1541,15 @@ impl Renderer {
                     copies(&mut pass, false);
                 }
             }
-            if m.hollow || m.edges {
-                pass.set_pipeline(&gpu.edge[blend as usize]);
-                for g in &self.built.groups {
-                    let s = &self.slots[g.mesh];
-                    pass.draw(s.first_edge * 6..(s.first_edge + s.mesh().edges.len() as u32) * 6, g.start as u32..g.end as u32);
-                }
+            let done = light && !fading.is_empty() && blend == Blend::Opaque;
+            if !done {
+                all_lines(&mut pass);
             }
-            if blend == Blend::Opaque {
+            if blend == Blend::Opaque && !done {
                 floor(&mut pass);
+            }
+            if !light {
+                fade(&mut pass, None);
             }
             drop(pass);
             if blurred {

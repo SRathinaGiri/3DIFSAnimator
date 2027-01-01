@@ -241,14 +241,14 @@ fn let_through(from_o: vec3f, d: vec3f, most: f32) -> vec3f {
             let a = min(it.color.a, 1.0);
             left *= (1.0 - a) * mix(vec3f(1.0), min(it.color.rgb, vec3f(1.0)), a);
         } else if kind < 1.5 {
-            left = vec3f(0.0);
+            left *= 1.0 - it.left.x;
         } else {
             // Glass gathers light in its middle and leaves its rim dark.
             let a = corner(hit.triangle * 3u, it.accent.w);
             let g = cross(corner(hit.triangle * 3u + 1u, it.accent.w) - a, corner(hit.triangle * 3u + 2u, it.accent.w) - a);
             let n = normalize(c.i0.xyz * g.x + c.i1.xyz * g.y + c.i2.xyz * g.z);
             let much = it.surface.x - 2.0 * kind;
-            left *= mix(vec3f(1.0), dye(it.color.rgb, it.surface.y), 0.6) * (0.2 + 0.8 * abs(dot(n, d))) * (0.4 + 0.6 * much);
+            left *= mix(vec3f(1.0), mix(vec3f(1.0), dye(it.color.rgb, it.surface.y), 0.6) * (0.2 + 0.8 * abs(dot(n, d))) * (0.4 + 0.6 * much), it.left.x);
         }
         if max(left.r, max(left.g, left.b)) < 0.02 { left = vec3f(0.0); break; }
         let on = hit.t + away_from(o + d * hit.t);
@@ -458,6 +458,12 @@ fn follow(from_o: vec3f, from_d: vec3f, around: i32, bend0: f32, colour_shift: f
             flat_n = n;
         }
         let gap = away_from(world);
+        // Mirrors and glass that fade are there for some rays and not for others,
+        // in and out alike.
+        if !on_ground && it.surface.x >= 2.0 && chance(vec3u(vec2u(abs(at)), c.info.y)).x > it.left.x {
+            o = world + d * gap;
+            continue;
+        }
         let color = mix(it.color.rgb, it.accent.rgb, normal.w);
         let kind = floor(it.surface.x * 0.5);
         let much = it.surface.x - 2.0 * kind;
@@ -551,11 +557,12 @@ struct ShinyOut {
     @location(1) normal: vec3f,
     @location(2) color: vec4f,
     @location(3) @interpolate(flat) surface: vec4f,
+    @location(4) @interpolate(flat) left: f32,
 }
 
 @vertex fn vs_shiny(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ShinyOut {
     let s = solid(instances[i], v);
-    return ShinyOut(s.clip, s.world, s.normal, s.color, instances[i].surface);
+    return ShinyOut(s.clip, s.world, s.normal, s.color, instances[i].surface, instances[i].left.x);
 }
 
 // How far a smoothed surface would stand out from its flat faces.
@@ -601,8 +608,6 @@ struct GroundOut {
     if g.a < 0.004 { discard; }
     return fogged(g.rgb, g.a, in.world);
 }
-
-@fragment fn fs_nothing() -> @location(0) vec4f { return vec4f(0.0); }
 
 @fragment fn fs_shiny(in: ShinyOut) -> @location(0) vec4f {
     let d = normalize(in.world - scene.eye.xyz);
@@ -666,5 +671,5 @@ struct GroundOut {
     }
     let depth = dot(in.world - scene.eye.xyz, scene.forward.xyz);
     let keep = exp(-scene.extra.y * max(depth / scene.extra.z - 0.55, 0.0) * 3.0);
-    return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), alpha) * keep;
+    return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), alpha) * keep * in.left;
 }

@@ -48,7 +48,7 @@ pub fn fields(p: &Project, pose: &Pose) -> Vec<Field> {
         .filter_map(|n| {
             let (shape, tr) = (p.shape_of(n), pose.of(n));
             let m = &shape.magnet;
-            let there = 1.0 - tr.absent;
+            let there = 1.0 - tr.absent.max(tr.passing.away);
             let strength = m.strength * (1.0 - tr.rest.clamp(0.0, 1.0)) * there.clamp(0.0, 1.0);
             if strength == 0.0 {
                 return None;
@@ -57,7 +57,7 @@ pub fn fields(p: &Project, pose: &Pose) -> Vec<Field> {
             let copies = copies_at(p, pose, n);
             let sources = copies.iter().step_by(copies.len().div_ceil(MAX_SOURCES).max(1));
             let sources = sources
-                .map(|c| Source { at: c.at.translation, radius: size_of(&c.at) * half, strength: strength * c.grown, axis: c.at.matrix3.z_axis.normalize_or(Vec3A::Z) })
+                .map(|c| Source { at: c.at.translation, radius: size_of(&c.at) * half, strength: strength * c.grown * c.there, axis: c.at.matrix3.z_axis.normalize_or(Vec3A::Z) })
                 .collect();
             // Pushing backwards is pulling.
             let does = match m.does {

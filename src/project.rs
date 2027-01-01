@@ -204,17 +204,15 @@ label_enum!(ScatterWay {
 });
 
 label_enum!(
-/// How an object comes into a move.
-Entry {
-    Show = "Just show",
-    Grow = "Grow",
-});
-
-label_enum!(
-/// How an object goes at the end of a move.
-Exit {
-    Hide = "Just hide",
-    Shrink = "Shrink",
+/// From where an object flies in or to where it flies off, as the camera sees it.
+Side {
+    None = "None",
+    Left = "Left",
+    Right = "Right",
+    Above = "Above",
+    Below = "Below",
+    Front = "Front",
+    Behind = "Behind",
 });
 
 label_enum!(FoldMode {
@@ -642,6 +640,101 @@ impl Default for Route {
     }
 }
 
+/// How an object comes into a move or goes at its end: any of these together,
+/// or none of them to be there or gone at once.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Passage {
+    /// From nothing to its full size, or back.
+    pub grow: bool,
+    pub fade: bool,
+    /// Copy after copy.
+    pub each: bool,
+    /// Degrees it turns about its upright axis on the way.
+    pub turn: f32,
+    pub fly: Side,
+    /// How far it flies, where 1 is just out of the picture.
+    pub far: f32,
+    /// Out of dust that flies like this, or into it.
+    pub dust: Option<Scatter>,
+    /// Which part of the move it takes, at its beginning or end.
+    pub part: f32,
+    /// Or none for that of the move.
+    pub easing: Option<Easing>,
+}
+impl Default for Passage {
+    fn default() -> Self {
+        Self::CUT
+    }
+}
+impl Passage {
+    /// At once.
+    pub const CUT: Self = Self { grow: false, fade: false, each: false, turn: 0.0, fly: Side::None, far: 1.0, dust: None, part: 1.0, easing: None };
+    pub const GROW: Self = Self { grow: true, ..Self::CUT };
+    pub const ENTRIES: [&str; 7] = ["Just show", "Grow", "Fade", "Turn", "Fly", "Gather", "One by one"];
+    pub const EXITS: [&str; 7] = ["Just hide", "Shrink", "Fade", "Turn", "Fly", "Scatter", "One by one"];
+
+    /// Whether it does what stands at a place in the lists above.
+    pub fn does(&self, what: usize) -> bool {
+        match what {
+            0 => !(1..7).any(|w| self.does(w)),
+            1 => self.grow,
+            2 => self.fade,
+            3 => self.turn != 0.0,
+            4 => self.fly != Side::None,
+            5 => self.dust.is_some(),
+            _ => self.each,
+        }
+    }
+
+    /// Let it do that too, or no longer. The first place clears all others.
+    pub fn set(&mut self, what: usize, on: bool) {
+        match what {
+            0 => *self = Self { part: self.part, easing: self.easing, ..Self::CUT },
+            1 => self.grow = on,
+            2 => self.fade = on,
+            3 => self.turn = if on { 180.0 } else { 0.0 },
+            4 => self.fly = if on { Side::Left } else { Side::None },
+            5 => self.dust = on.then(Scatter::default),
+            _ => self.each = on,
+        }
+    }
+
+    /// The same with whatever differs between two others.
+    pub fn with_changes(&self, before: &Self, after: &Self) -> Self {
+        fn pick<T: PartialEq>(own: T, before: T, after: T) -> T {
+            if before == after { own } else { after }
+        }
+        Self {
+            grow: pick(self.grow, before.grow, after.grow),
+            fade: pick(self.fade, before.fade, after.fade),
+            each: pick(self.each, before.each, after.each),
+            turn: pick(self.turn, before.turn, after.turn),
+            fly: pick(self.fly, before.fly, after.fly),
+            far: pick(self.far, before.far, after.far),
+            dust: pick(self.dust, before.dust, after.dust),
+            part: pick(self.part, before.part, after.part),
+            easing: pick(self.easing, before.easing, after.easing),
+        }
+    }
+
+    pub fn is_cut(&self) -> bool {
+        self.does(0)
+    }
+}
+
+/// How far an object is from being all there while it comes or goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Passing {
+    /// How much of its passage is still to come, or done already if it goes.
+    pub away: f32,
+    /// How much it has faded.
+    pub fade: f32,
+    /// How much of its copies is missing.
+    pub fewer: f32,
+    pub off: [f32; 3],
+}
+
 /// How the copies of a form come apart, see [`Transform::flies`]. How far they
 /// have is [`Transform::scatter`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -970,8 +1063,10 @@ pub struct Transform {
     pub absent: f32,
     /// How the object comes in during this move, if it was not there before, and
     /// how it goes at the end, or none if it stays. Only for moves.
-    pub enters: Option<Entry>,
-    pub leaves: Option<Exit>,
+    pub enters: Option<Passage>,
+    pub leaves: Option<Passage>,
+    #[serde(skip)]
+    pub passing: Passing,
     /// Degrees each copy is lifted out of the flat plane about the centre, from
     /// 0 lying flat to 90 upright. With a PolyFold this opens and closes a flower.
     pub raise: f32,
@@ -1036,6 +1131,7 @@ impl Transform {
         absent: 0.0,
         enters: None,
         leaves: None,
+        passing: Passing { away: 0.0, fade: 0.0, fewer: 0.0, off: [0.0; 3] },
         raise: 0.0,
         raise_step: 0.0,
         turn_x: 0.0,
@@ -1077,7 +1173,7 @@ impl Transform {
         for (k, v) in b.as_object().into_iter().flatten().filter(|(k, v)| a[k.as_str()] != **v && !["absent", "enters", "leaves"].contains(&k.as_str())) {
             mine[k.as_str()] = v.clone();
         }
-        Transform { form: self.form, beat: self.beat, ..serde_json::from_value(mine).unwrap_or(*self) }
+        Transform { form: self.form, beat: self.beat, passing: self.passing, ..serde_json::from_value(mine).unwrap_or(*self) }
     }
 
     /// The state reached after applying `step` on top of `self`.
@@ -1105,6 +1201,7 @@ impl Transform {
             },
             enters: None,
             leaves: None,
+            passing: Passing::default(),
             raise: self.raise + step.raise,
             raise_step: self.raise_step + step.raise_step,
             turn_x: self.turn_x + step.turn_x,
@@ -1145,6 +1242,7 @@ impl Transform {
             absent: l(self.absent, o.absent),
             enters: None,
             leaves: None,
+            passing: Passing::default(),
             raise: l(self.raise, o.raise),
             raise_step: l(self.raise_step, o.raise_step),
             turn_x: l(self.turn_x, o.turn_x),
@@ -1536,6 +1634,15 @@ impl Project {
                 {
                     item.insert("duration".into(), frame);
                 }
+                // For a short time these were a single name.
+                let steps = item.get_mut("config").and_then(Value::as_object_mut).into_iter().flat_map(|c| c.values_mut());
+                for step in steps.flat_map(|s| if s.is_array() { s.as_array_mut().into_iter().flatten().collect() } else { vec![s] }) {
+                    for key in ["enters", "leaves"] {
+                        if let Some(name) = step.get(key).and_then(Value::as_str) {
+                            step[key] = Value::from_iter([("grow", ["Grow", "Shrink"].contains(&name))]);
+                        }
+                    }
+                }
             }
         }
         let base = if version < 3 { Self::legacy_default() } else { Self::default() };
@@ -1611,9 +1718,14 @@ impl Project {
     /// Whether a form itself ever comes apart.
     pub fn scatters(&self, object: usize) -> bool {
         let start = if object == 0 { &self.transform } else { &self.objects[object - 1].transform };
-        let step = |k: &Keyframe| if object == 0 { k.config.transform.scatter } else { k.config.objects.get(object - 1).map_or(0.0, |t| t.scatter) };
         let burst = self.shape_of(object).dance.scatter.amount > 0.0 && !self.view.audio_file.is_empty();
-        burst || start.scatter > 0.0 || self.keyframes.items.iter().any(|k| step(k) != 0.0)
+        burst || start.scatter > 0.0 || (0..self.keyframes.items.len()).map(|i| self.step_of(object, i)).any(|t| t.scatter != 0.0 || [t.enters, t.leaves].iter().flatten().any(|p| p.dust.is_some()))
+    }
+
+    /// Whether anything fades in or out. Dust does so at its end.
+    pub fn fades(&self) -> bool {
+        let steps = self.keyframes.items.iter().flat_map(|k| std::iter::once(&k.config.transform).chain(&k.config.objects));
+        steps.flat_map(|t| [t.enters, t.leaves]).flatten().any(|p| p.fade || p.dust.is_some())
     }
 
     /// The form whose settings an object comes apart by: its own, or those of
@@ -1864,10 +1976,14 @@ impl Project {
         // A parent that has gone since is still there for this object.
         if left < 1.0 {
             let now = pose_between(self, frame);
-            (0..=self.objects.len()).for_each(|n| seen.of_mut(n).absent = now.of(n).absent * left);
+            for n in 0..=self.objects.len() {
+                let (then, now) = (seen.of_mut(n), now.of(n));
+                then.absent = now.absent * left;
+                then.passing = if left > 0.5 { now.passing } else { Passing::default() };
+            }
         }
         let mut start = start;
-        (0..=self.objects.len()).for_each(|n| start.of_mut(n).absent = 0.0);
+        (0..=self.objects.len()).for_each(|n| (start.of_mut(n).absent, start.of_mut(n).passing) = (0.0, Passing::default()));
         Ties { seen, start }
     }
 
@@ -1922,14 +2038,14 @@ impl Project {
             let t = self.step_mut(object, i);
             let away = absent > 0.999;
             if t.enters.is_none() && away && t.absent < -0.999 {
-                t.enters = Some(Entry::Grow);
+                t.enters = Some(Passage::GROW);
             }
             if !away {
                 t.enters = None;
             }
             let here = !away || t.enters.is_some();
             if t.leaves.is_none() && here && t.absent > 0.999 {
-                t.leaves = Some(Exit::Shrink);
+                t.leaves = Some(Passage::GROW);
             }
             if !here {
                 t.leaves = None;
@@ -1974,7 +2090,7 @@ impl Project {
             (Some(i), true) => {
                 // Without the cut before it, it simply goes on.
                 let before = &mut self.step_mut(object, i - 1).leaves;
-                if *before == Some(Exit::Hide) { *before = None } else { self.step_mut(object, i).enters = Some(Entry::Show) }
+                if *before == Some(Passage::CUT) { *before = None } else { self.step_mut(object, i).enters = Some(Passage::CUT) }
             }
             (None, false) => self.start_mut(object).absent = 1.0,
             (Some(i), false) => {
@@ -1984,7 +2100,7 @@ impl Project {
                 match i.checked_sub(1) {
                     _ if came => {}
                     None => self.start_mut(object).absent = 1.0,
-                    Some(last) => self.step_mut(object, last).leaves = Some(Exit::Hide),
+                    Some(last) => self.step_mut(object, last).leaves = Some(Passage::CUT),
                 }
             }
         }
@@ -1997,11 +2113,11 @@ impl Project {
         index == 0 && self.eye(object, Some(0)) || !self.there_before(object, index)
     }
 
-    pub fn set_entry(&mut self, object: usize, index: usize, entry: Entry) {
+    pub fn set_entry(&mut self, object: usize, index: usize, entry: Passage) {
         if !self.can_enter(object, index) {
             return;
         }
-        let from_start = index == 0 && entry == Entry::Show;
+        let from_start = index == 0 && entry.is_cut();
         if index == 0 {
             self.start_mut(object).absent = if from_start { 0.0 } else { 1.0 };
         }
@@ -2009,7 +2125,7 @@ impl Project {
         self.sanitize();
     }
 
-    pub fn set_exit(&mut self, object: usize, index: usize, exit: Option<Exit>) {
+    pub fn set_exit(&mut self, object: usize, index: usize, exit: Option<Passage>) {
         self.step_mut(object, index).leaves = exit;
         self.sanitize();
     }
@@ -2030,8 +2146,8 @@ impl Project {
         for i in 0..self.keyframes.items.len() {
             let t = self.step_mut(object, i);
             t.absent = 0.0;
-            t.enters = (arrives == Some(i)).then_some(Entry::Grow);
-            t.leaves = (leaves == Some(i)).then_some(Exit::Shrink);
+            t.enters = (arrives == Some(i)).then_some(Passage::GROW);
+            t.leaves = (leaves == Some(i)).then_some(Passage::GROW);
         }
     }
 
@@ -2306,6 +2422,16 @@ impl Project {
                 c(&mut f.grain, 0.05, 5.0);
             }
             (t.flew, t.veered) = (None, 0.0);
+            t.passing = Passing::default();
+            for p in [&mut t.enters, &mut t.leaves].into_iter().flatten() {
+                c(&mut p.turn, -3600.0, 3600.0);
+                c(&mut p.far, 0.0, 20.0);
+                c(&mut p.part, 0.01, 1.0);
+                if let Some(f) = &mut p.dust {
+                    c(&mut f.reach, 0.05, 10.0);
+                    c(&mut f.grain, 0.05, 5.0);
+                }
+            }
             c(&mut t.rest, if step { -1.0 } else { 0.0 }, 1.0);
             c(&mut t.travel, -100.0, 100.0);
             t.form = 0.0;
@@ -2505,9 +2631,9 @@ mod tests {
         p.set_stay(n, None, None);
         let eyes = |p: &Project| (0..p.keyframes.items.len()).map(|i| p.eye(n, Some(i)) as u32).collect::<Vec<_>>();
         p.set_eye(n, Some(2), false);
-        assert_eq!((eyes(&p), p.step_of(n, 1).leaves), (vec![1, 1, 0, 0, 0, 0], Some(Exit::Hide)));
+        assert_eq!((eyes(&p), p.step_of(n, 1).leaves), (vec![1, 1, 0, 0, 0, 0], Some(Passage::CUT)));
         p.set_eye(n, Some(4), true);
-        assert_eq!((eyes(&p), p.step_of(n, 4).enters), (vec![1, 1, 0, 0, 1, 1], Some(Entry::Show)));
+        assert_eq!((eyes(&p), p.step_of(n, 4).enters), (vec![1, 1, 0, 0, 1, 1], Some(Passage::CUT)));
         // There in every picture of a move with an open eye, and in no other.
         for i in 0..6 {
             for f in [0, 5, 9] {
@@ -2523,8 +2649,8 @@ mod tests {
         assert_eq!((eyes(&p), p.eye(n, None)), (vec![1; 6], true));
         p = whole;
         // Coming and going within one move, each in half of it.
-        p.set_entry(n, 4, Entry::Grow);
-        p.set_exit(n, 4, Some(Exit::Shrink));
+        p.set_entry(n, 4, Passage::GROW);
+        p.set_exit(n, 4, Some(Passage::GROW));
         let absent = [40, 42, 45, 48].map(|f| (pose_at(&p, f).of(n).absent * 10.0).round());
         assert_eq!((absent, eyes(&p)), ([10.0, 6.0, 0.0, 6.0], vec![1, 1, 0, 0, 1, 0]));
         assert!(!p.can_enter(n, 1) && p.can_enter(n, 0) && p.can_enter(n, 2));

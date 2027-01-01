@@ -35,8 +35,9 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("style", labels!(TailStyle)),
         ("order", labels!(WaveOrder)),
         ("way", labels!(ScatterWay)),
-        ("enters", labels!(Entry)),
-        ("leaves", labels!(Exit)),
+        ("enters", Passage::ENTRIES.to_vec()),
+        ("leaves", Passage::EXITS.to_vec()),
+        ("fly", labels!(Side)),
         ("to", labels!(MusicPart)),
         ("does", labels!(Force)),
         ("look", labels!(Look)),
@@ -268,6 +269,13 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
         return Err(notes.errors.join("\n"));
     }
     let mut project: Project = serde_json::from_value(full).map_err(|e| e.to_string())?;
+    for k in &mut project.keyframes.items {
+        for t in std::iter::once(&mut k.config.transform).chain(&mut k.config.objects) {
+            for p in [&mut t.enters, &mut t.leaves].into_iter().flatten().filter(|p| p.part < 0.0) {
+                p.part = (-p.part / k.duration.max(0.1)).min(1.0);
+            }
+        }
+    }
     for (i, o) in project.objects.iter().enumerate() {
         if o.parent.is_some_and(|p| p > i) {
             notes.error(&format!("objects[{i}].parent"), format!("must be 0 (the main form) to {i}; an object grows on an earlier one"));
@@ -602,6 +610,7 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                         "path" => &["curve", "size"],
                         "music" => &["file"],
                         "transform" => &["copies", "scale", "rotate", "move", "turn"],
+                        "enters" | "leaves" => &["does", "seconds"],
                         "camera" => &["look_at", "fit"],
                         "camera_motion" => &["orbit", "tilt", "zoom", "travel", "lens"],
                         l if l.starts_with("objects[") => &["pattern", "palette", "stand", "arrives", "leaves", "lets_go", "holds"],
@@ -643,7 +652,7 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 }
             }
         }
-        (f, p) if at.ends_with(".flies") => {
+        (f, p) if at.ends_with(".flies") || at.ends_with(".dust") => {
             if p.is_null() {
                 *f = Value::Null;
             } else {
@@ -658,7 +667,34 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 *f = Value::Null;
             } else if !at.starts_with("moves[") {
                 notes.error(at, "belongs in the transform of a move");
-            } else if let Some(name) = notes.name(at, key, p) {
+            } else {
+                let mut more = if p.is_object() { p.clone() } else { json!({ "does": p }) };
+                let o = more.as_object_mut().expect("made so above");
+                let does = match o.remove("does") {
+                    None => vec![],
+                    Some(Value::Array(all)) => all,
+                    Some(one) => vec![one],
+                };
+                let mut way = Passage::CUT;
+                let choices = if key == "enters" { Passage::ENTRIES } else { Passage::EXITS };
+                for name in does.iter().filter_map(|d| notes.name(at, key, d)) {
+                    way.set(choices.iter().position(|c| *c == name).expect("one of them"), true);
+                }
+                let seconds = o.remove("seconds");
+                *f = json!(way);
+                lay_over(notes, at, f, &mut more);
+                match seconds.map(|s| s.as_f64().filter(|s| *s > 0.0)) {
+                    None => {}
+                    // Below 0 until the length of the move is known.
+                    Some(Some(s)) => f["part"] = json!(-s),
+                    Some(None) => notes.error(&format!("{at}.seconds"), "needs a number above 0"),
+                }
+            }
+        }
+        (f, p) if at.ends_with(".enters.easing") || at.ends_with(".leaves.easing") => {
+            if p.is_null() {
+                *f = Value::Null;
+            } else if let Some(name) = notes.name(at, "easing", p) {
                 *f = json!(name);
             }
         }
@@ -955,8 +991,15 @@ mod tests {
         let p = moves(r#"{"objects": [{"enters": "grow", "leaves": "just hide"}]}, {"transform": {"leaves": "Shrink"}}, {"objects": [{"enters": "Just show"}]}"#).unwrap().project;
         let eyes = |n| [0, 1, 2].map(|i| p.eye(n, Some(i)));
         assert_eq!((eyes(0), eyes(1)), ([true, true, false], [true, false, true]));
-        assert!(!p.eye(1, None) && p.step_of(1, 0).enters == Some(Entry::Grow));
+        assert!(!p.eye(1, None) && p.step_of(1, 0).enters == Some(Passage::GROW));
         assert!(moves(r#"{"transform": {"enters": "explode"}}"#).unwrap_err().contains("Just show, Grow"));
+        let p = moves(r#"{"seconds": 4, "transform": {"enters": ["Fade", "fly"]}, "objects": [{"enters": {"does": "gather", "dust": "swirl", "seconds": 1, "easing": "bounce"}, "leaves": {"fly": "Above", "turn": 90}}]}"#).unwrap().project;
+        let (main, one) = (p.step_of(0, 0).enters.unwrap(), p.step_of(1, 0));
+        assert!(main.fade && main.fly == Side::Left && main.part == 1.0 && !main.grow);
+        let (comes, goes) = (one.enters.unwrap(), one.leaves.unwrap());
+        assert_eq!((comes.dust.unwrap().way, comes.part, comes.easing), (ScatterWay::Swirl, 0.25, Some(Easing::Bounce)));
+        assert_eq!((goes.fly, goes.turn, goes.fade), (Side::Above, 90.0, false));
+        assert!(moves(r#"{"transform": {"enters": {"does": "Fade", "speed": 3}}}"#).unwrap_err().contains("does, seconds"));
     }
 
     #[test]

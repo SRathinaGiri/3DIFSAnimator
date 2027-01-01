@@ -1,6 +1,6 @@
 //! Keyframe evaluation: which transform and camera apply at a given frame.
 
-use crate::project::{Beat, Camera, Easing, Entry, Exit, KeyframeConfig, MAX_ITERATIONS, Project, Transform};
+use crate::project::{Beat, Camera, Easing, KeyframeConfig, MAX_ITERATIONS, Passage, Project, Side, Transform};
 
 /// Fully resolved animated state for one frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,20 +105,75 @@ pub fn arrived(p: &Project, index: Option<usize>) -> Pose {
     Pose { frame: segment_start(p, i + 1) as f32, ..from.then(&step) }
 }
 
-/// How much of an object is missing during a move that it comes into or leaves.
-fn absence(from: f32, step: &Transform, linear: f32, easing: Easing) -> f32 {
-    let both = step.enters == Some(Entry::Grow) && step.leaves == Some(Exit::Shrink);
-    // Who comes and goes in one move has half of it for each.
-    let (coming, going) = if both { (linear * 2.0, linear * 2.0 - 1.0) } else { (linear, linear) };
-    let missing = match step.enters {
-        Some(Entry::Grow) => 1.0 - ease(coming, easing),
-        Some(Entry::Show) => 0.0,
-        None => from,
+/// Let an object come and go in a move: `linear` is how far that has come, `from`
+/// how the object was before and `eyes` the cameras at its start and end.
+fn pass(t: &mut Transform, from: &Transform, step: &Transform, linear: f32, easing: Easing, eyes: [&Camera; 2], aspect: f32) {
+    let takes = |p: Option<Passage>| p.filter(|p| !p.is_cut()).map_or(0.0, |p| p.part);
+    let (first, last) = (takes(step.enters), takes(step.leaves));
+    // Who comes and goes in one move may need more time than there is.
+    let crowd = (first + last).max(1.0);
+    let (first, last) = (first / crowd, last / crowd);
+    t.absent = if step.enters.is_some() { 0.0 } else { from.absent };
+    let eased = |p: &Passage, x: f32| match p.easing.unwrap_or(easing) {
+        // Waiting for the next move would mean never to come.
+        Easing::Hold => ease(x, Easing::Sine),
+        e => ease(x, e),
     };
-    match step.leaves {
-        Some(Exit::Shrink) if going > 0.0 => missing + (1.0 - missing) * ease(going, easing),
-        // Gone with the next move, and there to the last picture of this one.
-        _ => missing,
+    if let Some(p) = step.enters.filter(|p| !p.is_cut()) {
+        missing(t, &p, 1.0 - eased(&p, linear / first), -1.0, eyes[0], aspect);
+    }
+    // Who is just hidden is there to the last picture of the move.
+    if let Some(p) = step.leaves.filter(|p| !p.is_cut()) {
+        let gone = (linear - (1.0 - last)) / last;
+        if gone > 0.0 {
+            missing(t, &p, eased(&p, gone), 1.0, eyes[1], aspect);
+        }
+    }
+}
+
+/// Take away part of an object in the way of its passage.
+fn missing(t: &mut Transform, p: &Passage, much: f32, way: f32, eye: &Camera, aspect: f32) {
+    let part = much.clamp(0.0, 1.0);
+    let more = |was: f32, by: f32| 1.0 - (1.0 - was) * (1.0 - by);
+    t.passing.away = t.passing.away.max(part);
+    if p.grow {
+        t.absent = more(t.absent, much);
+    }
+    if p.fade {
+        t.passing.fade = more(t.passing.fade, part);
+    }
+    if p.each {
+        t.passing.fewer = more(t.passing.fewer, part);
+    }
+    t.turn_z += way * p.turn * much;
+    if p.fly != Side::None {
+        let v = crate::render::CameraFrame::new(eye);
+        let high = eye.distance * v.tan_half * 2.2 * p.far;
+        // Up is up, unless one looks from there.
+        let up = if eye.elevation.to_radians().sin().abs() < 0.85 { glam::Vec3::Z } else { v.up };
+        let to = match p.fly {
+            Side::None => glam::Vec3::ZERO,
+            Side::Left => -v.right * high * aspect.max(0.5),
+            Side::Right => v.right * high * aspect.max(0.5),
+            Side::Above => up * high,
+            Side::Below => -up * high,
+            Side::Front => -v.forward * eye.distance * 1.3 * p.far,
+            Side::Behind => v.forward * eye.distance * 8.0 * p.far,
+        };
+        t.passing.off = (glam::Vec3::from(t.passing.off) + to * much).to_array();
+    }
+    if let Some(dust) = p.dust {
+        if part > t.scatter {
+            (t.scatter, t.flies, t.flew) = (part, Some(dust), None);
+        }
+        // All dust at last, which must not vanish with a jerk.
+        if !p.grow && !p.fade {
+            let x = ((part - 0.6) / 0.4).clamp(0.0, 1.0);
+            t.passing.fade = more(t.passing.fade, x * x * (3.0 - 2.0 * x));
+        }
+    }
+    if t.passing.fade > 0.998 {
+        t.absent = 1.0;
     }
 }
 
@@ -286,7 +341,8 @@ fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Po
     for n in 0..=p.objects.len() {
         let step = p.step_of(n, index);
         if step.enters.is_some() || step.leaves.is_some() {
-            pose.of_mut(n).absent = absence(from.of(n).absent, step, linear, key.easing);
+            let aspect = p.view.render_width / p.view.render_height.max(1.0);
+            pass(pose.of_mut(n), from.of(n), step, linear, key.easing, [&from.camera, &to.camera], aspect);
         }
     }
     dance(p, &mut pose, heard);
@@ -296,7 +352,46 @@ fn pose_in(p: &Project, index: usize, linear: f32, frame: f32, heard: f32) -> Po
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::Keyframe;
+    use crate::project::{Keyframe, Passing, Scatter, ScatterWay};
+
+    #[test]
+    fn objects_come_and_go_in_their_own_way_and_time() {
+        let mut p = Project::default();
+        p.animation.fps = 10.0;
+        p.keyframes.items = vec![Keyframe { duration: 4.0, easing: Easing::Linear, ..Keyframe::default() }; 2];
+        // The last move ends with the last picture, one before the first again.
+        let at = |p: &Project, s: f32| {
+            let from = 4.0 * (p.keyframes.items.len() - 1) as f32;
+            *pose_between(p, if s < from { s * 10.0 } else { from * 10.0 + (s - from) / 4.0 * 39.0 }).of(0)
+        };
+        // Fading takes the first quarter, and only once.
+        p.set_entry(0, 0, Passage { fade: true, turn: 180.0, part: 0.25, ..Passage::CUT });
+        assert_eq!((at(&p, 0.0).absent, at(&p, 1.01).passing, at(&p, 3.0).passing), (1.0, Passing::default(), Passing::default()));
+        let half = at(&p, 0.5);
+        assert!((half.passing.fade - 0.5).abs() < 1e-4 && (half.turn_z + 90.0).abs() < 1e-2 && at(&p, 1.0).turn_z.abs() < 1e-3, "{half:?}");
+        // Going takes the last half of the next move, with a pace of its own.
+        p.set_exit(0, 1, Some(Passage { grow: true, fly: Side::Right, part: 0.5, easing: Some(Easing::In), ..Passage::CUT }));
+        assert_eq!((at(&p, 5.99).absent, at(&p, 5.99).passing.off), (0.0, [0.0; 3]));
+        let (near, far) = (at(&p, 7.0), at(&p, 7.99));
+        let long = |t: &Transform| glam::Vec3::from(t.passing.off).length();
+        assert!(near.absent > 0.0 && near.absent < 0.4 && long(&near) < long(&far) * 0.4 && far.absent > 0.98, "{near:?} {far:?}");
+        // To the right is to the right of the camera, and out of the picture.
+        let view = crate::render::CameraFrame::new(&p.camera);
+        assert!(view.right.dot(glam::Vec3::from(far.passing.off)) > p.camera.distance * view.tan_half * 1.5);
+        // Both in one move share it if they ask for more than there is.
+        p.keyframes.items.pop();
+        p.set_entry(0, 0, Passage { fade: true, ..Passage::CUT });
+        p.set_exit(0, 0, Some(Passage { each: true, ..Passage::CUT }));
+        assert!((at(&p, 1.0).passing.fade - 0.5).abs() < 1e-4 && at(&p, 2.0).passing.away < 1e-4 && (at(&p, 3.0).passing.fewer - 0.5).abs() < 1e-4);
+        // Dust flies its own way and does not vanish with a jerk.
+        let dust = Scatter { way: ScatterWay::Fall, ..Scatter::default() };
+        p.set_exit(0, 0, Some(Passage { dust: Some(dust), ..Passage::CUT }));
+        let t = at(&p, 3.9);
+        assert!(p.scatters(0) && t.scatter > 0.9 && t.flies == Some(dust) && t.passing.fade > 0.8, "{t:?}");
+        // All of it is kept in the file.
+        let again = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(again.step_of(0, 0), p.step_of(0, 0));
+    }
 
     fn two_segments() -> Project {
         let mut p = Project::default();

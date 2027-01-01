@@ -32,7 +32,7 @@ struct Scene {
 // accent.w is how far the copy has melted towards the target of its mesh, which
 // lies pos.w (or a.w) further on.
 // For burst, middle and veer see `Instance` in ifs.rs.
-struct Instance { r0: vec4f, r1: vec4f, r2: vec4f, color: vec4f, accent: vec4f, burst: vec4f, middle: vec4f, veer: vec4f, surface: vec4f }
+struct Instance { r0: vec4f, r1: vec4f, r2: vec4f, color: vec4f, accent: vec4f, burst: vec4f, middle: vec4f, veer: vec4f, surface: vec4f, left: vec4f }
 // normal.w is how much of the accent colour shows here.
 struct Vertex { pos: vec4f, normal: vec4f }
 struct Edge { a: vec4f, b: vec4f }
@@ -207,6 +207,9 @@ fn lit(own: vec3f, n: vec3f, view: vec3f, world: vec3f) -> vec3f {
     let color = lit(in.color.rgb, n, view, in.world);
     return fogged(color, in.color.a, in.world);
 }
+
+// For finding out what is in front.
+@fragment fn fs_nothing() -> @location(0) vec4f { return vec4f(0.0); }
 
 struct EdgeOut {
     @builtin(position) clip: vec4f,

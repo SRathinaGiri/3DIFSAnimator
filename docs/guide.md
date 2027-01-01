@@ -136,8 +136,16 @@ the timeline stay as they are; tick *Flows on* for a wave that never stops, in a
 layers of a picture. What was there in one move is there in the next, as that move left it.
 Close an eye and the object is gone from that move on; open it in a later move and it comes
 back, as often as you like. A closed object hides what grows on it, and what grows on it has
-eyes of its own. Under *Entry* choose how an object comes into a move: it just shows or
-grows. Under *Exit* choose whether it stays, just hides or shrinks away.
+eyes of its own.
+
+**Entry and exit.** Under *Entry* choose how an object comes into a move: it just shows,
+grows, fades in, turns in, flies in, gathers out of dust, or its copies come one by one.
+Under *Exit* choose whether it stays for the next move or goes: it just hides, shrinks, fades,
+turns away, flies off, scatters, or its copies go one by one. Press several to have them
+together, such as *Fly* with *Fade*; press one again to take it back. *Takes* is how long it
+lasts, at the beginning of the move for an entry and at its end for an exit, and below it
+you can give it a pace of its own. An entry and an exit that are too long for one move share
+it. *Left*, *Right* and the others are as the camera sees them.
 
 **Change several objects at once:** hold Ctrl and click them in that list or in the 3D view,
 or press *Choose all*. What you then change on the right changes in all of them. Afterwards

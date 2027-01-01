@@ -108,7 +108,7 @@ mod tests {
     fn painted() -> (Mesh, Vec<Instance>) {
         let corner = |x: f32, y: f32, much: f32| crate::mesh::Vertex { pos: [x, y, 0.5, 1.0], normal: [0.0, 0.0, 1.0, much] };
         let mesh = Mesh { vertices: vec![corner(0.0, 0.0, 0.0), corner(1.0, 0.0, 0.5), corner(0.0, 1.0, 1.0)], ..Mesh::default() };
-        let copy = |x: f32| Instance { rows: [[x, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], color: [1.0, 0.0, 0.0, 1.0], accent: [0.0, 1.0, 0.0, 0.0], burst: [0.0; 4], middle: [0.0; 4], veer: [0.0; 4], surface: [0.0; 4] };
+        let copy = |x: f32| Instance { rows: [[x, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], color: [1.0, 0.0, 0.0, 1.0], accent: [0.0, 1.0, 0.0, 0.0], left: [1.0, 0.0, 0.0, 0.0], burst: [0.0; 4], middle: [0.0; 4], veer: [0.0; 4], surface: [0.0; 4] };
         (mesh, vec![copy(1.0), copy(-1.0)])
     }
 

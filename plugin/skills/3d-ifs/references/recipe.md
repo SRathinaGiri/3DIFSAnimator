@@ -321,10 +321,23 @@ and `scale` below 1 for a shell.
 | `position` | `[x, y, z]`, only with `"parent": null` |
 
 **Coming and going move by move.** Beside `arrives` and `leaves`, which do it once, every
-move can say it for each form: `"enters": "Grow"` or `"Just show"`, and `"leaves": "Shrink"`
-or `"Just hide"`, in its `transform` for the main form or in its `objects` entries. Without
-`leaves` a form stays for the next move. It can come back in any later move, in the state it
-left in, and both may stand in one move. A form that is away takes what grows on it along.
+move can say it for each form, in its `transform` for the main form or in its `objects`
+entries. `"enters"`: Just show, Grow, Fade, Turn, Fly, Gather, One by one. `"leaves"`: Just
+hide, Shrink, Fade, Turn, Fly, Scatter, One by one. Several go together:
+`"enters": ["Fly", "Fade"]`. In full:
+`"enters": { "does": ["Gather", "Turn"], "dust": "Swirl", "turn": 360, "seconds": 1.5, "easing": "Bounce" }`
+or `"leaves": { "fly": "Above", "far": 1 }`.
+
+- `seconds` is how long it takes, at the beginning of the move for an entry and at its end
+  for an exit; the whole move without it. `easing` is that of the move without it.
+- `fly` is Left, Right, Above, Below, Front or Behind, as the camera sees it. With `far` 1
+  it starts or ends just out of the picture.
+- `turn` is in degrees, `dust` is written like `flies`.
+- One by one needs copies, or the letters of a text.
+
+Without `leaves` a form stays for the next move. It can come back in any later move, in the
+state it left in, and both may stand in one move. A form that is away takes what grows on it
+along.
 
 Copies multiply: 40 parent copies × 12 sides × 20 own copies = 9600. Children of
 children multiply again, and a scene draws at most 400,000 copies or 12 million

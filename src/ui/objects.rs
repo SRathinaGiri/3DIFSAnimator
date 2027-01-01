@@ -17,6 +17,12 @@ enum Wish {
     Fold(usize),
 }
 
+/// What an entry or exit does in a few words.
+fn passing(p: &Passage, words: [&str; 7]) -> String {
+    let all: Vec<&str> = (0..7).filter(|w| p.does(*w)).map(|w| words[w]).collect();
+    if all.len() > 1 { format!("{} +{}", all[0], all.len() - 1) } else { all[0].into() }
+}
+
 impl App {
     /// Counted as people see them, from 1.
     fn object_number(&self, n: usize) -> usize {
@@ -118,8 +124,8 @@ impl App {
                     (Some(on), _) => format!("hidden with {}", self.object_number(on)),
                     (None, Some(i)) => {
                         let t = self.project.step_of(n, i);
-                        let comes = t.enters.map(|e| match e { Entry::Show => "appears", Entry::Grow => "grows in" });
-                        let goes = t.leaves.map(|l| match l { Exit::Hide => "then goes", Exit::Shrink => "shrinks away" });
+                        let comes = t.enters.map(|e| passing(&e, ["appears", "grows in", "fades in", "turns in", "flies in", "gathers", "comes one by one"]));
+                        let goes = t.leaves.map(|l| passing(&l, ["then goes", "shrinks away", "fades away", "turns away", "flies off", "scatters", "goes one by one"]));
                         [comes, goes].into_iter().flatten().collect::<Vec<_>>().join(", ")
                     }
                     _ => String::new(),
