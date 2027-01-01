@@ -1237,6 +1237,29 @@ impl Transform {
         (enters, self.leaves.filter(|_| !away || enters.is_some()))
     }
 
+    /// The same for a new level of the object. What the object does as a whole
+    /// reaches the level anyway, also whether it is there.
+    fn for_level(&self) -> Transform {
+        Transform {
+            hue: 0.0,
+            absent: 0.0,
+            enters: None,
+            leaves: None,
+            hidden: false,
+            grip: 0.0,
+            scatter: 0.0,
+            flies: None,
+            rest: 0.0,
+            travel: 0.0,
+            turn_x: 0.0,
+            turn_y: 0.0,
+            turn_z: 0.0,
+            magnet: None,
+            path: None,
+            ..*self
+        }
+    }
+
     fn absent_after(&self, absent: f32) -> f32 {
         match self.passages(absent) {
             _ if self.hidden => 1.0,
@@ -2100,14 +2123,13 @@ impl Project {
             position: [0.0; 3],
             size: if base.parent.is_some() { base.size } else { Object::default().size },
             shape: Shape { path: Route::default(), paths: vec![], magnet: Magnet::default(), ..self.shape_of(on).clone() },
-            // The parent's hue and turn already reach what grows on it.
-            transform: Transform { hue: 0.0, absent: 0.0, enters: None, leaves: None, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, ..transform },
+            transform: transform.for_level(),
             ..base
         };
         let n = self.add_object(object);
         for k in &mut self.keyframes.items {
             let step = if on == 0 { k.config.transform } else { k.config.objects[on - 1] };
-            k.config.objects[n - 1] = Transform { hue: 0.0, absent: 0.0, enters: None, leaves: None, grip: 0.0, scatter: 0.0, flies: None, rest: 0.0, travel: 0.0, turn_x: 0.0, turn_y: 0.0, turn_z: 0.0, magnet: None, path: None, ..step };
+            k.config.objects[n - 1] = step.for_level();
         }
         loop {
             // Count at every pose, as copies may only be added by a later move.
@@ -3102,6 +3124,42 @@ mod tests {
         assert_eq!((scene.background_color, scene.fog, scene.audio_file.as_str(), scene.show_floor), ([9, 9, 9], 0.2, "scene.mp3", false));
         assert_eq!(scene.habits(), mine.habits());
         assert_ne!(mine.habits(), View::default().habits());
+    }
+
+    #[test]
+    fn a_new_level_comes_and_goes_with_its_object() {
+        use crate::{ifs::requested_copies, timeline::state_before};
+        // The main form, one that grows on it and one that stands alone.
+        for on in 0..3 {
+            // Whether the object has a level before it is hidden, and how deep the new one is.
+            let scene = |first: bool, depth: usize, own: Option<Passage>| {
+                let mut p = Project::default();
+                p.transform.iterations = 3.0;
+                p.objects = vec![Object::default(), Object { parent: None, ..Object::default() }];
+                p.keyframes.items = vec![Keyframe::default(); 5];
+                p.sanitize();
+                let hide = |p: &mut Project| {
+                    p.step_mut(on, 1).enters = own;
+                    p.set_eye(on, Some(1), false);
+                    p.set_entry(on, 3, Passage::GROW);
+                };
+                let grow = |p: &mut Project| (0..depth).fold(on, |n, _| p.nest(n, 10_000));
+                let n = if first { let n = grow(&mut p); hide(&mut p); n } else { hide(&mut p); grow(&mut p) };
+                p.sanitize();
+                let p = Project::from_json(&p.to_json()).unwrap();
+                let counts = (0..6).map(|i| requested_copies(&p, &state_before(&p, i))).collect::<Vec<_>>();
+                (p, n, counts)
+            };
+            for (depth, own) in [(1, None), (2, None), (1, Some(Passage::GROW))] {
+                let ((mut p, n, late), (_, _, early)) = (scene(false, depth, own), scene(true, depth, own));
+                assert_eq!(late, early, "{on} {depth}");
+                assert_eq!([0, 1, 2, 3, 4, 5].map(|i| late[i][n] > 0), [true, true, false, false, true, true], "{on} {depth}");
+                // Its own eye still counts for itself alone.
+                p.set_eye(n, Some(4), false);
+                let end = requested_copies(&p, &state_before(&p, 5));
+                assert!(end[n] == 0 && end[on] > 0, "{on} {depth}");
+            }
+        }
     }
 
     #[test]

@@ -347,7 +347,7 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
         let first = project.keyframes.items.iter().enumerate().find_map(|(i, _)| {
             let t = project.step_of(n, i);
             // What goes or is hidden was there before.
-            (t.enters.is_some() || t.leaves.is_some() || t.hidden).then_some(t.enters.is_some())
+            (t.enters.is_some() || t.leaves.is_some() || t.hidden || t.absent > 0.0).then_some(t.enters.is_some())
         });
         let said = n.checked_sub(1).map_or(&patch["transform"], |o| &patch["objects"][o]["transform"]);
         if first == Some(true) && said.get("absent").is_none() {
@@ -1007,7 +1007,9 @@ fn stand(p: &mut Project, patch: &Value) {
 fn limited(notes: &mut Notes, at: &str, asked: &Value, got: &Value) {
     match (asked, got) {
         (Value::Object(a), Value::Object(g)) => {
-            for (k, v) in a.iter().filter(|(k, _)| !matches!(k.as_str(), "distance" | "turn")) {
+            // A number for the whole way became an entry or an exit.
+            let passes = ["enters", "leaves"].iter().any(|k| g.get(*k).is_some_and(|p| !p.is_null()));
+            for (k, v) in a.iter().filter(|(k, _)| !matches!(k.as_str(), "distance" | "turn") && !(passes && *k == "absent")) {
                 if let Some(g) = g.get(k) {
                     limited(notes, &if at.is_empty() { k.clone() } else { format!("{at}.{k}") }, v, g);
                 }
@@ -1291,6 +1293,8 @@ mod tests {
         assert_eq!(eyes(plain, r#"{"hidden": true, "enters": "Grow"}"#), [false, false, false, true]);
         assert_eq!(eyes(r#""transform": {"absent": 0}"#, r#"{"hidden": true, "enters": "Grow"}"#), [true, false, false, true]);
         assert_eq!(eyes(r#""transform": {"absent": 1}"#, r#"{"hidden": true}"#), [false, false, false, true]);
+        // So does one that takes it away by a number.
+        assert_eq!(eyes(plain, r#"{"absent": 1}"#), [true, true, false, true]);
         // Later than its first entry, it is still away before that.
         let c = both(r#""leaves": 3"#, r#"{}, {"objects": [{"enters": "Fade"}]}, {}"#).unwrap();
         assert_eq!([0, 1, 2].map(|i| c.project.eye(1, Some(i))), [false, true, true]);
