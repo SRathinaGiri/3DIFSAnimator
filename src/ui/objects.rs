@@ -63,10 +63,10 @@ impl App {
     fn whereabouts(&self, n: usize) -> String {
         let p = &self.project;
         let now = self.selected.map_or(0, |i| i + 1);
-        if let Some(i) = (now..p.keyframes.items.len()).find(|i| p.step_of(n, *i).enters.is_some()) {
+        if let Some(i) = (now..p.keyframes.items.len()).find(|i| p.passages(n, *i).0.is_some()) {
             return format!("Comes in Move {}", i + 1);
         }
-        match (0..now).rev().find(|i| p.step_of(n, *i).leaves.is_some()) {
+        match (0..now).rev().find(|i| p.passages(n, *i).1.is_some()) {
             Some(i) => format!("Left in Move {}", i + 1),
             None => "In no move yet".into(),
         }
@@ -123,9 +123,9 @@ impl App {
                     _ if !open => self.whereabouts(n),
                     (Some(on), _) => format!("hidden with {}", self.object_number(on)),
                     (None, Some(i)) => {
-                        let t = self.project.step_of(n, i);
-                        let comes = t.enters.map(|e| passing(&e, ["appears", "grows in", "fades in", "turns in", "flies in", "gathers", "comes one by one"]));
-                        let goes = t.leaves.map(|l| passing(&l, ["then goes", "shrinks away", "fades away", "turns away", "flies off", "scatters", "goes one by one"]));
+                        let (enters, leaves) = self.project.passages(n, i);
+                        let comes = enters.map(|e| passing(&e, ["appears", "grows in", "fades in", "turns in", "flies in", "gathers", "comes one by one"]));
+                        let goes = leaves.map(|l| passing(&l, ["then goes", "shrinks away", "fades away", "turns away", "flies off", "scatters", "goes one by one"]));
                         [comes, goes].into_iter().flatten().collect::<Vec<_>>().join(", ")
                     }
                     _ => String::new(),

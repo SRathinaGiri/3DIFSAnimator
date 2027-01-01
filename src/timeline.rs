@@ -204,21 +204,22 @@ pub fn arrived(p: &Project, index: Option<usize>) -> Pose {
 /// how the object was before and `eyes` the cameras at its start and end.
 fn pass(t: &mut Transform, from: &Transform, step: &Transform, linear: f32, easing: Easing, eyes: [&Camera; 2], aspect: f32) {
     let takes = |p: Option<Passage>| p.filter(|p| !p.is_cut()).map_or(0.0, |p| p.part);
-    let (first, last) = (takes(step.enters), takes(step.leaves));
+    let (enters, leaves) = step.passages(from.absent);
+    let (first, last) = (takes(enters), takes(leaves));
     // Who comes and goes in one move may need more time than there is.
     let crowd = (first + last).max(1.0);
     let (first, last) = (first / crowd, last / crowd);
-    t.absent = if step.enters.is_some() { 0.0 } else { from.absent };
+    t.absent = if enters.is_some() { 0.0 } else { from.absent };
     let eased = |p: &Passage, x: f32| match p.easing.unwrap_or(easing) {
         // Waiting for the next move would mean never to come.
         Easing::Hold => ease(x, Easing::Sine),
         e => ease(x, e),
     };
-    if let Some(p) = step.enters.filter(|p| !p.is_cut()) {
+    if let Some(p) = enters.filter(|p| !p.is_cut()) {
         missing(t, &p, 1.0 - eased(&p, linear / first), -1.0, eyes[0], aspect);
     }
     // Who is just hidden is there to the last picture of the move.
-    if let Some(p) = step.leaves.filter(|p| !p.is_cut()) {
+    if let Some(p) = leaves.filter(|p| !p.is_cut()) {
         let gone = (linear - (1.0 - last)) / last;
         if gone > 0.0 {
             missing(t, &p, eased(&p, gone), 1.0, eyes[1], aspect);
@@ -461,7 +462,7 @@ fn pose_in(p: &Project, between: &Between, linear: f32, begun: bool, frame: f32,
     };
     for n in 0..=p.objects.len() {
         let step = p.step_of(n, index);
-        if step.enters.is_some() || step.leaves.is_some() {
+        if step.passages(from.of(n).absent) != (None, None) {
             let aspect = p.view.render_width / p.view.render_height.max(1.0);
             pass(pose.of_mut(n), from.of(n), step, linear, key.easing, [&from.camera, &to.camera], aspect);
         }

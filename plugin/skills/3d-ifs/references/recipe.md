@@ -380,7 +380,9 @@ or `"leaves": { "fly": "Above", "far": 1 }`.
 
 Without `leaves` a form stays for the next move. It can come back in any later move, in the
 state it left in, and both may stand in one move. A form that is away takes what grows on it
-along.
+along. An entry of what is there already, or an exit of what is not there, does nothing and
+gives a warning. `arrives` and `leaves` may stand beside them: then the move says how, and
+`Grow` and `Shrink` are only used where it says nothing.
 
 Copies multiply: 40 parent copies × 12 sides × 20 own copies = 9600. Children of
 children multiply again, and a scene draws at most 400,000 copies or 12 million

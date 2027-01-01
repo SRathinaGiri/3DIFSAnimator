@@ -1138,6 +1138,8 @@ impl Default for Transform {
 }
 impl Transform {
     /// A step that changes nothing.
+    /// The most a move may multiply a size by.
+    pub const MOST: f32 = 1e4;
     pub const STILL: Self = Self {
         scale_x: 1.0,
         scale_y: 1.0,
@@ -1219,6 +1221,23 @@ impl Transform {
         Transform { now: self.now, form: self.form, beat: self.beat, passing: self.passing, ..serde_json::from_value(mine).unwrap_or(*self) }
     }
 
+    /// The entry and the exit that take place in this move, where the object was
+    /// so much absent before: what is there cannot come in, and what is not
+    /// cannot go. Those wait until the moves before them change.
+    pub fn passages(&self, absent: f32) -> (Option<Passage>, Option<Passage>) {
+        let away = absent > 0.999;
+        let enters = self.enters.filter(|_| away);
+        (enters, self.leaves.filter(|_| !away || enters.is_some()))
+    }
+
+    fn absent_after(&self, absent: f32) -> f32 {
+        match self.passages(absent) {
+            (_, Some(_)) => 1.0,
+            (Some(_), None) => 0.0,
+            _ => (absent + self.absent).clamp(0.0, 1.0),
+        }
+    }
+
     /// The state reached after applying `step` on top of `self`.
     pub fn then(&self, step: &Transform) -> Transform {
         if let Some(p) = &step.pattern {
@@ -1240,11 +1259,7 @@ impl Transform {
             hue: self.hue + step.hue,
             warp: self.warp + step.warp,
             morph: self.morph + step.morph,
-            absent: match (step.enters, step.leaves) {
-                (_, Some(_)) => 1.0,
-                (Some(_), None) => 0.0,
-                _ => (self.absent + step.absent).clamp(0.0, 1.0),
-            },
+            absent: step.absent_after(self.absent),
             enters: None,
             leaves: None,
             passing: Passing::default(),
@@ -1928,13 +1943,12 @@ impl Project {
     pub fn scatters(&self, object: usize) -> bool {
         let start = if object == 0 { &self.transform } else { &self.objects[object - 1].transform };
         let burst = self.shape_of(object).dance.scatter.amount > 0.0 && !self.view.audio_file.is_empty();
-        burst || start.scatter > 0.0 || (0..self.keyframes.items.len()).map(|i| self.step_of(object, i)).any(|t| t.scatter != 0.0 || [t.enters, t.leaves].iter().flatten().any(|p| p.dust.is_some()))
+        burst || start.scatter > 0.0 || self.steps(object).any(|t| t.scatter != 0.0) || self.stays(object).any(|(a, b)| a.iter().chain(&b).any(|p| p.dust.is_some()))
     }
 
     /// Whether anything fades in or out. Dust does so at its end.
     pub fn fades(&self) -> bool {
-        let steps = self.keyframes.items.iter().flat_map(|k| std::iter::once(&k.config.transform).chain(&k.config.objects));
-        steps.flat_map(|t| [t.enters, t.leaves]).flatten().any(|p| p.fade || p.dust.is_some())
+        (0..=self.objects.len()).flat_map(|n| self.stays(n)).flat_map(|(a, b)| [a, b]).flatten().any(|p| p.fade || p.dust.is_some())
     }
 
     /// The form whose settings an object comes apart by: its own, or those of
@@ -2248,40 +2262,56 @@ impl Project {
         if object == 0 { &mut c.transform } else { &mut c.objects[object - 1] }
     }
 
-    /// Keep only what makes sense: nothing comes in twice without having gone,
-    /// and nothing goes that is not there.
+    /// The entry and the exit that take place in every move.
+    pub fn stays(&self, object: usize) -> impl Iterator<Item = (Option<Passage>, Option<Passage>)> {
+        let mut absent = self.start_of(object).absent;
+        self.steps(object).map(move |t| {
+            let now = t.passages(absent);
+            absent = t.absent_after(absent);
+            now
+        })
+    }
+
+    /// The same in one move.
+    pub fn passages(&self, object: usize, index: usize) -> (Option<Passage>, Option<Passage>) {
+        self.stays(object).nth(index).unwrap_or_default()
+    }
+
+    /// Whether a move has an entry or an exit that waits, see [`Transform::passages`].
+    pub fn waits(&self, object: usize, index: usize) -> (bool, bool) {
+        let (t, now) = (self.step_of(object, index), self.passages(object, index));
+        (t.enters.is_some() && now.0.is_none(), t.leaves.is_some() && now.1.is_none())
+    }
+
+    /// Take away what waits in a move.
+    pub fn drop_waiting(&mut self, object: usize, index: usize) {
+        let (enters, leaves) = self.passages(object, index);
+        let t = self.step_mut(object, index);
+        (t.enters, t.leaves) = (enters, leaves);
+    }
+
+    /// Objects once came and went by a number alone.
     fn settle_stay(&mut self, object: usize) {
         let mut absent = self.start_of(object).absent;
         for i in 0..self.keyframes.items.len() {
             let t = self.step_mut(object, i);
+            let (enters, leaves) = t.passages(absent);
             let away = absent > 0.999;
-            if t.enters.is_none() && away && t.absent < -0.999 {
+            if enters.is_none() && away && t.absent < -0.999 {
                 t.enters = Some(Passage::GROW);
-            }
-            if !away {
-                t.enters = None;
-            }
-            let here = !away || t.enters.is_some();
-            if t.leaves.is_none() && here && t.absent > 0.999 {
+            } else if leaves.is_none() && (!away || enters.is_some()) && t.absent > 0.999 {
                 t.leaves = Some(Passage::GROW);
             }
-            if !here {
-                t.leaves = None;
-            }
-            if t.enters.is_some() || t.leaves.is_some() {
+            if t.passages(absent) != (None, None) {
                 t.absent = 0.0;
             }
-            absent = match (t.enters, t.leaves) {
-                (_, Some(_)) => 1.0,
-                (Some(_), None) => 0.0,
-                _ => (absent + t.absent).clamp(0.0, 1.0),
-            };
+            absent = t.absent_after(absent);
         }
     }
 
     /// Whether an object itself is there when a move begins, or at the start.
     pub fn there_before(&self, object: usize, index: usize) -> bool {
-        (0..index).fold(*self.start_of(object), |t, i| t.then(self.step_of(object, i))).absent <= 0.999
+        self.steps(object).take(index).fold(self.start_of(object).absent, |absent, t| t.absent_after(absent)) <= 0.999
     }
 
     /// Whether the eye of an object is open in a move, or at the start.
@@ -2307,14 +2337,16 @@ impl Project {
             (None | Some(0), true) => self.start_mut(object).absent = 0.0,
             (Some(i), true) => {
                 // Without the cut before it, it simply goes on.
-                let before = &mut self.step_mut(object, i - 1).leaves;
-                if *before == Some(Passage::CUT) { *before = None } else { self.step_mut(object, i).enters = Some(Passage::CUT) }
+                if self.passages(object, i - 1).1 == Some(Passage::CUT) {
+                    self.step_mut(object, i - 1).leaves = None;
+                } else {
+                    self.step_mut(object, i).enters = Some(Passage::CUT);
+                }
             }
             (None, false) => self.start_mut(object).absent = 1.0,
             (Some(i), false) => {
-                let t = self.step_mut(object, i);
-                let came = t.enters.is_some();
-                (t.enters, t.leaves) = (None, None);
+                let came = self.passages(object, i).0.is_some();
+                self.step_mut(object, i).enters = None;
                 match i.checked_sub(1) {
                     _ if came => {}
                     None => self.start_mut(object).absent = 1.0,
@@ -2350,35 +2382,46 @@ impl Project {
 
     /// The moves during which an object first comes in and then goes, if any.
     pub fn stay_of(&self, object: usize) -> (Option<usize>, Option<usize>) {
-        let moves = self.keyframes.items.len();
-        let arrives = if self.start_of(object).absent > 0.5 { (0..moves).find(|i| self.step_of(object, *i).enters.is_some()) } else { None };
-        let leaves = (arrives.unwrap_or(0)..moves).find(|i| self.step_of(object, *i).leaves.is_some());
+        let arrives = if self.start_of(object).absent > 0.5 { self.stays(object).position(|s| s.0.is_some()) } else { None };
+        let leaves = self.stays(object).position(|s| s.1.is_some());
         (arrives, leaves)
     }
 
-    /// Let an object grow in during one move and shrink away during a later one.
+    /// Let an object come in during one move and go during a later one, in the
+    /// ways it has or else by its size. Without a move to go in it stays.
     pub fn set_stay(&mut self, object: usize, arrives: Option<usize>, leaves: Option<usize>) {
         self.sanitize();
+        let was = self.stay_of(object);
+        let entry = was.0.and_then(|i| self.step_of(object, i).enters).unwrap_or(Passage::GROW);
+        let exit = was.1.and_then(|i| self.step_of(object, i).leaves).unwrap_or(Passage::GROW);
+        // Later comings and goings stay as they are.
+        let last = leaves.map_or(usize::MAX, |l| l.max(arrives.unwrap_or(0)).max(was.1.unwrap_or(0)));
         let leaves = leaves.filter(|l| arrives.is_none_or(|a| *l > a));
         self.start_mut(object).absent = if arrives.is_some() { 1.0 } else { 0.0 };
         for i in 0..self.keyframes.items.len() {
             let t = self.step_mut(object, i);
-            t.absent = 0.0;
-            t.enters = (arrives == Some(i)).then_some(Passage::GROW);
-            t.leaves = (leaves == Some(i)).then_some(Passage::GROW);
+            if i <= last {
+                (t.absent, t.enters, t.leaves) = (0.0, None, None);
+            }
+            if arrives == Some(i) {
+                t.enters = Some(entry);
+            }
+            if leaves == Some(i) {
+                t.leaves = Some(exit);
+            }
         }
     }
 
     /// Delete a move. Objects that came in during it come in with its neighbour.
     pub fn remove_move(&mut self, index: usize) {
         let grips: Vec<_> = (1..=self.objects.len()).map(|n| self.grip_of(n)).collect();
-        let gone: Vec<_> = (0..=self.objects.len()).map(|n| *self.step_of(n, index)).collect();
+        let gone: Vec<_> = (0..=self.objects.len()).map(|n| self.passages(n, index)).collect();
         self.keyframes.items.remove(index);
         let last = self.keyframes.items.len().saturating_sub(1);
-        for (n, t) in gone.into_iter().enumerate() {
-            if t.enters.is_some() && t.leaves.is_none() && !self.keyframes.items.is_empty() {
+        for (n, (enters, leaves)) in gone.into_iter().enumerate() {
+            if enters.is_some() && leaves.is_none() && !self.keyframes.items.is_empty() {
                 let next = self.step_mut(n, index.min(last));
-                next.enters = next.enters.or(t.enters);
+                next.enters = next.enters.or(enters);
             }
         }
         let earlier = |m: usize| if m > index { m - 1 } else { m };
@@ -2639,8 +2682,10 @@ impl Project {
         }
 
         fn transform(t: &mut Transform, step: bool) {
+            // A move can undo whatever another can do.
+            let most = if step { Transform::MOST } else { 5.0 };
             for v in [&mut t.scale_x, &mut t.scale_y, &mut t.scale_z] {
-                c(v, -5.0, 5.0);
+                c(v, -most, most);
             }
             for v in [&mut t.rotate_x, &mut t.rotate_y, &mut t.rotate_z, &mut t.twist, &mut t.hue, &mut t.morph, &mut t.raise, &mut t.raise_step, &mut t.turn_x, &mut t.turn_y, &mut t.turn_z] {
                 c(v, -36000.0, 36000.0);
@@ -2648,7 +2693,7 @@ impl Project {
             for v in [&mut t.add_x, &mut t.add_y, &mut t.add_z] {
                 c(v, -100.0, 100.0);
             }
-            c(&mut t.spread, -10.0, 10.0);
+            c(&mut t.spread, -most.max(10.0), most.max(10.0));
             c(&mut t.warp, -20.0, 20.0);
             let max = MAX_ITERATIONS as f32;
             c(&mut t.iterations, if step { -max } else { 1.0 }, max);
@@ -2852,6 +2897,51 @@ mod tests {
     }
 
     #[test]
+    fn comings_and_goings_outlive_other_edits() {
+        let own = Passage { turn: 90.0, part: 0.3, easing: Some(Easing::In), dust: Some(Scatter::default()), ..Passage::GROW };
+        // A parent, what grows on it, and one that stands alone.
+        for n in 0..3 {
+            let mut p = Project::default();
+            p.objects = vec![Object::default(), Object { parent: None, ..Object::default() }];
+            p.keyframes.items = vec![Keyframe::default(); 5];
+            p.sanitize();
+            p.set_exit(n, 1, Some(own));
+            p.set_entry(n, 3, own);
+            let whole = p.clone();
+            let eyes = |p: &Project| (0..5).map(|i| p.eye(n, Some(i)) as u32).collect::<Vec<_>>();
+            assert_eq!(eyes(&p), [1, 1, 0, 1, 1]);
+            // An exit taken away and put back.
+            p.set_exit(n, 1, None);
+            assert_eq!((eyes(&p), p.waits(n, 3), p.step_of(n, 3).enters), (vec![1; 5], (true, false), Some(own)));
+            let kept = Project::from_json(&p.to_json()).unwrap();
+            assert_eq!(kept.step_of(n, 3).enters, Some(own));
+            p.set_exit(n, 1, Some(own));
+            assert_eq!(p, whole);
+            // Any two moves changed round and back.
+            for i in 0..4 {
+                for _ in 0..2 {
+                    p.keyframes.items.swap(i, i + 1);
+                    p.sanitize();
+                }
+                assert_eq!(p, whole, "{i}");
+            }
+            // An eye closed and opened again.
+            p.set_eye(n, Some(1), false);
+            assert_eq!((eyes(&p), p.waits(n, 1)), (vec![1, 0, 0, 1, 1], (false, true)));
+            p.set_eye(n, Some(1), true);
+            assert_eq!(p, whole);
+            // What only waits can be dropped.
+            p.set_exit(n, 1, None);
+            p.drop_waiting(n, 3);
+            assert_eq!(p.step_of(n, 3).enters, None);
+            // Another time to leave keeps the way, and what comes later.
+            p = whole;
+            p.set_stay(n, None, Some(0));
+            assert_eq!((p.step_of(n, 0).leaves, p.step_of(n, 1).leaves, p.step_of(n, 3).enters), (Some(own), None, Some(own)));
+        }
+    }
+
+    #[test]
     fn objects_come_and_go_with_the_moves() {
         use crate::ifs::requested_copies;
         use crate::timeline::{pose_at, state_before};
@@ -2904,8 +2994,7 @@ mod tests {
         p.set_eye(n, Some(0), false);
         assert_eq!((eyes(&p), p.eye(n, None)), (vec![0, 0, 0, 0, 1, 1], false));
         p.set_eye(n, Some(0), true);
-        assert_eq!((eyes(&p), p.eye(n, None)), (vec![1; 6], true));
-        p = whole;
+        assert_eq!(p, whole);
         // Coming and going within one move, each in half of it.
         p.set_entry(n, 4, Passage::GROW);
         p.set_exit(n, 4, Some(Passage::GROW));

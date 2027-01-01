@@ -62,9 +62,8 @@ impl App {
                         self.add_move(i + 1, self.project.keyframes.items[i].clone());
                     }
                     if ui.button("Reverse").on_hover_text("Add a move that undoes this one, so the animation returns").clicked() {
-                        let flat = flattens(&self.project, i);
                         self.add_move(i + 1, reversed(&self.project, i));
-                        if flat {
+                        if stays_changed(&self.project, i) {
                             self.say("This move shrinks something to nothing, which the new move cannot undo. Use a small size such as 0.01 instead of 0.", true);
                         }
                     }
@@ -370,6 +369,7 @@ impl App {
         if let Some(i) = selected.filter(|i| !self.project.eye(0, Some(*i))) {
             ui.add_space(8.0);
             note(ui, &format!("This object is not in Move {}. Open its eye above to bring it in.", i + 1));
+            self.waiting(ui, i);
         } else {
             self.object_controls(ui, selected);
         }
@@ -383,6 +383,7 @@ impl App {
     /// How the object comes into the move.
     fn entry(&mut self, ui: &mut Ui, index: usize) {
         if !self.project.can_enter(0, index) {
+            self.waiting(ui, index);
             return;
         }
         heading(ui, "Entry");
@@ -391,6 +392,20 @@ impl App {
         ui.push_id("entry", |ui| self.passage(ui, index, &mut now, None));
         if now != was {
             self.project.set_entry(0, index, now);
+        }
+    }
+
+    /// Show that a move has an entry or an exit that cannot take place now.
+    fn waiting(&mut self, ui: &mut Ui, index: usize) {
+        let text = match self.project.waits(0, index) {
+            (true, _) => "This move has an entry for this object, but it is there already. The entry is used again once the object leaves in an earlier move.",
+            (_, true) => "This move has an exit for this object, but it is not there. The exit is used again once the object comes in.",
+            _ => return,
+        };
+        ui.add_space(6.0);
+        note(ui, text);
+        if ui.button("Remove it").clicked() {
+            self.project.drop_waiting(0, index);
         }
     }
 
@@ -538,7 +553,8 @@ impl App {
                 t.scale_z *= k;
             }
         } else {
-            xyz(ui, "Scale", [&mut t.scale_x, &mut t.scale_y, &mut t.scale_z], 0.003, -5.0..=5.0, "", "Size of each copy compared with the last");
+            let most = if base { 5.0 } else { Transform::MOST };
+            xyz(ui, "Scale", [&mut t.scale_x, &mut t.scale_y, &mut t.scale_z], 0.003, -most..=most, "", "Size of each copy compared with the last");
         }
         xyz(ui, "Turn", [&mut t.rotate_x, &mut t.rotate_y, &mut t.rotate_z], 0.3, -36000.0..=36000.0, "°", "Rotation added by each copy");
         xyz(ui, "Move", [&mut t.add_x, &mut t.add_y, &mut t.add_z], 0.01, -100.0..=100.0, "", "Distance from one copy to the next");
@@ -602,10 +618,11 @@ impl App {
     }
 }
 
-/// Whether a move makes something so flat that no other move can undo it.
-fn flattens(p: &Project, index: usize) -> bool {
-    let c = &p.keyframes.items[index].config;
-    std::iter::once(&c.transform).chain(&c.objects).any(|t| [t.scale_x, t.scale_y, t.scale_z, t.spread].iter().any(|v| v.abs() < 1e-4))
+/// Whether the move after this one fails to bring every size back.
+fn stays_changed(p: &Project, index: usize) -> bool {
+    let (before, after) = (timeline::state_before(p, index), timeline::state_before(p, index + 2));
+    let sizes = |t: &Transform| [t.scale_x, t.scale_y, t.scale_z, t.spread];
+    (0..=p.objects.len()).any(|n| sizes(before.of(n)).iter().zip(sizes(after.of(n))).any(|(a, b)| (a - b).abs() > 1e-3 * a.abs().max(1e-3)))
 }
 
 /// The move that takes the scene back to where `k` started.
@@ -615,32 +632,33 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
     // Some values stop at a limit, so only what really changed is undone.
     let from = timeline::state_before(p, index);
     let to = timeline::state_before(p, index + 1);
-    let back = |step: f32, from: f32, to: f32| if (to - from - step).abs() < 1e-3 { -step } else { from - to };
+    // Taken from zero, as a plain minus makes -0 of 0.
+    let back = |step: f32, from: f32, to: f32| if (to - from - step).abs() < 1e-3 { 0.0 - step } else { from - to };
     let inverse = |v: f32| if v.abs() < 1e-4 { 1.0 } else { 1.0 / v };
-    let undo = |t: &Transform, a: &Transform, b: &Transform| Transform {
+    let undo = |t: &Transform, (enters, leaves): (Option<Passage>, Option<Passage>), a: &Transform, b: &Transform| Transform {
         scale_x: inverse(t.scale_x),
         scale_y: inverse(t.scale_y),
         scale_z: inverse(t.scale_z),
-        rotate_x: -t.rotate_x,
-        rotate_y: -t.rotate_y,
-        rotate_z: -t.rotate_z,
-        add_x: -t.add_x,
-        add_y: -t.add_y,
-        add_z: -t.add_z,
+        rotate_x: 0.0 - t.rotate_x,
+        rotate_y: 0.0 - t.rotate_y,
+        rotate_z: 0.0 - t.rotate_z,
+        add_x: 0.0 - t.add_x,
+        add_y: 0.0 - t.add_y,
+        add_z: 0.0 - t.add_z,
         iterations: back(t.iterations, a.iterations, b.iterations),
-        twist: -t.twist,
+        twist: 0.0 - t.twist,
         spread: inverse(t.spread),
-        hue: -t.hue,
-        warp: -t.warp,
-        morph: -t.morph,
-        absent: if t.enters.is_some() || t.leaves.is_some() { 0.0 } else { back(t.absent, a.absent, b.absent) },
-        enters: t.leaves.map(|l| Passage { turn: -l.turn, ..l }),
-        leaves: t.enters.map(|e| Passage { turn: -e.turn, ..e }),
-        raise: -t.raise,
-        raise_step: -t.raise_step,
-        turn_x: -t.turn_x,
-        turn_y: -t.turn_y,
-        turn_z: -t.turn_z,
+        hue: 0.0 - t.hue,
+        warp: 0.0 - t.warp,
+        morph: 0.0 - t.morph,
+        absent: if enters.is_some() || leaves.is_some() { 0.0 } else { back(t.absent, a.absent, b.absent) },
+        enters: leaves.map(|l| Passage { turn: -l.turn, ..l }),
+        leaves: enters.map(|e| Passage { turn: -e.turn, ..e }),
+        raise: 0.0 - t.raise,
+        raise_step: 0.0 - t.raise_step,
+        turn_x: 0.0 - t.turn_x,
+        turn_y: 0.0 - t.turn_y,
+        turn_z: 0.0 - t.turn_z,
         grip: back(t.grip, a.grip, b.grip),
         scatter: back(t.scatter, a.scatter, b.scatter),
         // Whatever was in the air already flies as it did.
@@ -649,7 +667,7 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         passing: Passing::default(),
         veered: 0.0,
         rest: back(t.rest, a.rest, b.rest),
-        travel: -t.travel,
+        travel: 0.0 - t.travel,
         becomes: None,
         says: Default::default(),
         form: 0.0,
@@ -669,11 +687,11 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
     };
     let camera_motion = CameraMotion {
         zoom_delta: back(m.zoom_delta, from.camera.distance, to.camera.distance),
-        pitch_delta: -m.pitch_delta,
-        yaw_turns: -m.yaw_turns,
-        pan_x: -m.pan_x,
-        pan_y: -m.pan_y,
-        pan_z: -m.pan_z,
+        pitch_delta: 0.0 - m.pitch_delta,
+        yaw_turns: 0.0 - m.yaw_turns,
+        pan_x: 0.0 - m.pan_x,
+        pan_y: 0.0 - m.pan_y,
+        pan_z: 0.0 - m.pan_z,
         fov_delta: back(m.fov_delta, from.camera.fov, to.camera.fov),
     };
     let undo = |n: usize, t: &Transform| {
@@ -683,7 +701,7 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
             wave: t.wave.map(|_| p.said_before(n, index, |t| t.wave, |s| s.wave)),
             magnet: t.magnet.map(|_| p.said_before(n, index, |t| t.magnet, |s| s.magnet)),
             surface: t.surface.map(|_| p.said_before(n, index, |t| t.surface, |s| s.surface)),
-            ..undo(t, from.of(n), to.of(n))
+            ..undo(t, p.passages(n, index), from.of(n), to.of(n))
         }
     };
     // What was set anew is set back as a whole.
@@ -721,8 +739,8 @@ mod tests {
             let c = &mut p.keyframes.items[0].config;
             (c.transform, c.objects) = (far, vec![far]);
             c.camera_motion = CameraMotion { zoom_delta: 20.0 * way, fov_delta: 200.0 * way, pan_x: 3.0, yaw_turns: 0.7, ..CameraMotion::default() };
-            assert!(!flattens(&p, 0));
             p.keyframes.items.push(reversed(&p, 0));
+            assert!(!stays_changed(&p, 0));
             let (a, b) = (timeline::state_before(&p, 0), timeline::state_before(&p, 2));
             let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
             for n in 0..2 {
@@ -734,8 +752,6 @@ mod tests {
             // Nothing stops at a limit here, so the numbers stay round.
             p.keyframes.items[0].config = KeyframeConfig { camera_motion: CameraMotion { zoom_delta: -0.1, ..CameraMotion::default() }, ..KeyframeConfig::default() };
             assert_eq!(reversed(&p, 0).config.camera_motion.zoom_delta, 0.1);
-            p.keyframes.items[0].config.transform.scale_y = 0.0;
-            assert!(flattens(&p, 0));
         }
     }
 
@@ -747,6 +763,28 @@ mod tests {
         p.keyframes.items[0].config.transform.becomes = Some(ShapeKind::Star);
         p.keyframes.items.push(reversed(&p, 0));
         assert_eq!(p.forms_of(0).iter().map(|s| s.kind).collect::<Vec<_>>(), [ShapeKind::Cone, ShapeKind::Star, ShapeKind::Cone]);
+    }
+
+    #[test]
+    fn a_reversed_move_brings_back_every_size() {
+        for s in [0.001, 0.01, 0.1, 0.19, 0.2, 0.21, 3.0, -0.01, -0.1, -2.0] {
+            let mut p = Project::default();
+            p.objects = vec![Object { parent: None, ..Object::default() }];
+            (p.transform.scale_x, p.transform.spread, p.objects[0].transform.scale_z) = (0.9, 1.5, 1.2);
+            p.keyframes.items = vec![Keyframe::default()];
+            p.sanitize();
+            let c = &mut p.keyframes.items[0].config;
+            (c.transform.scale_x, c.transform.spread, c.objects[0].scale_z) = (s, s, s);
+            p.keyframes.items.push(reversed(&p, 0));
+            p.sanitize();
+            assert!(!stays_changed(&p, 0), "{s}");
+        }
+        let mut p = Project::default();
+        p.keyframes.items = vec![Keyframe::default()];
+        p.keyframes.items[0].config.transform.scale_y = 0.0;
+        p.keyframes.items.push(reversed(&p, 0));
+        p.sanitize();
+        assert!(stays_changed(&p, 0));
     }
 
     #[test]

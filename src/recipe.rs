@@ -272,7 +272,23 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     }
     let mut project: Project = serde_json::from_value(full).map_err(|e| e.to_string())?;
     let objects = project.objects.len();
+    for (i, k) in project.keyframes.items.iter().enumerate() {
+        if k.config.objects.len() > objects {
+            notes.error(&format!("moves[{i}].objects[{objects}]"), format!("there is no such object; the recipe has {objects} in \"objects\", and the main form is moved by \"transform\""));
+        }
+    }
     project.keyframes.items.iter_mut().for_each(|k| k.config.objects.resize(objects, Transform::default()));
+    // Numbers name what the shape lists itself, as in a saved project.
+    for n in 0..=objects {
+        for i in 0..project.keyframes.items.len() {
+            let (t, s) = (project.step_of(n, i), project.shape_of(n));
+            for (what, k, most) in [("path", t.path, s.paths.len()), ("fractal", t.fractal, s.fractals.len())] {
+                if let Some(k) = k.filter(|k| *k > most) {
+                    notes.error(&format!("{}.{what}", step_name(n, i)), format!("there is no number {k} in the shape's \"{what}s\", which has {most}; describe it here instead, or use \"None\""));
+                }
+            }
+        }
+    }
     for (n, i, route) in paths.into_iter().filter(|p| p.0 <= objects) {
         project.set_out(n, i, route);
     }
@@ -319,7 +335,7 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
             notes.error(&format!("objects[{i}].leaves"), "must be a later move than arrives");
         }
         if (arrives.is_some() || leaves.is_some()) && notes.errors.is_empty() {
-            project.set_stay(i + 1, arrives, leaves);
+            come_and_go(&mut notes, &mut project, i, arrives, leaves);
         }
         if lets_go.zip(holds).is_some_and(|(l, h)| h <= l) {
             notes.error(&format!("objects[{i}].holds"), "must be a later move than lets_go");
@@ -335,6 +351,14 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
     }
     if !notes.errors.is_empty() {
         return Err(notes.errors.join("\n"));
+    }
+    for n in 0..=project.objects.len() {
+        for i in 0..moves {
+            let waits = project.waits(n, i);
+            for (_, what, why) in [(waits.0, "enters", "the object is there already"), (waits.1, "leaves", "the object is not there")].into_iter().filter(|w| w.0) {
+                notes.warnings.push(format!("{}.{what} does nothing, as {why}", step_name(n, i)));
+            }
+        }
     }
     stand(&mut project, &patch);
     // A warp without a strength was surely meant to show.
@@ -381,6 +405,32 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
         }
     }
     Ok(Cooked { project, warnings: notes.warnings })
+}
+
+/// Where a recipe says what a move does to an object.
+fn step_name(n: usize, i: usize) -> String {
+    n.checked_sub(1).map_or_else(|| format!("moves[{i}].transform"), |o| format!("moves[{i}].objects[{o}]"))
+}
+
+/// The short way to say when an object comes and goes. What the moves say about
+/// how it does so counts as well, unless it is about other moves.
+fn come_and_go(notes: &mut Notes, p: &mut Project, i: usize, arrives: Option<usize>, leaves: Option<usize>) {
+    let n = i + 1;
+    if let Some(a) = arrives {
+        if let Some(early) = (0..a).find(|m| p.step_of(n, *m).enters.is_some() || p.step_of(n, *m).leaves.is_some()) {
+            notes.error(&format!("objects[{i}].arrives"), format!("says move {}, but {} has it come or go before that", a + 1, step_name(n, early)));
+            return;
+        }
+        p.start_mut(n).absent = 1.0;
+        p.step_mut(n, a).enters.get_or_insert(Passage::GROW);
+    }
+    if let Some(l) = leaves {
+        if let Some(early) = (arrives.unwrap_or(0)..l).find(|m| p.step_of(n, *m).leaves.is_some()) {
+            notes.error(&format!("objects[{i}].leaves"), format!("says move {}, but {} has it go before that", l + 1, step_name(n, early)));
+            return;
+        }
+        p.step_mut(n, l).leaves.get_or_insert(Passage::GROW);
+    }
 }
 
 fn pattern(p: &mut Project, name: &str) {
@@ -961,13 +1011,19 @@ fn limited(notes: &mut Notes, at: &str, asked: &Value, got: &Value) {
                 }
             }
         }
-        (Value::Array(a), Value::Array(g)) => a.iter().zip(g).enumerate().for_each(|(i, (a, g))| limited(notes, &format!("{at}[{i}]"), a, g)),
+        (Value::Array(a), Value::Array(g)) => {
+            a.iter().zip(g).enumerate().for_each(|(i, (a, g))| limited(notes, &format!("{at}[{i}]"), a, g));
+            if a.len() > g.len() {
+                notes.warnings.push(format!("{at}: only the first {} of {} are used", g.len(), a.len()));
+            }
+        }
         (Value::Number(a), Value::Number(g)) => {
             let (a, g) = (a.as_f64().unwrap_or(0.0), g.as_f64().unwrap_or(0.0));
             if (a - g).abs() > 1e-3 * a.abs().max(1.0) {
                 notes.warnings.push(format!("{at}: {a} is out of range and became {g}"));
             }
         }
+        (a, Value::Null) if !a.is_null() => notes.warnings.push(format!("{at} cannot be used here and was left out")),
         _ => {}
     }
 }
@@ -1183,6 +1239,36 @@ mod tests {
         again.as_object_mut().unwrap().remove("version");
         let again = cook(&again.to_string()).unwrap().project;
         assert_eq!((again.keyframes, again.objects), (p.keyframes.clone(), p.objects.clone()));
+    }
+
+    #[test]
+    fn nothing_in_a_recipe_is_lost_in_silence() {
+        let wrong = |r: &str| cook(r).map(|c| c.warnings).unwrap_err();
+        // A move for an object that is not there.
+        assert!(wrong(r#"{"moves": [{"objects": [{"rotate": [0, 0, 90]}]}]}"#).contains("moves[0].objects[0]"));
+        // Paths and fractals by a number that does not exist. Zero is the shape's own or none.
+        let both = wrong(r#"{"moves": [{}, {"transform": {"path": 999, "fractal": 1}}]}"#);
+        assert!(both.contains("moves[1].transform.path") && both.contains("moves[1].transform.fractal"), "{both}");
+        assert!(cook(r#"{"moves": [{"transform": {"path": 0, "fractal": 0}}]}"#).is_ok());
+        let listed = |k: u32| format!(r#"{{"shape": {{"type": "Cube", "paths": [{{"points": [[0, 0, 0], [1, 0, 0]]}}]}}, "moves": [{{"transform": {{"path": {k}}}}}]}}"#);
+        assert!(cook(&listed(1)).is_ok() && cook(&listed(2)).is_err());
+        // Coming in twice, or going while away.
+        let twice = cook(r#"{"moves": [{"transform": {"enters": "Fade"}}, {"transform": {"enters": "Grow"}}]}"#).unwrap();
+        assert_eq!(twice.warnings, ["moves[1].transform.enters does nothing, as the object is there already"]);
+        // The short way and the long one together.
+        let both = |short: &str, moves: &str| cook(&format!(r#"{{"objects": [{{"shape": "Cone", "parent": null, {short}}}], "moves": [{moves}]}}"#));
+        let c = both(r#""arrives": 2"#, r#"{}, {"objects": [{"enters": "Fade"}]}, {"objects": [{"leaves": "Shrink"}]}, {"objects": [{"enters": "Turn"}]}"#).unwrap();
+        let p = &c.project;
+        assert!(c.warnings.is_empty() && !p.eye(1, Some(0)), "{:?}", c.warnings);
+        assert!(p.passages(1, 1).0.unwrap().fade && p.passages(1, 2).1.is_some() && p.passages(1, 3).0.unwrap().turn != 0.0);
+        let c = both(r#""arrives": 1, "leaves": 2"#, r#"{}, {}, {"objects": [{"enters": "Fade"}]}"#).unwrap();
+        assert!(c.project.passages(1, 0).0 == Some(Passage::GROW) && c.project.passages(1, 1).1 == Some(Passage::GROW) && c.project.eye(1, Some(2)));
+        let error = both(r#""arrives": 2"#, r#"{"objects": [{"enters": "Fade"}]}, {}"#).unwrap_err();
+        assert!(error.contains("objects[0].arrives") && error.contains("moves[0].objects[0]"), "{error}");
+        assert!(both(r#""leaves": 3"#, r#"{}, {"objects": [{"leaves": "Fade"}]}, {}"#).unwrap_err().contains("objects[0].leaves"));
+        // More than there is room for.
+        let crowd = format!(r#"{{"objects": [{}]}}"#, vec![r#"{"shape": "Cube"}"#; 400].join(","));
+        assert!(cook(&crowd).is_err() || cook(&crowd).unwrap().warnings.iter().any(|w| w.starts_with("objects: only the first")));
     }
 
     #[test]

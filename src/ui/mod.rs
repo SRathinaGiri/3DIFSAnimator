@@ -856,6 +856,7 @@ impl App {
         let (object, selected) = (self.object, self.selected);
         let start = self.project.start_of(object).absent;
         let before = *self.selected_transform();
+        let waited = selected.map_or((false, false), |i| self.project.waits(object, i));
         let own_path = |app: &Self| selected.and_then(|i| Some((app.project.step_of(object, i).path? > 0, app.project.set_out_for(object, i).cloned())));
         let path = own_path(self);
         let own_fractal = |app: &Self| selected.and_then(|i| app.project.step_of(object, i).fractal.map(|k| (k > 0).then(|| Fractal::of(&app.project.shape_after(object, i + 1)))));
@@ -887,6 +888,12 @@ impl App {
                     self.project.tidy_fractals(*n);
                 }
             }
+        }
+        let after_waits = selected.map_or((false, false), |i| self.project.waits(object, i));
+        if let Some(i) = selected.filter(|_| waited != after_waits && waited != (false, false)) {
+            // What only waited was taken away.
+            others.iter().for_each(|n| self.project.drop_waiting(*n, i));
+            return result;
         }
         let began = self.project.start_of(object).absent != start;
         if let Some(i) = selected.filter(|_| before.enters != after.enters || began) {
