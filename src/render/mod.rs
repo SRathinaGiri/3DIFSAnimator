@@ -477,6 +477,7 @@ pub struct Stats {
     pub too_slow: bool,
 }
 
+#[derive(Clone)]
 pub struct Image {
     pub width: u32,
     pub height: u32,

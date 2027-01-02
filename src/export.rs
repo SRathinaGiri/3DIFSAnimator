@@ -1,8 +1,9 @@
 //! Stills, image sequences, GIF and video. Runs on its own thread with its own
 //! renderer, so the editor stays responsive.
 
+use crate::kept::{self, Kept};
 use crate::project::Project;
-use crate::render::{Gpu, Image, Options, Renderer};
+use crate::render::{Gpu, Image, Options, PendingImage, Renderer};
 use crate::store::{Draft, Move, Workshop};
 use crate::timeline;
 use rayon::prelude::*;
@@ -64,6 +65,8 @@ pub struct Job {
     pub start: u32,
     pub end: u32,
     pub replace: Replace,
+    /// Where finished frames stay until all are done, see [`kept::folder`].
+    pub keep: Option<PathBuf>,
 }
 
 /// Which files an export may take the place of.
@@ -90,6 +93,10 @@ pub struct Progress {
     pub total: AtomicU32,
     /// Smooth edges had to be left out. See [`COARSER`].
     pub coarser: AtomicBool,
+    /// Frames found from an earlier export that was stopped.
+    pub found: AtomicU32,
+    /// Frames that stay, should this one be stopped.
+    pub kept: AtomicU32,
     /// Whether it goes on, is cancelled, or is past cancelling.
     phase: AtomicU8,
     /// Set once, when the job ends.
@@ -164,6 +171,12 @@ pub fn options(p: &Project) -> Options {
         transparent: p.view.transparent_export,
         draft: false,
     }
+}
+
+/// The same for a kind of file, which may know no transparency.
+pub fn options_for(p: &Project, format: Format) -> Options {
+    let o = options(p);
+    Options { transparent: o.transparent && format.supports_alpha(), ..o }
 }
 
 /// What to tell where [`within_memory`] had to draw more simply.
@@ -314,37 +327,78 @@ fn batch(p: &Project) -> usize {
     rayon::current_num_threads().clamp(2, 8).min(fits.max(1) as usize)
 }
 
-/// Render the frames in order, keeping one frame in flight on the GPU.
-fn frames(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, mut sink: impl FnMut((u32, u16), Image) -> Result<(), String>) -> Result<(), String> {
+/// Render the frames in order, keeping one frame in flight on the GPU. Those kept
+/// from an earlier export are taken from there. Gives the folder with all of
+/// them, if they are kept.
+fn frames(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, mut sink: impl FnMut((u32, u16), Arc<Image>) -> Result<(), String>) -> Result<Option<Kept>, String> {
     let mut renderer = Renderer::new(gpu);
-    let mut opts = options(&job.project);
-    opts.transparent &= job.format.supports_alpha();
+    let mut opts = options_for(&job.project, job.format);
     let film = timeline::Film::of(&job.project);
     if let Some(first) = list.first() {
         let coarser;
         (opts, coarser) = within_memory(&mut renderer, &job.project, &film.pose_at(first.0), opts)?;
         progress.coarser.store(coarser, Relaxed);
     }
-    let mut pending = VecDeque::new();
-    let mut deliver = |(frame, image): ((u32, u16), crate::render::PendingImage)| {
-        let image = image.finish()?;
-        progress.go_on()?;
-        sink(frame, image)?;
-        progress.done.fetch_add(1, Relaxed);
-        Ok::<_, String>(())
-    };
-    for &(frame, long) in list {
-        progress.go_on()?;
-        let stats = renderer.render_blurred(&job.project, &film.pose_at(frame), &opts, usize::MAX)?;
-        if let Some(e) = stats.mesh_error {
-            return Err(format!("imported mesh: {e}"));
-        }
-        pending.push_back(((frame, long), renderer.begin_read()));
-        if pending.len() > 1 {
-            deliver(pending.pop_front().expect("just checked"))?;
-        }
+    let kept = job.keep.as_ref().and_then(|folder| Kept::open(folder, &kept::key(&job.project, &opts)));
+    let size = crate::render::output_size(&job.project.view, opts.width, opts.height);
+    enum Next {
+        Drawn(PendingImage),
+        Found(Image),
     }
-    pending.into_iter().try_for_each(deliver)
+    std::thread::scope(|s| {
+        // Packing takes time, so others do it. Few may wait, as they are large.
+        let (store, packs) = std::sync::mpsc::sync_channel::<(u32, Arc<Image>)>(2);
+        let packs = Arc::new(Mutex::new(packs));
+        for _ in 0..if kept.is_some() { batch(&job.project).min(4) } else { 0 } {
+            let (packs, kept) = (packs.clone(), kept.as_ref().expect("just checked"));
+            s.spawn(move || {
+                let next = || packs.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                while let Ok((frame, image)) = next() {
+                    progress.kept.fetch_add(kept.put(frame, &image) as u32, Relaxed);
+                }
+            });
+        }
+        // So that `store` fails instead of waiting, should they all be gone.
+        drop(packs);
+        let mut pending = VecDeque::new();
+        let mut deliver = |(frame, image): ((u32, u16), Next)| {
+            let (image, drawn) = match image {
+                Next::Drawn(image) => (Arc::new(image.finish()?), true),
+                Next::Found(image) => (Arc::new(image), false),
+            };
+            // Even when cancelled, as it is finished.
+            if drawn && kept.is_some() {
+                let _ = store.send((frame.0, image.clone()));
+            }
+            progress.go_on()?;
+            sink(frame, image)?;
+            progress.done.fetch_add(1, Relaxed);
+            Ok::<_, String>(())
+        };
+        for &(frame, long) in list {
+            progress.go_on()?;
+            let next = match kept.as_ref().and_then(|k| k.get(frame, size)) {
+                Some(image) => {
+                    progress.found.fetch_add(1, Relaxed);
+                    progress.kept.fetch_add(1, Relaxed);
+                    Next::Found(image)
+                }
+                None => {
+                    let stats = renderer.render_blurred(&job.project, &film.pose_at(frame), &opts, usize::MAX)?;
+                    if let Some(e) = stats.mesh_error {
+                        return Err(format!("imported mesh: {e}"));
+                    }
+                    Next::Drawn(renderer.begin_read())
+                }
+            };
+            pending.push_back(((frame, long), next));
+            if pending.len() > 1 {
+                deliver(pending.pop_front().expect("just checked"))?;
+            }
+        }
+        pending.into_iter().try_for_each(deliver)
+    })?;
+    Ok(kept)
 }
 
 /// Run a job to completion. Returns a message describing what was written.
@@ -361,50 +415,62 @@ pub fn run(gpu: Arc<Gpu>, job: &Job, progress: &Progress) -> Result<String, Stri
     let list = schedule(job.format, job.start, job.end, job.project.animation.fps);
     let total = list.len() as u32;
     progress.total.store(total, Relaxed);
-    if job.format == Format::Sequence {
+    let kept = if job.format == Format::Sequence {
         std::fs::create_dir_all(&job.path).map_err(|e| format!("{}: {e}", job.path.display()))?;
-        sequence(gpu, job, &list, progress)?;
+        sequence(gpu, job, &list, progress)?
     } else {
         // Work beside the target so a failed or cancelled export never
         // destroys a file that was already there.
         let (draft, file) = Draft::new(&job.path)?;
-        if job.format == Format::Gif {
-            gif(gpu, job, &list, progress, file)?;
+        let kept = if job.format == Format::Gif {
+            gif(gpu, job, &list, progress, file)?
         } else {
             drop(file);
-            video(gpu, job, &list, progress, draft.temporary())?;
-        }
+            video(gpu, job, &list, progress, draft.temporary())?
+        };
         progress.finish()?;
         if job.replace.allows(job.start) { draft.finish()? } else { draft.finish_new()? }
+        kept
+    };
+    let mut remark = if progress.coarser.load(Relaxed) { format!(". {COARSER}") } else { String::new() };
+    let found = progress.found.load(Relaxed);
+    if found > 0 {
+        remark = format!(", {found} of them from before{remark}");
     }
-    let remark = if progress.coarser.load(Relaxed) { format!(". {COARSER}") } else { String::new() };
+    if let Some(kept) = kept {
+        if let Some(e) = kept.trouble() {
+            remark += &format!(". Finished frames could not be kept meanwhile: {e}");
+        }
+        kept.finish(job.start, job.end);
+    }
     Ok(format!("{total} frames written to {}{remark}", job.path.display()))
 }
 
-fn sequence(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress) -> Result<(), String> {
+fn sequence(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress) -> Result<Option<Kept>, String> {
     let batch = batch(&job.project);
     // Set aside until all are there, so that a cancelled export never leaves
     // old and new pictures mixed.
     let shop = Workshop::new(&job.path)?;
     let name = |f: u32| frame_name(&job.project.view.sequence_pattern, f);
-    let mut waiting: Vec<(u32, Image)> = Vec::new();
-    let write = |batch: &mut Vec<(u32, Image)>| {
+    let mut waiting: Vec<(u32, Arc<Image>)> = Vec::new();
+    let write = |batch: &mut Vec<(u32, Arc<Image>)>| {
         batch
             .par_iter()
             .try_for_each(|(f, image)| write_png(&shop.path().join(name(*f)), image))
             .map(|_| batch.clear())
     };
-    frames(gpu, job, list, progress, |(frame, _), image| {
+    let kept = frames(gpu, job, list, progress, |(frame, _), image| {
         waiting.push((frame, image));
         if waiting.len() >= batch { write(&mut waiting) } else { Ok(()) }
     })?;
     write(&mut waiting)?;
     progress.finish()?;
     let moves: Vec<Move> = list.iter().map(|(f, _)| Move { from: shop.path().join(name(*f)), to: job.path.join(name(*f)), replace: job.replace.allows(*f) }).collect();
-    shop.publish(&moves)
+    shop.publish(&moves)?;
+    Ok(kept)
 }
 
-fn gif(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, file: std::fs::File) -> Result<(), String> {
+fn gif(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, file: std::fs::File) -> Result<Option<Kept>, String> {
     let fail = |e: gif::EncodingError| e.to_string();
     let mut encoder: Option<gif::Encoder<BufWriter<std::fs::File>>> = None;
     let batch = batch(&job.project);
@@ -430,17 +496,18 @@ fn gif(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, file:
         }
         Ok(())
     };
-    frames(gpu, job, list, progress, |(_, long), image| {
-        waiting.push((long, image));
+    let kept = frames(gpu, job, list, progress, |(_, long), image| {
+        waiting.push((long, Arc::unwrap_or_clone(image)));
         if waiting.len() >= batch { flush(&mut waiting) } else { Ok(()) }
     })?;
     flush(&mut waiting)?;
     // Dropping it would hide a full disk.
     let encoder = encoder.ok_or("there were no frames")?;
-    encoder.into_inner().map_err(fail)?.flush().map_err(|e| e.to_string())
+    encoder.into_inner().map_err(fail)?.flush().map_err(|e| e.to_string())?;
+    Ok(kept)
 }
 
-fn video(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, path: &Path) -> Result<(), String> {
+fn video(gpu: Arc<Gpu>, job: &Job, list: &[(u32, u16)], progress: &Progress, path: &Path) -> Result<Option<Kept>, String> {
     let exe = ffmpeg().ok_or("video export needs ffmpeg. Install it, or put ffmpeg.exe next to this program. GIF and PNG sequence work without it.")?;
     let v = &job.project.view;
     let (w, h) = crate::render::output_size(v, v.render_width as u32, v.render_height as u32);

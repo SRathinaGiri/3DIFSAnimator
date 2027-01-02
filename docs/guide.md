@@ -243,6 +243,12 @@ PLY save the geometry of the current frame.
 
 ### Motion blur and lens blur
 
+An animation that is stopped is not lost, whether by *Cancel*, by closing the program or by a power cut.
+Its finished frames stay in a folder beside the project: `My film.frames` for `My film.ifs`. Export the
+same again, and only the missing frames are drawn. Another kind of file is fine too, but the scene,
+size and quality have to be the same. Once the export is complete, the frames are deleted. The export
+window shows what is there and can delete it. Long films in large sizes need several gigabytes.
+
 Under *View*, **Camera blur** gives exports the softness of a real camera. *Motion blur*
 smears whatever moves (0.5 is what films use). *Lens blur* softens what is nearer or
 farther than the *Focus* and turns bright points into glowing discs; a button focuses on

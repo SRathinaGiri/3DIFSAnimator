@@ -660,7 +660,7 @@ fn second() -> Project {
 fn everything_can_be_exported() {
     let Some(mut r) = renderer() else { return };
     let (dir, p) = (folder("exports"), second());
-    let job = |format, name: &str| Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 11, replace: Replace::Any };
+    let job = |format, name: &str| Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 11, replace: Replace::Any, keep: None };
     let progress = Progress::default();
     export::run(r.gpu.clone(), &job(Format::Gif, "a.gif"), &progress).unwrap();
     assert_eq!((progress.done.into_inner(), progress.total.into_inner()), (12, 12));
@@ -684,7 +684,7 @@ fn the_window_goes_on_during_an_export() {
     // Not more, as all tests share the card.
     (p.view.render_width, p.view.render_height, p.view.supersample) = (960.0, 540.0, false);
     p.sanitize();
-    let progress = export::start(window.gpu.clone(), Job { project: p.clone(), format: Format::Sequence, path: dir.join("frames"), start: 0, end: 2, replace: Replace::Any });
+    let progress = export::start(window.gpu.clone(), Job { project: p.clone(), format: Format::Sequence, path: dir.join("frames"), start: 0, end: 2, replace: Replace::Any, keep: None });
     window.hurried = true;
     let result = loop {
         window.render(&p, &pose_at(&p, 0), &OPTS).unwrap();
@@ -722,7 +722,7 @@ fn exports_that_fail_leave_everything_as_it_was() {
     let run = |p: Project, format, name: &str, cancel: bool| {
         let progress = Progress::default();
         assert!(!cancel || progress.cancel());
-        export::run(r.gpu.clone(), &Job { project: p, format, path: dir.join(name), start: 0, end: 11, replace: Replace::Any }, &progress).unwrap_err()
+        export::run(r.gpu.clone(), &Job { project: p, format, path: dir.join(name), start: 0, end: 11, replace: Replace::Any, keep: None }, &progress).unwrap_err()
     };
     assert_eq!(run(second(), Format::Gif, "a.gif", true), "cancelled");
     assert_eq!(run(second(), Format::Sequence, "frames", true), "cancelled");
@@ -735,6 +735,50 @@ fn exports_that_fail_leave_everything_as_it_was() {
     for name in ["a.gif", "a.mp4", "a.partial.gif", "frames/frame_0000.png"] {
         assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), "mine", "{name}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The same pictures, whether an export was stopped on the way or not.
+#[test]
+fn a_stopped_export_goes_on() {
+    let Some(r) = renderer() else { return };
+    let dir = folder("resumed");
+    let p = ifs_animator::presets::starter("DNA").map(|mut p| {
+        (p.view.render_width, p.view.render_height) = (160.0, 90.0);
+        p
+    });
+    let p = p.unwrap();
+    let keep = ifs_animator::kept::folder(&dir.join("film.ifs"));
+    let job = |p: &Project, format, name: &str, keep: Option<&std::path::PathBuf>| Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 23, replace: Replace::Any, keep: keep.cloned() };
+    export::run(r.gpu.clone(), &job(&p, Format::Sequence, "whole", None), &Progress::default()).unwrap();
+    // Stopped after a few, whenever that is.
+    let progress = export::start(r.gpu.clone(), job(&p, Format::Gif, "a.gif", Some(&keep)));
+    while progress.done.load(std::sync::atomic::Ordering::Relaxed) < 5 {
+        std::thread::yield_now();
+    }
+    assert!(progress.cancel());
+    while progress.result.lock().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let n = ifs_animator::kept::all(&keep).0;
+    assert!(n >= 5 && n == progress.kept.load(std::sync::atomic::Ordering::Relaxed) as usize, "{n}");
+    assert_eq!(names(&dir), ["film.frames", "whole"]);
+    // Another scene does not take them.
+    let mut other = p.clone();
+    other.view.fog += 0.2;
+    let progress = Progress::default();
+    export::run(r.gpu.clone(), &job(&other, Format::Gif, "b.gif", Some(&keep)), &progress).unwrap();
+    assert_eq!((progress.found.into_inner(), ifs_animator::kept::all(&keep).0), (0, n));
+    // Another kind of file does.
+    let progress = Progress::default();
+    export::run(r.gpu.clone(), &job(&p, Format::Sequence, "rest", Some(&keep)), &progress).unwrap();
+    assert_eq!((progress.found.into_inner() as usize, progress.done.into_inner()), (n, 24));
+    for name in names(&dir.join("whole")) {
+        // Two drawings of the same may differ by a step.
+        let (a, b) = (export_picture(&dir.join("whole").join(&name)), export_picture(&dir.join("rest").join(&name)));
+        assert!(a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 2), "{name}");
+    }
+    assert_eq!(names(&dir), ["b.gif", "rest", "whole"], "something was left behind");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -754,7 +798,7 @@ fn late_cancelling_is_honest() {
         let file = if format == Format::Sequence { dir.join("frames/frame_0000.png") } else { dir.join(name) };
         for wait in [0, 5, 60] {
             std::fs::write(&file, "mine").unwrap();
-            let progress = export::start(r.gpu.clone(), Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 0, replace: Replace::Any });
+            let progress = export::start(r.gpu.clone(), Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 0, replace: Replace::Any, keep: None });
             // The only picture has just been handed over.
             while progress.done.load(std::sync::atomic::Ordering::Relaxed) == 0 {
                 assert!(progress.result.lock().unwrap().is_none(), "{name} ended early");
@@ -784,7 +828,7 @@ fn files_nobody_agreed_to_replace_stay() {
     for name in ["FRAME_0001.PNG", "a.gif"] {
         std::fs::write(dir.join(name), "mine").unwrap();
     }
-    let job = |format, path: std::path::PathBuf, replace| Job { project: second(), format, path, start: 0, end: 2, replace };
+    let job = |format, path: std::path::PathBuf, replace| Job { project: second(), format, path, start: 0, end: 2, replace, keep: None };
     let frames = |replace| job(Format::Sequence, dir.clone(), replace);
     let there = export::in_the_way(&frames(Replace::Any)).unwrap();
     // Whether these names are the same is up to the disk.

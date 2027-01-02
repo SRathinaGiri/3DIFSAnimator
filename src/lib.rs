@@ -13,6 +13,7 @@ pub mod morph;
 pub mod motion;
 pub mod graphics;
 pub mod ifs;
+pub mod kept;
 pub mod letters;
 pub mod magnet;
 pub mod mesh;

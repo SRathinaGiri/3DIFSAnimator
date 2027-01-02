@@ -5,7 +5,7 @@ use ifs_animator::export::{self, Format, Job, Progress};
 use ifs_animator::render::{Gpu, Image, Options, Renderer};
 use ifs_animator::flower::{self, Colours};
 use ifs_animator::worlds::{Mirrors, Order, Trails, World};
-use ifs_animator::{mesh_export, presets, project::{MusicPart, Project}, recipe, timeline};
+use ifs_animator::{kept, mesh_export, presets, project::{MusicPart, Project}, recipe, timeline};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -25,6 +25,9 @@ The output name decides what is written:
   a folder         PNG sequence
 
 -o can be given several times.
+
+An animation that is stopped keeps its finished frames in a folder beside the
+project or recipe. The same command then goes on from there.
 
 options:
   --scene NAME     use a built-in scene (see --list)
@@ -88,6 +91,8 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut card = Card { wanted: None, gpu: None };
     let mut recipe = None;
+    // Beside which file finished frames are kept.
+    let mut source = None;
     let (mut project, mut outputs, mut frame, mut range, mut size) = (None, vec![], 0u32, None, None);
     let (mut h265, mut transparent, mut sheet) = (false, false, false);
     let (mut grown, mut order) = (None, Order::default());
@@ -180,7 +185,10 @@ fn run() -> Result<(), String> {
             "--h265" => h265 = true,
             "--transparent" => transparent = true,
             other if other.starts_with('-') => return Err(format!("unknown option {other}\n\n{USAGE}")),
-            path => project = Some(Project::load(Path::new(path))?),
+            path => {
+                project = Some(Project::load(Path::new(path))?);
+                source = Some(PathBuf::from(path));
+            }
         }
     }
     if let Some(path) = recipe {
@@ -190,6 +198,7 @@ fn run() -> Result<(), String> {
         let mut cooked = cooked.project;
         cooked.find_song(Path::new(&path).parent().unwrap_or(Path::new("")));
         project = Some(cooked);
+        source = Some(PathBuf::from(path));
     }
     if let Some(seed) = grown {
         let world = order.world;
@@ -213,7 +222,7 @@ fn run() -> Result<(), String> {
     project.view.transparent_export |= transparent;
     project.sanitize();
 
-    outputs.into_iter().try_for_each(|output| write(&mut card, project.clone(), output, frame, range, h265, sheet))
+    outputs.into_iter().try_for_each(|output| write(&mut card, project.clone(), output, frame, range, h265, sheet, source.as_deref()))
 }
 
 /// Six frames from start to end in one picture, with what can be measured.
@@ -264,7 +273,7 @@ fn contact_sheet(gpu: Arc<Gpu>, project: &Project, output: &Path) -> Result<(), 
     Ok(())
 }
 
-fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)>, h265: bool, sheet: bool) -> Result<(), String> {
+fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)>, h265: bool, sheet: bool, source: Option<&Path>) -> Result<(), String> {
     let last = timeline::total_frames(&project) - 1;
     if output.extension().is_some_and(|e| e.eq_ignore_ascii_case("ifs") || e.eq_ignore_ascii_case("json")) {
         project.save(&output)?;
@@ -328,7 +337,7 @@ fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: 
         }
     });
     let began = std::time::Instant::now();
-    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last), replace: export::Replace::Any }, &progress);
+    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last), replace: export::Replace::Any, keep: source.map(kept::folder) }, &progress);
     drop(over);
     let _ = teller.join();
     eprintln!();

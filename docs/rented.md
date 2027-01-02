@@ -45,9 +45,12 @@ Try a few frames first. That shows how long the whole will take:
 ./ifs-render my-project.ifs --size 1920x1080 -o film.mp4
 ```
 
-Should the connection break, the program would end with it, so start it within `tmux`. A film that is
-stopped halfway is lost, and so are single pictures. For a long one, make parts that stay once they
-are done. Several machines can share them too:
+Should the connection break, the program would end with it, so start it within `tmux`. If it is stopped
+all the same, give the same command again: finished frames stay in a folder beside the project, and
+only the rest is drawn. Keep that folder if you move to another machine, with the same version of
+`ifs-render`.
+
+Several machines can share a film. Each makes a part, and the parts are joined without loss:
 
 ```
 ./ifs-render my-project.ifs --size 1920x1080 --frames 0-899 -o part1.mp4

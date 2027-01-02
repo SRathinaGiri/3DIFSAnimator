@@ -5,7 +5,7 @@ use super::{App, style::*};
 use crate::export::{self, Format, Job};
 use crate::project::View;
 use crate::render::output_size;
-use crate::{mesh_export, timeline};
+use crate::{kept, mesh_export, timeline};
 use eframe::egui::*;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -62,11 +62,15 @@ impl App {
         let Some(job) = &self.job else { return };
         let finished = job.result.lock().unwrap().take();
         if let Some(result) = finished {
+            let job = job.clone();
             self.job = None;
             match result {
                 Ok(m) => self.say(m, false),
-                Err(e) if e == "cancelled" => self.say("Export cancelled", false),
-                Err(e) => self.say(format!("Export failed: {e}"), true),
+                Err(e) => {
+                    let n = job.kept.load(Relaxed);
+                    let stays = if n > 0 { format!(". {n} finished frames are kept: the same export goes on from there") } else { String::new() };
+                    if e == "cancelled" { self.say(format!("Export cancelled{stays}"), false) } else { self.say(format!("Export failed: {e}{stays}"), true) }
+                }
             }
             return;
         }
@@ -200,8 +204,22 @@ impl App {
                     });
                 }
             }
-            ui.add_space(8.0);
             let busy = self.job.is_some();
+            if let (Target::Animation(f), Some(path), false) = (target, &self.path, busy) {
+                let folder = kept::folder(path);
+                let (all, bytes) = kept::all(&folder);
+                if all > 0 {
+                    heading(ui, "From an export that was stopped");
+                    let (start, end) = self.export.range.unwrap_or((0, last));
+                    let ready = kept::ready(&folder, &kept::key(&self.project, &export::options_for(&self.project, f)), start, end);
+                    let size = format!("{all} finished frames take {} MB", bytes.div_ceil(1 << 20));
+                    note(ui, &if ready > 0 { format!("{ready} of {} frames are ready and will be used. {size}.", end - start + 1) } else { format!("{size}. They do not fit, as the scene, size or quality is another one now.") });
+                    if ui.button("Delete these frames").on_hover_text("An export then starts from the beginning").clicked() {
+                        kept::forget(&folder);
+                    }
+                }
+            }
+            ui.add_space(8.0);
             ui.horizontal(|ui| answer = buttons(ui, "Save...", !busy));
         });
         match answer {
@@ -244,7 +262,9 @@ impl App {
         let Some(path) = path else { return };
         self.keep(&self.project);
         let (start, end) = self.export.range.unwrap_or((0, timeline::total_frames(&self.project) - 1));
-        let mut job = Job { project: self.project.clone(), format, path, start, end, replace: export::Replace::Any };
+        let mut job = Job { project: self.project.clone(), format, path, start, end, replace: export::Replace::Any, keep: None };
+        // A scene never saved has no folder of its own yet.
+        job.keep = Some(kept::folder(self.path.as_ref().unwrap_or(&job.path)));
         let there = match export::in_the_way(&job) {
             Ok(there) => there,
             Err(e) => return self.say(format!("Export failed: {e}"), true),
