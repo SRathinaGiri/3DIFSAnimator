@@ -1,11 +1,11 @@
 //! The Random tab, and the controls of petals, falling pieces and orbits.
 
-use super::{App, look, style::*, thumbs::miniature};
+use super::{App, look, style::*, thumbs::{miniature, signature}};
 use crate::flower::{self, Colours};
 use crate::guest::Guest;
 use crate::project::{Shape, *};
 use crate::timeline;
-use crate::worlds::{Mirrors, Order, Pieces, Trails, World};
+use crate::worlds::{Mirrors, Order, Pieces, Thing, Trails, World};
 use eframe::egui::*;
 
 const OFFERED: usize = 8;
@@ -23,7 +23,7 @@ pub struct Garden {
 }
 
 /// One of them for a small picture.
-fn portrait(order: Order, seed: u64) -> Project {
+fn portrait(order: &Order, seed: u64) -> Project {
     let (mut p, frame) = order.portrait(seed);
     let mut pose = timeline::pose_at(&p, frame);
     // Framed for a wide picture; these are narrower.
@@ -46,7 +46,8 @@ fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, all: &[(T, &str)]) ->
 }
 
 /// What falls in a kaleidoscope, each to tick. Returns true when that changed.
-fn pieces(ui: &mut Ui, now: &mut Pieces) -> bool {
+/// All may go if there is something else inside.
+fn pieces(ui: &mut Ui, now: &mut Pieces, others: bool) -> bool {
     let before = *now;
     let inside = now.names().len();
     let title = if *now == Pieces::default() { "Pieces inside: all".into() } else { format!("Pieces inside: {inside} of {}", Pieces::ALL.len()) };
@@ -56,7 +57,7 @@ fn pieces(ui: &mut Ui, now: &mut Pieces) -> bool {
             for (i, name) in Pieces::ALL.iter().enumerate() {
                 let ui = &mut columns[i % 2];
                 let mut on = now.has(i);
-                let last = on && inside == 1;
+                let last = on && inside == 1 && !others;
                 let r = ui.add_enabled(!last, Checkbox::new(&mut on, *name)).on_hover_text("Right-click for this one only").on_disabled_hover_text("Something has to be inside");
                 if r.changed() {
                     now.set(i, on);
@@ -66,17 +67,79 @@ fn pieces(ui: &mut Ui, now: &mut Pieces) -> bool {
                 }
             }
         });
-        if *now != Pieces::default() && ui.button("All of them").clicked() {
-            *now = Pieces::default();
-        }
+        ui.horizontal(|ui| {
+            if *now != Pieces::default() && ui.button("All of them").clicked() {
+                *now = Pieces::default();
+            }
+            if others && inside > 0 && ui.button("None of them").on_hover_text("Only your own words and objects").clicked() {
+                (0..Pieces::ALL.len()).for_each(|i| now.set(i, false));
+            }
+        });
         note(ui, "Up to seven ticked are all inside. Of more, chance takes a few each time.");
     });
     *now != before
 }
 
 impl App {
+    /// Everything inside a kaleidoscope: pieces, words and objects of the scene.
+    /// Returns true when pictures of it have to be drawn again.
+    fn inside(&mut self, ui: &mut Ui, order: &mut Order, host: Option<usize>) -> bool {
+        let own = order.own() > 0;
+        let mut changed = pieces(ui, &mut order.pieces, own);
+        heading(ui, "Your words inside");
+        let field = ui.add(TextEdit::singleline(&mut order.words).hint_text("Giri, 2027").desired_width(f32::INFINITY)).on_hover_text("They tumble with the other pieces. Put commas between them.");
+        changed |= field.lost_focus();
+        heading(ui, "Your objects inside");
+        let mut gone = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, t) in order.things.iter().enumerate() {
+                if ui.button(format!("{}  x", t.name)).on_hover_text("Take it out again").clicked() {
+                    gone = Some(i);
+                }
+            }
+            let room = order.own() < Order::OWN;
+            ui.add_enabled_ui(room, |ui| {
+                ui.menu_button("+ From this scene", |ui| {
+                    // While a tab is open, the edited object is in the place of the first.
+                    self.project.swap_with_main(host.unwrap_or(0));
+                    let usual: Vec<usize> = self.project.listed().filter(|n| !self.project.is_guest(*n)).collect();
+                    if usual.is_empty() {
+                        ui.label("There is no other object in this scene.");
+                    }
+                    for n in usual {
+                        if ui.button(self.object_name(n)).clicked() {
+                            order.things.push(self.thing(n));
+                            changed = true;
+                        }
+                    }
+                    self.project.swap_with_main(host.unwrap_or(0));
+                })
+                .response
+                .on_hover_text("A copy of an object tumbles inside: its form and colours, without its pattern and moves")
+                .on_disabled_hover_text(format!("There is room for {} words and objects", Order::OWN));
+            });
+        });
+        if let Some(i) = gone {
+            order.things.remove(i);
+            changed = true;
+        }
+        if order.own() == 0 && order.pieces.names().is_empty() {
+            order.pieces = Pieces::default();
+            changed = true;
+        }
+        changed
+    }
+
+    /// A copy of an object as it looks at the start.
+    fn thing(&self, n: usize) -> Thing {
+        let m = &self.project.material;
+        let own = n.checked_sub(1).map(|i| &self.project.objects[i]).filter(|o| o.own_colors).map(|o| o.colors);
+        let shared = if m.gradient_enabled { [m.gradient_left, m.gradient_mid, m.gradient_right] } else { [m.color; 3] };
+        Thing { name: self.object_name(n), shape: self.project.shape_of(n).clone(), colors: own.unwrap_or(shared) }
+    }
+
     fn grow_random(&mut self, seed: u64) {
-        let order = self.garden.order;
+        let order = self.garden.order.clone();
         if self.garden.inside {
             if self.project.objects.len() < MAX_OBJECTS {
                 self.add_guest(None, Guest::new(order, seed));
@@ -110,6 +173,15 @@ impl App {
         if let Some(g) = &mut self.project.shape_mut(self.object).guest {
             g.start = comes;
         }
+        if let Some(hint) = self.project.shape_of(self.object).guest.as_ref().and_then(|g| self.too_short(g)) {
+            self.say(hint, false);
+        }
+    }
+
+    /// What to say when the scene is over before a guest has grown.
+    fn too_short(&self, g: &Guest) -> Option<String> {
+        let (done, lasts) = (g.done()?, timeline::total_frames(&self.project) as f32 / self.project.animation.fps);
+        (done > lasts + 0.5).then(|| format!("It needs {done:.0} seconds to grow, but this scene lasts {lasts:.0}. Make a move longer, or raise its speed in the Shape tab."))
     }
 
     /// The Shape tab of an object that is a guest.
@@ -117,7 +189,7 @@ impl App {
         let wide = ui.available_width();
         let world = g.order.world;
         if choice(ui, &mut g.order.world, &World::ALL) {
-            g.again = Guest::new(g.order, g.code).again;
+            g.again = Guest::new(g.order.clone(), g.code).again;
         }
         ui.add_space(2.0);
         let another = Button::new(RichText::new("Another one").strong().color(look().on_accent)).fill(look().accent);
@@ -135,17 +207,21 @@ impl App {
             World::Kaleidoscope => {
                 heading(ui, "Mirrors");
                 choice(ui, &mut g.order.mirrors, &Mirrors::ALL);
-                pieces(ui, &mut g.order.pieces);
+                self.inside(ui, &mut g.order, Some(self.object));
             }
             World::Planets => {
                 heading(ui, "Trails");
                 choice(ui, &mut g.order.trails, &Trails::ALL);
             }
+            _ => {}
         }
         heading(ui, "Its own animation");
         slider(ui, "Begins at", &mut g.start, 0.0..=30.0, 0.0, " s", "Second of the scene at which it begins to open, fall or travel. Until then it waits.");
         slider(ui, "Speed", &mut g.speed, 0.0..=4.0, 1.0, "x", "1 is as fast as in a scene of its own, 0 holds it still");
         ui.checkbox(&mut g.again, "Again and again").on_hover_text("Begins anew when it is over. Otherwise it stays as it is at the end.");
+        if let Some(hint) = self.too_short(&g) {
+            note(ui, &hint);
+        }
         heading(ui, "Code");
         ui.horizontal(|ui| {
             let code = flower::code(g.code);
@@ -180,17 +256,14 @@ impl App {
         let mut changed = choice(ui, &mut order.world, &World::ALL);
         ui.add_space(2.0);
         let world = order.world;
-        let (action, noun) = match world {
-            World::Flower => ("Bloom a new flower", "flower"),
-            World::Kaleidoscope => ("Shake up a new kaleidoscope", "kaleidoscope"),
-            World::Planets => ("Make new planets", "planetarium"),
-        };
+        let (action, noun, about) = world.words();
         let button = Button::new(RichText::new(action).size(15.0).strong().color(look().on_accent)).fill(look().accent);
         if ui.add_sized([ui.available_width(), 38.0], button).on_hover_text(if self.garden.inside { "Every press adds one that has never existed" } else { "Every press makes one that has never existed. Undo brings yours back." }).clicked() {
             self.grow_random(flower::new_seed());
         }
 
-        let order = &mut self.garden.order;
+        // Put back below, as the scene is asked for what could go inside.
+        let mut order = std::mem::take(&mut self.garden.order);
         heading(ui, "Colours");
         changed |= choice(ui, &mut order.colours, &Colours::ALL);
         match world {
@@ -200,8 +273,8 @@ impl App {
             World::Kaleidoscope => {
                 heading(ui, "Mirrors");
                 changed |= choice(ui, &mut order.mirrors, &Mirrors::ALL);
-                changed |= pieces(ui, &mut order.pieces);
-                note(ui, "Beads, strings, bands and Mobius strips fall between mirrors. With every turn they land in a new pattern.");
+                changed |= self.inside(ui, &mut order, None);
+                note(ui, about);
             }
             World::Planets => {
                 heading(ui, "Trails");
@@ -213,7 +286,9 @@ impl App {
                     Trails::Strings => "Threads stretched between two neighbours, again and again.",
                 });
             }
+            _ => note(ui, about),
         }
+        self.garden.order = order;
         if changed {
             // Also while the animation plays, when pictures otherwise wait.
             self.thumbs.outdate("random");
@@ -223,12 +298,12 @@ impl App {
         if self.garden.offered.is_empty() {
             self.garden.offered = (0..OFFERED).map(|_| flower::new_seed()).collect();
         }
-        let order = Order { closes: false, ..self.garden.order };
-        let sig = order.world as u64 | (order.colours as u64) << 4 | (order.mirrors as u64) << 8 | (order.trails as u64) << 12 | order.pieces.bits() << 16;
+        let order = Order { closes: false, ..self.garden.order.clone() };
+        let sig = signature(&order);
         grid(ui, 2, 0.72, OFFERED, |ui, size, i| {
             let seed = self.garden.offered[i];
             let chosen = self.garden.current == Some((world, seed));
-            if self.scene_tile(ui, size, &format!("random{i}"), &flower::code(seed)[..4], chosen, seed ^ sig, "", || portrait(order, seed)) {
+            if self.scene_tile(ui, size, &format!("random{i}"), &flower::code(seed)[..4], chosen, seed ^ sig, "", || portrait(&order, seed)) {
                 self.grow_random(seed);
             }
         });
@@ -281,7 +356,7 @@ impl App {
                 slider(ui, "Trail", &mut c.trail, 1.0..=360.0, 60.0, "°", "How much of the way stays visible. 360° is all of it.");
                 ui.checkbox(&mut c.fades, "Thin out behind").on_hover_text("Otherwise the trail is drawn from the start of the animation");
             }
-        } else {
+        } else if self.project.shape.structure == StructureKind::Falling {
             let mut shares = c.shares as f32;
             if slider_with(ui, "Kinds", &mut shares, 1.0, "How many objects share the pieces. This object is one of them.", |v| Slider::new(v, 1.0..=12.0).integer()) {
                 c.shares = shares as i32;

@@ -6,15 +6,16 @@
 | --- | --- |
 | spiral, shell, galaxy | pattern Nautilus, Coil Up, Helix; `fold_mode` PolyFold 2 to 5 for arms |
 | tower, spire, pagoda | copies moving in z with `scale` 0.85 to 0.95, objects Around |
-| forest, city, garden, crowd, field | structure Field, a flat Sphere or Cylinder with `"parent": null` as ground |
+| a city, castle, galaxy, fireworks, clockwork, rangoli, kolam, coral reef, jellyfish, butterflies, crystal cave, tree with seasons | `ifs-render --castle new` and so on (see SKILL.md), or `"guest"` in your own scene |
+| forest, garden, crowd, field, plain city | structure Field, a flat Sphere or Cylinder with `"parent": null` as ground |
 | planet, world, globe | Sphere, objects Everywhere with `stand`, moons Around at distance 2 |
 | snow, stars, sparkles, bubbles, fireflies | a tiny Gem or Sphere, Everywhere 32 at `distance` 2 to 3, with 3 `copies`, `rotate` [20, 40, 60], `move` [1, 1, 1] in its own scale |
 | floating island | Cone on its tip (`"parent": null`, `turn` [180, 0, 0]) with a flat Cylinder on top as ground |
 | flower, rose, blossom, bouquet flower | `ifs-render --flower new` (see SKILL.md): real petals that open from a bud. Draw a few, take the closest, then edit its JSON |
-| several flowers, a flower garden, flowers on a tree, two kaleidoscopes beside a name | `"guest"` in a shape: a whole flower, kaleidoscope or planetarium as one object |
+| several flowers, a flower garden, flowers on a tree, two kaleidoscopes beside a name | `"guest"` in a shape: a whole flower, kaleidoscope or other random world as one object |
 | kaleidoscope, falling glass, tumbling pieces | `ifs-render --kaleidoscope new`, or structure Falling Pieces with a mirror `fold_mode` |
 | planets, solar system, orrery, spirograph, string art | `ifs-render --planets new --trails ...`, or structure Orbits |
-| mandala, snowflake | PolyFold 5 to 12, or Snow Crystal style levels: Gem on All six sides, 3 or 4 deep |
+| mandala, snowflake | `ifs-render --rangoli new` or `--snow-crystal new`, or PolyFold 5 to 12, or Snow Crystal style levels: Gem on All six sides, 3 or 4 deep |
 | tree, coral, lightning | structure Fractal Tree or Spiral Branch, `structure_keep` true, animate `twist` |
 | crystal, ice, jewel | Gem or Octahedron, `"smooth": false`, palette Ice, finish Crystal or Porcelain |
 | tunnel, hyperspace, corridor | Ring or Cube Frame copies along X, camera inside, `travel`, fog 0.6 |

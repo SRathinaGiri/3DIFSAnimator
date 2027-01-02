@@ -71,7 +71,7 @@ impl Tab {
     fn help(self) -> &'static str {
         [
             "Finished animations to play with",
-            "New flowers, kaleidoscopes and planets, never seen before",
+            "Flowers, kaleidoscopes, castles and more, never seen before",
             "Grow forms on forms, level after level",
             "The form that gets repeated",
             "Words and numbers as solid letters",

@@ -28,6 +28,7 @@ fn equation_note(kind: StructureKind) -> &'static str {
         StructureKind::Hopf => "Circles that are all linked, seen from the fourth dimension. Morph turns them through it.",
         StructureKind::Falling => "Pieces that tumble between the mirrors of the Symmetry tab. Every 360° of Morph tips them over once: they fall, settle and make a new pattern.",
         StructureKind::Orbits => "Suns, planets and moons on random orbits. Morph is their clock: after 360° everything is back where it began. Each object shows one part of them.",
+        StructureKind::Scenery => "One layer of a world from the Random tab. Morph is its clock: after 360° it has grown, or is back where it began.",
         StructureKind::Writing => "Copies that write words. The Text tab says which, and in what font.",
         StructureKind::Field => "Upright copies scattered over the ground, like seeds in a sunflower. For forests, cities and crowds.",
         _ => "One endless path that never repeats. Morph makes the copies flow along it.",
@@ -181,7 +182,7 @@ impl App {
     }
 
     fn shape_tab(&mut self, ui: &mut Ui) {
-        if let Some(guest) = self.project.shape.guest {
+        if let Some(guest) = self.project.shape.guest.clone() {
             self.guest_controls(ui, guest);
             return;
         }
@@ -288,7 +289,9 @@ impl App {
 
     pub(super) fn fractal_tab(&mut self, ui: &mut Ui) {
         let subject = Self::subject();
-        let kinds = StructureKind::ALL;
+        // Scenery comes from the Random tab, all its layers together.
+        let now = self.project.shape.structure;
+        let kinds: Vec<StructureKind> = StructureKind::ALL.iter().copied().filter(|k| *k != StructureKind::Scenery || *k == now).collect();
         grid(ui, THIRD, PICTURE, kinds.len(), |ui, size, i| {
             let kind = kinds[i];
             let make = || {
@@ -333,7 +336,7 @@ impl App {
             return;
         }
         let mut depth = self.project.shape.structure_depth as f32;
-        if slider_with(ui, match self.project.shape.structure { StructureKind::Falling => "Pieces", StructureKind::Orbits => "Planets", StructureKind::Writing => "Pieces", _ => "Depth" }, &mut depth, 3.0, "Generations of branching, or how finely an equation is traced. For falling pieces, 8 to each step.", |v| Slider::new(v, 1.0..=12.0).integer()) {
+        if slider_with(ui, match self.project.shape.structure { StructureKind::Falling => "Pieces", StructureKind::Orbits => "Planets", StructureKind::Writing => "Pieces", StructureKind::Scenery => "Richness", _ => "Depth" }, &mut depth, 3.0, "Generations of branching, or how finely an equation is traced. For falling pieces, 8 to each step.", |v| Slider::new(v, 1.0..=12.0).integer()) {
             self.project.shape.structure_depth = depth as i32;
         }
         let t = &mut self.project.transform;

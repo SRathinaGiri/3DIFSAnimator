@@ -37,11 +37,16 @@ options:
                    code of an earlier one
   --kaleidoscope CODE  pieces that fall between mirrors, the same way
   --planets CODE   suns, planets and moons on random orbits, the same way
-  --colours WHICH  for these three: any, one, two or many
+  --rangoli, --snow-crystal, --fireworks, --tree, --galaxy, --clockwork,
+  --city, --castle, --butterflies, --coral-reef, --jellyfish,
+  --crystal-cave, --3d-kolam CODE  and these, the same way
+  --colours WHICH  for all of these: any, one, two or many
   --loop           for --flower: close again, so the animation repeats
   --mirrors WHICH  for --kaleidoscope: any, round or ball
   --pieces LIST    for --kaleidoscope: only these inside, such as
-                   \"hearts,flat stars\" (--names lists them)
+                   \"hearts,flat stars\" (--names lists them), or none
+  --words LIST     for --kaleidoscope: words of yours inside, such as
+                   \"Giri,2027\"
   --trails WHICH   for --planets: none, tails, spirograph or strings
   --sheet          with a .png, draw frames from the whole animation side by side
                    and report how well each one fills the picture
@@ -130,12 +135,8 @@ fn run() -> Result<(), String> {
                 let name = value()?;
                 project = Some(presets::starter(&name).ok_or(format!("no built-in scene called {name}; try --list"))?);
             }
-            "--flower" | "--kaleidoscope" | "--planets" => {
-                order.world = match arg.as_str() {
-                    "--flower" => World::Flower,
-                    "--planets" => World::Planets,
-                    _ => World::Kaleidoscope,
-                };
+            world if World::ALL.iter().any(|w| w.0.flag() == world) => {
+                order.world = World::ALL.iter().find(|w| w.0.flag() == world).expect("just found").0;
                 let code = value()?;
                 let seed = if code.eq_ignore_ascii_case("new") { Some(flower::new_seed()) } else { flower::seed(&code) };
                 grown = Some(seed.ok_or(format!("{code} is not a code; use \"new\" or a code like 1A2B-3C4D-5E6F7"))?);
@@ -148,7 +149,8 @@ fn run() -> Result<(), String> {
                 let which = value()?;
                 order.mirrors = Mirrors::ALL.into_iter().find(|c| c.1.eq_ignore_ascii_case(&which)).ok_or("--mirrors is any, round or ball")?.0;
             }
-            "--pieces" => order.pieces = Pieces::named(value()?.split(',')).map_err(|e| format!("--pieces: {e}"))?,
+            "--pieces" => order.pieces = Pieces::named(value()?.split(',').filter(|n| !n.eq_ignore_ascii_case("none"))).map_err(|e| format!("--pieces: {e}"))?,
+            "--words" => order.words = value()?,
             "--trails" => {
                 let which = value()?;
                 order.trails = Trails::ALL.into_iter().find(|c| c.1.eq_ignore_ascii_case(&which)).ok_or("--trails is none, tails, spirograph or strings")?.0;
@@ -205,15 +207,15 @@ fn run() -> Result<(), String> {
     }
     if let Some(seed) = grown {
         let world = order.world;
-        println!("{} {}", World::ALL[world as usize].1.to_lowercase(), flower::code(seed));
-        for (given, name, owner) in [(order.closes, "--loop", World::Flower), (order.mirrors != Mirrors::Any, "--mirrors", World::Kaleidoscope), (order.pieces != Pieces::default(), "--pieces", World::Kaleidoscope), (order.trails != Trails::default(), "--trails", World::Planets)] {
+        println!("{} {}", world.label().to_lowercase(), flower::code(seed));
+        for (given, name, owner) in [(order.closes, "--loop", World::Flower), (order.mirrors != Mirrors::Any, "--mirrors", World::Kaleidoscope), (order.pieces != Pieces::default(), "--pieces", World::Kaleidoscope), (!order.words.is_empty(), "--words", World::Kaleidoscope), (order.trails != Trails::default(), "--trails", World::Planets)] {
             if given && world != owner {
-                return Err(format!("{name} belongs to --{}", World::ALL[owner as usize].1.to_lowercase()));
+                return Err(format!("{name} belongs to {}", owner.flag()));
             }
         }
         project = Some(order.make(seed, size));
     } else if order != Order::default() {
-        return Err("--colours, --loop, --mirrors, --pieces and --trails belong to --flower, --kaleidoscope and --planets".into());
+        return Err("--colours, --loop, --mirrors, --pieces, --words and --trails belong to random worlds such as --flower".into());
     }
     let mut project = project.ok_or(USAGE)?;
     if outputs.is_empty() {

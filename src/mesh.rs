@@ -360,6 +360,11 @@ fn builtin(shape: &Shape, faces: f32, vertices: f32) -> RawMesh {
         ShapeKind::Cylinder => RawMesh::lathe(&[vec2(0.0, 0.5), vec2(0.5, 0.5), vec2(0.5, -0.5), vec2(0.0, -0.5)], round, false),
         ShapeKind::Cone => RawMesh::lathe(&[vec2(0.0, 0.5), vec2(0.5, -0.5), vec2(0.0, -0.5)], round, false),
         ShapeKind::Prism => RawMesh::extrude(&ring(6, 0.5).collect::<Vec<_>>(), 0.5),
+        ShapeKind::Crystal => {
+            let mut p: Vec<Vec3> = [-0.5, 0.25].into_iter().flat_map(|z| ring(6, 0.5).map(move |v| v.extend(z))).collect();
+            p.push(vec3(0.0, 0.0, 0.5));
+            RawMesh::hull(p)
+        }
         ShapeKind::Sphere => RawMesh::icosphere(((faces.max(20.0) / 20.0).log2().round() as u32).clamp(1, 5)),
         ShapeKind::Capsule => {
             let arc = (minor / 2).max(4);

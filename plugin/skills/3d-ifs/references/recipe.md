@@ -71,9 +71,11 @@ the front, or swing there and back, as from behind it reads backwards.
   new places. It works with `becomes` too: `"becomes": "Star"` turns every letter into a star,
   and `"becomes": "Text", "says": "2027"` brings letters back.
 
-**Flowers, kaleidoscopes and planets as one object.** `"shape": { "guest": "Flower", "size": 5 }`
+**Flowers, kaleidoscopes, castles and other random worlds as one object.** `"shape": { "guest": "Flower", "size": 5 }`
 puts a whole random flower, animation included, in place of the shape, on the main form or
-any object. `Kaleidoscope` and `Planets` work too. Copies, `fold_mode`, paths, `turn`,
+any object. So do `Kaleidoscope`, `Planets`, `Rangoli`, `3D kolam`, `Snow crystal`,
+`Fireworks`, `Tree`, `Galaxy`, `Clockwork`, `City`, `Castle`, `Butterflies`, `Coral reef`,
+`Jellyfish` and `Crystal cave`. Copies, `fold_mode`, paths, `turn`,
 `enters` and `leaves` move all of it; it counts as one object. With settings,
 `"guest": { "world": "Flower", ... }`:
 
@@ -83,10 +85,12 @@ any object. `Kaleidoscope` and `Planets` work too. Copies, `fold_mode`, paths, `
 | `colours` | Any, One, Two or Many |
 | `closes` | Flower: close again at the end |
 | `mirrors` | Kaleidoscope: Any, Round or Ball |
-| `pieces` | Kaleidoscope: only these inside, such as `["Hearts", "Rings"]`. Up to seven are all used; `--names` lists the 18 |
+| `pieces` | Kaleidoscope: only these inside, such as `["Hearts", "Rings"]`. Up to seven are all used; `--names` lists the 18, `[]` takes none if there are words or things |
+| `words` | Kaleidoscope: words that fall too, such as `"Giri, 2027"` |
+| `things` | Kaleidoscope: shapes that fall too, such as `["Gear", { "shape": { "type": "Skull" }, "colors": ["#ffffff", "#ffcc00", "#ff0000"] }]` |
 | `trails` | Planets: None, Tails, Spirograph or Strings |
 | `start`, `speed` | Second at which its own animation begins, and how fast it runs |
-| `again` | Start anew when it is over. Usual for all but flowers, which open once in about 9 seconds |
+| `again` | Start anew when it is over. Usual for worlds that go on for ever. A flower opens once in about 9 seconds; Rangoli, 3D kolam, Snow crystal, Tree, City, Castle and Crystal cave grow once in about 20, so give the scene that long or raise `speed` |
 
 It looks up along Z. Growing on something, give it `"turn": [0, 90, 0]` to look outwards, or
 `"stand": true`. A garden: a few objects with `"parent": null`, different `position`, and

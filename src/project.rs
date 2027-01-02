@@ -46,6 +46,7 @@ label_enum!(ShapeKind {
     Dodecahedron = "Dodecahedron",
     Cone = "Cone",
     Prism = "Hex Prism",
+    Crystal = "Crystal",
     Pyramid = "Pyramid",
     Capsule = "Capsule",
     RoundedCube = "Rounded Cube",
@@ -273,6 +274,7 @@ label_enum!(
         Falling = "Falling Pieces",
         Orbits = "Orbits",
         Writing = "Writing",
+        Scenery = "Scenery",
     }
 );
 
@@ -829,6 +831,8 @@ pub struct Chance {
     pub share: i32,
     pub shares: i32,
     pub part: OrbitPart,
+    /// What the Scenery structure shows; `share` is the layer of it.
+    pub world: crate::worlds::World,
     /// Size of the pieces or planets, or width of the trails.
     pub size: f32,
     /// Length of the trails in degrees of morph.
@@ -838,7 +842,7 @@ pub struct Chance {
 }
 impl Default for Chance {
     fn default() -> Self {
-        Self { seed: 1, share: 0, shares: 1, part: OrbitPart::Planets, size: 1.0, trail: 60.0, fades: true }
+        Self { seed: 1, share: 0, shares: 1, part: OrbitPart::Planets, world: Default::default(), size: 1.0, trail: 60.0, fades: true }
     }
 }
 
@@ -1938,9 +1942,9 @@ impl Project {
         // Imported meshes are stored relative to the project when possible. From
         // here on they are found from any folder.
         let dir = folder_of(path);
-        for s in p.shapes_mut() {
-            if !s.mesh_path.is_empty() && Path::new(&s.mesh_path).is_relative() {
-                s.mesh_path = dir.join(&s.mesh_path).to_string_lossy().into_owned();
+        for file in p.models_mut() {
+            if !file.is_empty() && Path::new(&*file).is_relative() {
+                *file = dir.join(&*file).to_string_lossy().into_owned();
             }
         }
         p.find_song(&dir);
@@ -1973,6 +1977,14 @@ impl Project {
 
     pub fn shapes_mut(&mut self) -> impl Iterator<Item = &mut Shape> {
         std::iter::once(&mut self.shape).chain(self.objects.iter_mut().map(|o| &mut o.shape))
+    }
+
+    /// The files of imported models, also of those inside a kaleidoscope.
+    pub(crate) fn models_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        self.shapes_mut().flat_map(|s| {
+            let inside = s.guest.iter_mut().flat_map(|g| &mut g.order.things).map(|t| &mut t.shape.mesh_path);
+            std::iter::once(&mut s.mesh_path).chain(inside)
+        })
     }
 
     pub fn is_visible(&self, object: usize) -> bool {
@@ -2539,7 +2551,7 @@ impl Project {
     pub fn echoes(&self, object: usize) -> Vec<usize> {
         let form = |n: usize| {
             let s = self.shape_of(n);
-            (s.kind, s.structure, s.fold_mode, &s.mesh_path, s.guest.map(|g| (g.order, g.code)))
+            (s.kind, s.structure, s.fold_mode, &s.mesh_path, s.guest.as_ref().map(|g| (&g.order, g.code)))
         };
         let next = |on: usize| (1..=self.objects.len()).find(|n| self.parent_of(*n) == Some(on) && form(*n) == form(on));
         std::iter::successors(next(object), |n| next(*n)).collect()
@@ -2623,7 +2635,7 @@ impl Project {
                 *file = full.strip_prefix(&folder).unwrap_or(&full).to_string_lossy().into_owned();
             }
         };
-        copy.shapes_mut().for_each(|s| shorter(&mut s.mesh_path));
+        copy.models_mut().for_each(&shorter);
         shorter(&mut copy.view.audio_file);
         crate::store::write(path, copy.to_json().as_bytes())
     }

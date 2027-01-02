@@ -8,7 +8,7 @@ Everything the program does, tab by tab. New here? Start with the
 | Tab | What you pick, by picture |
 | --- | --- |
 | Scenes | 37 finished animations, and *Surprise me* for a random one |
-| Random | A new flower, kaleidoscope or planetarium at every press, already animated, as a new scene or as one object in yours |
+| Random | A new flower, kaleidoscope, castle, galaxy or other world at every press, already animated, as a new scene or as one object in yours |
 | Objects | Forms that grow on other forms, or stand beside them, each with its own iterations |
 | Shape | 39 solids, from cubes and gems to a petal, a skull, a mushroom, a turret, a Mandelbulb and a gyroid, or your own OBJ or STL file |
 | Text | Words, names and numbers as solid letters in any font of your computer and any script, letter by letter, in a ring, or written with hundreds of small things |
@@ -200,6 +200,11 @@ settle and make a new pattern, always the same way for the same project. Open *P
 inside* to choose what may fall: only hearts and rings, say. All 18 kinds are ticked at the
 start; a right-click takes one alone.
 
+Your own things can fall with them. Type words or names under *Your words inside*, with
+commas between them, and press *+ From this scene* to put copies of your objects inside.
+A copy keeps the form and the colours, not the pattern or the moves, and does not follow
+later changes. Untick all pieces and only your own things fall.
+
 ![Random planetariums](planets.jpg)
 
 **Planets** have one to three suns, moons and rings, and travel on random ellipses at
@@ -208,10 +213,34 @@ so they circle the sun in all directions. They can leave tails, draw their whole
 paths until the moons have made a spirograph, or stretch threads between two neighbours.
 360° of *Morph* brings everything back to its start.
 
+![More random worlds](more-worlds.jpg)
+
+Thirteen more worlds are made the same way:
+
+| World | What happens |
+| --- | --- |
+| Rangoli | Coloured powder, petals, loops and beads rise in steps, ring after ring, round a lotus. At the end the lamps are lit |
+| 3D kolam | One thick line loops through space. Then others like it weave over and under it, until the whole is as even on all sides as a cube or a football |
+| Snow crystal | Six arms grow one after the other |
+| Fireworks | Rockets burst into balls, rings, palms, willows, hearts and stars |
+| Tree | It sprouts, blossoms, stands green, turns gold, loses its leaves and sleeps under snow |
+| Galaxy | Thousands of stars circle and crowd together into spiral arms |
+| Clockwork | Wheels whose teeth really mesh, and a pendulum |
+| City | Towers rise floor by floor, windows light up and cars begin to drive |
+| Castle | Stone falls on stone until walls, towers, roofs and flags stand |
+| Butterflies | They beat patterned wings on ways of their own |
+| Coral reef | Corals and weeds sway, fish go round them, bubbles rise |
+| Jellyfish | Bells close and open, and their threads follow |
+| Crystal cave | Crystals grow on all sides of a hollow in the rock |
+
+Fireworks, Galaxy, Clockwork, Butterflies, Coral reef and Jellyfish repeat for ever. The
+others grow once, in about 20 seconds, and then stay. Each world is a few objects, one for
+every kind of piece, which share one clock (*Morph*): change that on all of them together.
+
 ### One of them in your own scene
 
-Choose *Into this scene* at the top of the Random tab, or press *Flower*, *Kaleidoscope* or
-*Planets* under *Add object*. It joins the scene as **one object**: a garden of many
+Choose *Into this scene* at the top of the Random tab, or press *Add a flower, castle,
+galaxy…* under *Add object*. It joins the scene as **one object**: a garden of many
 flowers, or a name between two kaleidoscopes. The **+** of an object grows one on it, such
 as a flower on every branch of a tree.
 
@@ -219,6 +248,8 @@ Whatever you can do with an object works on all of it: place, size and turn, pat
 symmetry, paths, and how it comes and goes in each move. Six copies in a ring are six
 flowers, and still one line in the list. The Shape tab chooses another one, its colours,
 when its own animation begins, how fast that runs, and whether it starts again at the end.
+A castle begins as a bare hill and needs some 20 seconds: make the move long enough, or
+raise its speed.
 
 The light, the material and the backdrop are those of your scene, so it can look a little
 different than alone. Its petals or pieces cannot be changed one by one; for that, make it
@@ -309,5 +340,5 @@ double-click in Windows, for your account only; the same button takes it back.
 A scene draws at most 400,000 copies or 12 million triangles. Past that, depth or
 copies are reduced and the view says so. Large objects are trimmed first, losing
 their smallest copies. A scene holds up to 12 objects; a whole flower,
-kaleidoscope or planetarium counts as one. Curved shapes get fewer facets when there
+kaleidoscope or other random world counts as one. Curved shapes get fewer facets when there
 are thousands of copies.

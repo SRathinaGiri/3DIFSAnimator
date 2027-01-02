@@ -32,6 +32,22 @@ fn passing(p: &Passage, words: [&str; 7]) -> String {
     if all.len() > 1 { format!("{} +{}", all[0], all.len() - 1) } else { all[0].into() }
 }
 
+/// A button for every random world. Returns the one that was pressed.
+fn worlds(ui: &mut Ui) -> Option<World> {
+    let mut chosen = None;
+    Grid::new("worlds").num_columns(3).spacing(vec2(4.0, 3.0)).show(ui, |ui| {
+        for row in World::ALL.chunks(3) {
+            for (world, name) in row {
+                if ui.add(Button::new(*name).min_size(vec2(100.0, 0.0))).on_hover_text(world.words().2).clicked() {
+                    chosen = Some(*world);
+                }
+            }
+            ui.end_row();
+        }
+    });
+    chosen
+}
+
 impl App {
     /// Counted as people see them, from 1.
     fn object_number(&self, n: usize) -> usize {
@@ -40,8 +56,8 @@ impl App {
 
     pub(super) fn object_name(&self, n: usize) -> String {
         let s = self.project.shape_of(n);
-        if let Some(g) = s.guest {
-            let name = World::ALL.iter().find(|w| w.0 == g.order.world).map_or("", |w| w.1);
+        if let Some(g) = &s.guest {
+            let name = g.order.world.label();
             return format!("{} {name}", self.object_number(n));
         }
         if s.kind == ShapeKind::Text || s.structure == StructureKind::Writing {
@@ -317,11 +333,11 @@ impl App {
                 let n = self.project.add_object(Object { parent: None, size: 1.0, position: [6.0 * alone as f32, 0.0, 0.0], ..Object::default() });
                 self.choose_new(n);
             }
-            ui.horizontal(|ui| {
-                for (world, name) in World::ALL {
-                    if ui.add(Button::new(name).min_size(vec2(0.0, 24.0))).on_hover_text("Stand a new one next to the others, as one object with its own animation. The Shape tab changes it, and the Random tab shows more to choose from.").clicked() {
-                        self.add_guest(None, fresh(world));
-                    }
+            let world = ui.add_sized(vec2(full.x, 24.0), Button::new("Add a flower, castle, galaxy…"));
+            let world = world.on_hover_text("Stand a new one next to the others, as one object with its own animation. The Shape tab changes it, and the Random tab shows more to choose from.");
+            Popup::menu(&world).show(|ui| {
+                if let Some(world) = worlds(ui) {
+                    self.add_guest(None, fresh(world));
                 }
             });
         });
@@ -474,12 +490,11 @@ impl App {
                     }
                     ui.end_row();
                 }
-                for (world, name) in World::ALL {
-                    if ui.add(Button::new(name).min_size(vec2(100.0, 0.0))).clicked() {
-                        wish = Some(Wish::Guest(n, world));
-                    }
-                }
             });
+            note(ui, "or something random");
+            if let Some(world) = worlds(ui) {
+                wish = Some(Wish::Guest(n, world));
+            }
         });
 
         if on {

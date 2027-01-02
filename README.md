@@ -57,7 +57,7 @@ Made a mistake? Ctrl+Z takes back every step. Tabs, effects and keys are all exp
 - **Fractals and famous equations**: Sierpinski, Menger, trees, Julia sets, sphere packings, Hopf rings, the Lorenz butterfly
 - **Objects on objects**: a shell on every pearl of a shell, level after level, in a family tree
 - **Words, names and numbers** in any font of your computer
-- **Random** flowers, kaleidoscopes and planetariums, new at every press
+- **Random** flowers, kaleidoscopes (with your own words inside), planetariums, rangoli, 3D kolams, snow crystals, fireworks, trees, galaxies, clockworks, cities, castles, butterflies, coral reefs, jellyfish and crystal caves, new at every press
 - **Symmetry** with up to 120 mirrored copies, and **warps** that twist, bend, swirl and ripple
 
 ### 🎬 Animate
@@ -114,6 +114,8 @@ For a greeting of your own, open the scene *New Year 2027* and change the words.
 | --- | --- |
 | ![Random kaleidoscopes](docs/kaleidoscopes.jpg) | ![Random planetariums](docs/planets.jpg) |
 
+![More random worlds](docs/more-worlds.jpg)
+
 ## Say it in English
 
 No clicking at all: tell [Claude Code](https://claude.com/claude-code) what you want to see. Add
@@ -169,7 +171,8 @@ ifs-render --list
 ifs-render --scene "Menger Sponge" -o sponge.stl
 ifs-render my-project.ifs --size 1920x1080 -o film.mp4
 ifs-render --flower new --colours two --loop -o flower.mp4 -o flower.ifs
-ifs-render --kaleidoscope new --mirrors ball -o kaleidoscope.mp4
+ifs-render --kaleidoscope new --mirrors ball --words "Happy, 2027" -o kaleidoscope.mp4
+ifs-render --castle new -o castle.mp4
 ifs-render --planets new --trails spirograph -o planets.mp4
 ```
 
@@ -205,7 +208,7 @@ ifs-render --recipe recipes/ice-castle.json -o castle.mp4 -o castle.ifs
 | `src/render/` | GPU renderer and shaders |
 | `src/export.rs`, `src/mesh_export.rs` | Video, image and model files |
 | `src/recipe.rs`, `recipes/` | Recipes and their checks |
-| `src/flower.rs`, `src/worlds.rs` | Random flowers, kaleidoscopes and planetariums |
+| `src/flower.rs`, `src/worlds.rs`, `src/scenery.rs` | Random flowers; kaleidoscopes and planetariums; the other worlds |
 | `src/path.rs`, `src/music.rs` | Drawn paths, and hearing songs |
 | `src/bvh.rs`, `src/render/rays.wgsl` | Rays of light for mirrors, glass and shadows |
 | `src/glow.rs` | The light that glowing trails give |

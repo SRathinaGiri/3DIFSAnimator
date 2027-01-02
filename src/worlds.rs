@@ -3,6 +3,7 @@
 use crate::flower::{self, Colours, Tint};
 use crate::motion::{Dice, mix};
 use crate::presets;
+use crate::scenery;
 use crate::project::*;
 use serde::{Deserialize, Serialize};
 
@@ -55,18 +56,10 @@ impl Pieces {
         self.0 >> piece & 1 == 1
     }
 
-    /// Put one in or take it out. The last one stays.
+    /// Put one in or take it out.
     pub fn set(&mut self, piece: usize, on: bool) {
         let new = if on { self.0 | 1 << piece } else { self.0 & !(1 << piece) };
-        if new != 0 {
-            self.0 = new;
-        }
-    }
-
-    /// A number that differs for every choice.
-    #[cfg(feature = "editor")]
-    pub(crate) fn bits(self) -> u64 {
-        self.0.into()
+        self.0 = new;
     }
 
     pub fn only(piece: usize) -> Self {
@@ -84,7 +77,7 @@ impl Pieces {
             let found = Self::ALL.iter().position(|n| n.eq_ignore_ascii_case(name.trim()));
             all |= 1 << found.ok_or_else(|| format!("there is no piece \"{}\"; choose from {}", name.trim(), Self::ALL.join(", ")))?;
         }
-        if all == 0 { Err("a kaleidoscope needs at least one kind of piece".into()) } else { Ok(Self(all)) }
+        Ok(Self(all))
     }
 }
 impl Serialize for Pieces {
@@ -106,13 +99,97 @@ pub enum World {
     Flower,
     Kaleidoscope,
     Planets,
+    Rangoli,
+    #[serde(rename = "Snow crystal")]
+    Snow,
+    Fireworks,
+    Tree,
+    Galaxy,
+    Clockwork,
+    City,
+    Castle,
+    Butterflies,
+    #[serde(rename = "Coral reef")]
+    Reef,
+    Jellyfish,
+    #[serde(rename = "Crystal cave")]
+    Cave,
+    #[serde(rename = "3D kolam")]
+    Kolam,
 }
 impl World {
-    pub const ALL: [(World, &'static str); 3] = [(World::Flower, "Flower"), (World::Kaleidoscope, "Kaleidoscope"), (World::Planets, "Planets")];
+    pub const ALL: [(World, &'static str); 16] = [
+        (World::Flower, "Flower"),
+        (World::Kaleidoscope, "Kaleidoscope"),
+        (World::Planets, "Planets"),
+        (World::Rangoli, "Rangoli"),
+        (World::Snow, "Snow crystal"),
+        (World::Fireworks, "Fireworks"),
+        (World::Tree, "Tree"),
+        (World::Galaxy, "Galaxy"),
+        (World::Clockwork, "Clockwork"),
+        (World::City, "City"),
+        (World::Castle, "Castle"),
+        (World::Butterflies, "Butterflies"),
+        (World::Reef, "Coral reef"),
+        (World::Jellyfish, "Jellyfish"),
+        (World::Cave, "Crystal cave"),
+        (World::Kolam, "3D kolam"),
+    ];
+
+    pub fn label(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+
+    /// As the command line says it: `--snow-crystal`.
+    pub fn flag(self) -> String {
+        format!("--{}", self.label().to_lowercase().replace(' ', "-"))
+    }
+
+    /// Whether it grows once, rather than go on for ever.
+    pub fn ends(self) -> bool {
+        matches!(self, World::Flower | World::Rangoli | World::Snow | World::Tree | World::City | World::Castle | World::Cave | World::Kolam)
+    }
+
+    /// What a button says that makes one, what it is called, and what happens.
+    pub fn words(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            World::Flower => ("Bloom a new flower", "flower", "A bud that opens, with petals, colours and a heart of its own."),
+            World::Kaleidoscope => ("Shake up a new kaleidoscope", "kaleidoscope", "Beads, strings, bands and Mobius strips fall between mirrors. With every turn they land in a new pattern."),
+            World::Planets => ("Make new planets", "planetarium", "Suns, planets and moons, each on an orbit of its own."),
+            World::Rangoli => ("Draw a new rangoli", "rangoli", "Lines, petals and dots of coloured powder, ring after ring from the centre. At the end the lamps are lit."),
+            World::Snow => ("Grow a new snow crystal", "snow crystal", "Six arms grow one after the other, every time with other twigs and plates."),
+            World::Fireworks => ("Light new fireworks", "firework show", "Balls, rings, palms, willows, hearts and stars. Repeats without a jump."),
+            World::Tree => ("Plant a new tree", "tree", "It sprouts, blossoms, stands green, turns gold, loses its leaves and sleeps under snow."),
+            World::Galaxy => ("Spin a new galaxy", "galaxy", "Thousands of stars on ways of their own, which crowd together into spiral arms. Repeats without a jump."),
+            World::Clockwork => ("Build a new clockwork", "clockwork", "Wheels whose teeth really mesh: small ones turn faster. Repeats without a jump."),
+            World::City => ("Build a new city", "city", "Towers rise floor by floor from the centre outwards, windows light up and cars begin to drive."),
+            World::Castle => ("Build a new castle", "castle", "Stone falls on stone until walls, towers and roofs stand on their hill."),
+            World::Butterflies => ("Let new butterflies out", "swarm of butterflies", "Each has wings with a pattern of its own and a way of its own through the air. Repeats without a jump."),
+            World::Reef => ("Grow a new reef", "reef", "Corals, weeds and anemones sway, fish go round them and bubbles rise. Repeats without a jump."),
+            World::Jellyfish => ("Let new jellyfish swim", "swarm of jellyfish", "Their bells close and open, and the threads follow. Repeats without a jump."),
+            World::Cave => ("Open a new cave", "cave", "Crystals grow on all sides of a hollow in the rock."),
+            World::Kolam => ("Draw a new 3D kolam", "3D kolam", "One thick line loops through space. Then others like it weave through it from all sides, as even as a cube or a football."),
+        }
+    }
+}
+
+/// A copy of an object that tumbles in a kaleidoscope.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Thing {
+    pub name: String,
+    pub shape: Shape,
+    pub colors: [Rgb; 3],
+}
+impl Default for Thing {
+    fn default() -> Self {
+        Self { name: String::new(), shape: Shape::default(), colors: [[70, 120, 220], [240, 240, 250], [250, 170, 60]] }
+    }
 }
 
 /// Everything that is decided before chance does the rest.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Order {
     pub world: World,
@@ -121,15 +198,35 @@ pub struct Order {
     pub closes: bool,
     pub mirrors: Mirrors,
     pub pieces: Pieces,
+    /// For kaleidoscopes: words that tumble inside, with commas between them.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub words: String,
+    /// For kaleidoscopes: objects that do.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub things: Vec<Thing>,
     pub trails: Trails,
 }
 impl Order {
+    /// As many words and things fit into a kaleidoscope.
+    pub const OWN: usize = 8;
+
+    /// The words for a kaleidoscope, one by one.
+    pub fn spoken(&self) -> Vec<&str> {
+        self.words.split(',').map(str::trim).filter(|w| !w.is_empty()).take(Self::OWN).collect()
+    }
+
+    /// Words and things in a kaleidoscope.
+    pub fn own(&self) -> usize {
+        (self.spoken().len() + self.things.len()).min(Self::OWN)
+    }
+
     /// The same seed and order always give the same project.
     pub fn make(&self, seed: u64, picture: Option<(u32, u32)>) -> Project {
         match self.world {
             World::Flower => flower::grow_for(seed, flower::Wish { colours: self.colours, closes: self.closes }, picture),
-            World::Kaleidoscope => kaleidoscope(seed, self.colours, self.mirrors, self.pieces, picture),
+            World::Kaleidoscope => kaleidoscope(seed, self, picture),
             World::Planets => planetarium(seed, self.colours, self.trails, picture),
+            world => scenery::scene(world, seed, self.colours, picture),
         }
     }
 
@@ -141,8 +238,17 @@ impl Order {
         }
         let p = self.make(seed, None);
         let last = crate::timeline::total_frames(&p) - 1;
-        // A finished spirograph from above; a kaleidoscope before it turns.
-        let share = if self.world == World::Kaleidoscope { 0 } else if self.trails == Trails::Spirograph || self.trails == Trails::Strings { last * 7 / 10 } else { last / 3 };
+        let round = (p.keyframes.items[0].duration * p.animation.fps) as u32;
+        let share = match self.world {
+            World::Kaleidoscope => 0,
+            // A finished spirograph from above.
+            World::Planets if matches!(self.trails, Trails::Spirograph | Trails::Strings) => last * 7 / 10,
+            World::Planets | World::Fireworks => last * 9 / 25,
+            // Green, before the leaves turn.
+            World::Tree => round * 14 / 25,
+            world if world.ends() => last,
+            _ => round / 8,
+        };
         (p, share)
     }
 }
@@ -151,7 +257,7 @@ impl Order {
 pub(crate) const REACH: f32 = 5.0;
 
 /// The colours of one world, `n` of them.
-fn paints(d: &mut Dice, colours: Colours, n: usize) -> Vec<Tint> {
+pub(crate) fn paints(d: &mut Dice, colours: Colours, n: usize) -> Vec<Tint> {
     let decided = d.pick(&[Colours::One, Colours::Two, Colours::Many, Colours::Many, Colours::Many]);
     let plan = if colours == Colours::Any { decided } else { colours };
     let first = Tint { h: d.range(0.0, 360.0), s: d.range(0.65, 1.0), v: d.range(0.85, 1.0) };
@@ -173,12 +279,12 @@ fn still() -> Transform {
     Transform { iterations: 1.0, ..Transform::default() }
 }
 
-fn alone(shape: Shape, colors: [Rgb; 3]) -> Object {
+pub(crate) fn alone(shape: Shape, colors: [Rgb; 3]) -> Object {
     Object { parent: None, size: 1.0, position: [0.0; 3], turn: [0.0; 3], own_colors: true, colors, shape, transform: still(), ..Object::default() }
 }
 
 /// Make the first object the main form and add the rest.
-fn stage(mut parts: Vec<Object>) -> Project {
+pub(crate) fn stage(mut parts: Vec<Object>) -> Project {
     let mut p = Project::default();
     let main = parts.remove(0);
     presets::apply_material(&mut p.material, presets::MATERIALS.iter().find(|m| m.name == "Porcelain").expect("listed"));
@@ -195,14 +301,14 @@ fn stage(mut parts: Vec<Object>) -> Project {
 }
 
 /// Distance from which a ball of radius `reach` just fills the picture.
-fn distance(p: &Project, reach: f32) -> f32 {
+pub(crate) fn distance(p: &Project, reach: f32) -> f32 {
     let half = (p.camera.fov.to_radians() * 0.5).tan();
     let aspect = (p.view.render_width / p.view.render_height).min(1.0);
     reach / (half * aspect).atan().sin()
 }
 
 /// Let the clock of every object run on during a move.
-fn run(p: &mut Project, duration: f32, morph: f32, camera_motion: CameraMotion) {
+pub(crate) fn run(p: &mut Project, duration: f32, morph: f32, camera_motion: CameraMotion) {
     let step = Transform { morph, ..Transform::default() };
     // Steps of scale and spread multiply, so the default changes nothing.
     let config = KeyframeConfig { transform: step, objects: vec![step; p.objects.len()], camera_motion };
@@ -210,7 +316,8 @@ fn run(p: &mut Project, duration: f32, morph: f32, camera_motion: CameraMotion) 
 }
 
 /// Small pieces that fall between mirrors, turn after turn.
-pub fn kaleidoscope(seed: u64, colours: Colours, mirrors: Mirrors, pieces: Pieces, picture: Option<(u32, u32)>) -> Project {
+pub fn kaleidoscope(seed: u64, order: &Order, picture: Option<(u32, u32)>) -> Project {
+    let &Order { colours, mirrors, pieces, .. } = order;
     let d = &mut Dice(mix(seed ^ 0xCA1E_1D05));
     let round = match mirrors {
         Mirrors::Any => d.chance(0.6),
@@ -245,6 +352,25 @@ pub fn kaleidoscope(seed: u64, colours: Colours, mirrors: Mirrors, pieces: Piece
         s(ShapeKind::Frame, 0.8, 0.8, 0.8, 100.0),
     ];
     let families = [&bands[..], &strings[..], &stones[..]];
+    // What someone brought along: as large as the other pieces.
+    let fitted = |mut s: Shape| {
+        let widest = crate::ifs::half_size(&s).max_element().max(1e-3);
+        [&mut s.size_x, &mut s.size_y, &mut s.size_z].into_iter().for_each(|v| *v *= REACH / widest);
+        s
+    };
+    let words = order.spoken().into_iter().map(|w| {
+        let text = Lettering { says: w.into(), cut: LetterCut::Whole, thick: 0.4, ..Lettering::default() };
+        (fitted(Shape { kind: ShapeKind::Text, text, faces: 300.0, ..Shape::default() }), None)
+    });
+    let things = order.things.iter().map(|t| {
+        // Only the form itself: how it repeats and moves is up to the mirrors.
+        let s = &t.shape;
+        let text = Lettering { cut: LetterCut::Whole, ..s.text.clone() };
+        let only = Shape { kind: s.kind, mesh_path: s.mesh_path.clone(), size_x: s.size_x, size_y: s.size_y, size_z: s.size_z, vertices: s.vertices, faces: s.faces, smooth: s.smooth, julia_c: s.julia_c, petal: s.petal, text, shine: s.shine, surface: s.surface, ..Shape::default() };
+        (fitted(only), Some(t.colors))
+    });
+    let own: Vec<(Shape, Option<[Rgb; 3]>)> = words.chain(things).take(Order::OWN).collect();
+    let pieces = if pieces.0 == 0 && own.is_empty() { Pieces::default() } else { pieces };
     // Those of each family that were chosen.
     let mut number = 0..Pieces::ALL.len();
     let chosen = families.map(|f| (0..f.len()).zip(&mut number).filter(|(_, n)| pieces.has(*n)).map(|(k, _)| k).collect::<Vec<usize>>());
@@ -263,24 +389,30 @@ pub fn kaleidoscope(seed: u64, colours: Colours, mirrors: Mirrors, pieces: Piece
         kinds = (0..3).flat_map(|f| chosen[f].iter().map(move |k| (f, *k))).collect();
     }
     kinds.sort_by_key(|k| mix(seed ^ (k.0 * 100 + k.1) as u64));
+    kinds.truncate(MAX_OBJECTS + 1 - own.len());
     let depth = match fold_mode {
         FoldMode::Symmetry => d.count(3, 6),
         FoldMode::Octant => d.count(4, 7),
         _ => d.count(2, 4),
     };
-    let paint = paints(d, colours, kinds.len());
-    let (chance, shares) = ((d.next() >> 32) as u32, kinds.len() as i32);
-    let parts = kinds.iter().enumerate().map(|(i, (family, k))| {
-        let mut shape = families[*family][*k].clone();
-        // Thin things may be larger.
-        let light = if *family == 2 { 1.0 } else { 1.35 };
+    let count = kinds.len() + own.len();
+    let paint = paints(d, colours, count);
+    let (chance, shares) = ((d.next() >> 32) as u32, count as i32);
+    // Thin things may be larger, and words are to be read.
+    let usual = kinds.iter().map(|(family, k)| (families[*family][*k].clone(), None, if *family == 2 { 1.0 } else { 1.35 }));
+    let brought = own.into_iter().map(|(s, colors)| {
+        let light = if s.kind == ShapeKind::Text { 1.6 } else { 1.2 };
+        (s, colors, light)
+    });
+    let parts = usual.chain(brought).enumerate().map(|(i, (mut shape, colors, light))| {
         shape.structure = StructureKind::Falling;
         shape.structure_depth = depth;
         (shape.fold_mode, shape.fold_count) = (fold_mode, fold_count);
         shape.chance = Chance { seed: chance, share: i as i32, shares, size: d.range(0.95, 1.4) * light, ..Chance::default() };
         let c = paint[i];
         shape.petal.marking_color = c.shade(0.6).rgb();
-        alone(shape, [c.shade(-0.2).rgb(), c.rgb(), Tint { h: c.h + d.range(-25.0, 25.0), ..c }.shade(0.3).rgb()])
+        let usual = [c.shade(-0.2).rgb(), c.rgb(), Tint { h: c.h + d.range(-25.0, 25.0), ..c }.shade(0.3).rgb()];
+        alone(shape, colors.unwrap_or(usual))
     });
     let mut p = stage(parts.collect());
     let m = &mut p.material;
@@ -412,8 +544,9 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for i in 0..24u64 {
             let (colours, mirrors) = (Colours::ALL[i as usize % 4].0, Mirrors::ALL[i as usize % 3].0);
-            let p = kaleidoscope(i, colours, mirrors, Pieces::default(), None);
-            assert_eq!(p, kaleidoscope(i, colours, mirrors, Pieces::default(), None));
+            let order = Order { colours, mirrors, ..Order::default() };
+            let p = kaleidoscope(i, &order, None);
+            assert_eq!(p, kaleidoscope(i, &order, None));
             assert!(seen.insert(p.to_json()));
             check(&p, &format!("kaleidoscope {i}"));
         }
@@ -422,7 +555,7 @@ mod tests {
     #[test]
     fn only_chosen_pieces_fall_in_a_kaleidoscope() {
         let kinds = |p: &Project| (0..=p.objects.len()).map(|n| p.shape_of(n).kind.label()).collect::<std::collections::HashSet<_>>();
-        let of = |seed: u64, names: &[&str]| kaleidoscope(seed, Colours::Any, Mirrors::Any, Pieces::named(names.iter().copied()).unwrap(), None);
+        let of = |seed: u64, names: &[&str]| kaleidoscope(seed, &Order { pieces: Pieces::named(names.iter().copied()).unwrap(), ..Order::default() }, None);
         for seed in 0..12 {
             assert_eq!(kinds(&of(seed, &["hearts", "Flat stars"])), ["Heart", "Star"].into());
             for i in 0..Pieces::ALL.len() {
@@ -434,16 +567,37 @@ mod tests {
                 // All but one, where chance still chooses.
                 let mut rest = Pieces::default();
                 rest.set(i, false);
-                let q = kaleidoscope(seed, Colours::Any, Mirrors::Any, rest, None);
+                let q = kaleidoscope(seed, &Order { pieces: rest, ..Order::default() }, None);
                 // Both ribbons are petals.
                 assert!([2, 6].contains(&i) || !kinds(&q).contains(p.shape.kind.label()), "{}", Pieces::ALL[i]);
                 assert!((1..8).contains(&(q.objects.len() + 1)));
             }
         }
-        assert!(Pieces::named(["teapots"]).is_err() && Pieces::named([]).is_err());
-        let mut last = Pieces::only(3);
-        last.set(3, false);
-        assert!(last.has(3));
+        assert!(Pieces::named(["teapots"]).is_err());
+        // Nothing at all would be an empty tube.
+        assert!(!of(1, &[]).objects.is_empty());
+    }
+
+    #[test]
+    fn words_and_objects_fall_in_a_kaleidoscope() {
+        let red = [[200, 0, 0]; 3];
+        let gear = Thing { name: "1 Gear".into(), shape: Shape { kind: ShapeKind::Gear, structure: StructureKind::Menger, size_x: 40.0, guest: Some(Default::default()), ..Shape::default() }, colors: red };
+        let mut order = Order { words: " Giri, ,2027 ".into(), things: vec![gear.clone()], pieces: Pieces::named([]).unwrap(), ..Order::default() };
+        let p = kaleidoscope(4, &order, None);
+        check(&p, "own pieces");
+        let shapes: Vec<&Shape> = (0..=p.objects.len()).map(|n| p.shape_of(n)).collect();
+        assert_eq!(shapes.iter().map(|s| s.kind).collect::<Vec<_>>(), [ShapeKind::Text, ShapeKind::Text, ShapeKind::Gear]);
+        assert_eq!((&*shapes[0].text.says, &*shapes[1].text.says), ("Giri", "2027"));
+        assert!(shapes.iter().all(|s| s.structure == StructureKind::Falling && s.guest.is_none() && (crate::ifs::half_size(s).max_element() - REACH).abs() < 0.01));
+        assert_eq!(p.objects[1].colors, red);
+        // Together with all others there is still room.
+        order.pieces = Pieces::default();
+        order.things = vec![gear; 20];
+        let p = kaleidoscope(4, &order, None);
+        check(&p, "many of them");
+        assert!(p.objects.len() > 8);
+        let text = serde_json::to_string(&order).unwrap();
+        assert_eq!(serde_json::from_str::<Order>(&text).unwrap(), order);
     }
 
     #[test]

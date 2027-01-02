@@ -26,7 +26,7 @@ pub fn key(p: &Project, o: &Options) -> String {
     let mut p = p.clone();
     p.animation.current_frame = 0.0;
     let dances = p.dances();
-    let mut files: Vec<String> = p.shapes_mut().map(|s| s.mesh_path.clone()).collect();
+    let mut files: Vec<String> = p.models_mut().map(|f| f.clone()).collect();
     let v = &mut p.view;
     let song = std::mem::take(&mut v.audio_file);
     files.push(if dances { song } else { String::new() });

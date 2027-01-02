@@ -124,7 +124,7 @@ fn worlds() {
     for n in 0..across * down {
         let seed = one.unwrap_or(from + n as u64);
         let size = Some((w as u32, h as u32));
-        let p = if planets { planetarium(seed, colours, Trails::ALL[kind].0, size) } else { kaleidoscope(seed, colours, Mirrors::ALL[kind].0, size) };
+        let p = if planets { planetarium(seed, colours, Trails::ALL[kind].0, size) } else { kaleidoscope(seed, &Order { colours, mirrors: Mirrors::ALL[kind].0, ..Order::default() }, size) };
         let last = timeline::total_frames(&p) - 1;
         let frame = if one.is_some() { last * n as u32 / (across * down - 1) as u32 } else if planets { last * 8 / 10 } else { (n as u32 % 4) * 96 + 90 };
         let mut o = export::options(&p);

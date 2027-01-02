@@ -42,11 +42,11 @@ impl Dice {
     pub fn pick<T: Copy>(&mut self, from: &[T]) -> T {
         from[(self.next() % from.len() as u64) as usize]
     }
-    fn direction(&mut self) -> Vec3 {
+    pub fn direction(&mut self) -> Vec3 {
         let (z, a) = (self.range(-1.0, 1.0), self.range(0.0, TAU));
         ((1.0 - z * z).sqrt() * vec3(a.cos(), a.sin(), 0.0)) + Vec3::Z * z
     }
-    fn turn(&mut self) -> Quat {
+    pub fn turn(&mut self) -> Quat {
         Quat::from_axis_angle(self.direction(), self.range(0.0, PI))
     }
 }

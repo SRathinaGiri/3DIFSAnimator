@@ -17,7 +17,7 @@ pub type Cloud = Vec<(Affine3A, f32)>;
 
 pub fn is_equation(kind: StructureKind) -> bool {
     use StructureKind::*;
-    matches!(kind, Julia | Apollonian | Hopf | Lorenz | Aizawa | Thomas | Halvorsen | Field | Falling | Orbits | Writing)
+    matches!(kind, Julia | Apollonian | Hopf | Lorenz | Aizawa | Thomas | Halvorsen | Field | Falling | Orbits | Writing | Scenery)
 }
 
 /// Whether animating `morph` changes this structure.
@@ -28,10 +28,10 @@ pub fn morphs(kind: StructureKind) -> bool {
 /// Whether the copies of this structure move about in a ball, whatever the
 /// proportions of the shape.
 pub fn moves(kind: StructureKind) -> bool {
-    matches!(kind, StructureKind::Falling | StructureKind::Orbits)
+    matches!(kind, StructureKind::Falling | StructureKind::Orbits | StructureKind::Scenery)
 }
 
-type Key = (StructureKind, i32, [u32; 4], Option<([u32; 7], FoldMode, i32)>);
+type Key = (StructureKind, i32, [u32; 4], Option<([u32; 8], FoldMode, i32)>);
 
 /// The copies of an equation structure. Recent results are remembered. The
 /// Writing structure is not made here, as it depends on what the moves say.
@@ -45,7 +45,7 @@ pub fn cloud(shape: &Shape, tr: &Transform, depth: i32, layer: usize) -> Arc<Clo
     let morph = if morphs(kind) { tr.morph } else { 0.0 } + if kind == StructureKind::Julia { tr.twist * layer as f32 } else { 0.0 };
     let key = (kind, depth, [c[0], c[1], c[2], morph].map(f32::to_bits), moves(kind).then(|| {
         let c = &shape.chance;
-        ([c.seed, c.share as u32, c.shares as u32, c.part as u32, c.size.to_bits(), c.trail.to_bits(), c.fades as u32], shape.fold_mode, shape.fold_count)
+        ([c.seed, c.share as u32, c.shares as u32, c.part as u32, c.world as u32, c.size.to_bits(), c.trail.to_bits(), c.fades as u32], shape.fold_mode, shape.fold_count)
     }));
     if let Some(found) = RECENT.lock().unwrap().iter().find(|e| e.0 == key) {
         return found.1.clone();
@@ -57,6 +57,7 @@ pub fn cloud(shape: &Shape, tr: &Transform, depth: i32, layer: usize) -> Arc<Clo
         StructureKind::Hopf => hopf(depth, morph.to_radians()),
         StructureKind::Falling => motion::falling(shape, depth, morph),
         StructureKind::Orbits => motion::orbits(shape, depth, morph),
+        StructureKind::Scenery => crate::scenery::cloud(shape, depth, morph),
         _ => attractor(kind, depth, morph),
     });
     let mut recent = RECENT.lock().unwrap();
@@ -422,6 +423,10 @@ mod tests {
     #[test]
     fn every_equation_fits_its_box() {
         for &kind in StructureKind::ALL.iter().filter(|k| is_equation(**k)) {
+            if kind == StructureKind::Scenery {
+                // Each world has tests of its own.
+                continue;
+            }
             let c = cloud(&shape(kind), &Transform::default(), 8, 0);
             assert!(c.len() > if kind == StructureKind::Orbits { 7 } else { 40 }, "{kind:?} {}", c.len());
             assert!(c.iter().all(|(a, t)| a.is_finite() && a.translation.abs().max_element() < 1.7 && (0.0..=1.0).contains(t)), "{kind:?}");

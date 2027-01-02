@@ -340,7 +340,8 @@ pub fn structure_maps(kind: StructureKind, custom: &[IfsMap]) -> Vec<IfsMap> {
         | StructureKind::Field
         | StructureKind::Falling
         | StructureKind::Orbits
-        | StructureKind::Writing => vec![],
+        | StructureKind::Writing
+        | StructureKind::Scenery => vec![],
     }
 }
 

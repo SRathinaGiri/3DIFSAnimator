@@ -1,4 +1,4 @@
-//! A whole flower, kaleidoscope or planetarium as one object of a scene.
+//! A whole flower, kaleidoscope or other random world as one object of a scene.
 //!
 //! Only its code is kept. For drawing it is unfolded: its parts join the scene
 //! as objects that sit on every copy of their host, which is not drawn itself.
@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 /// What an object shows in place of its own shape.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Guest {
     #[serde(flatten)]
@@ -63,8 +63,9 @@ const BLOOM: f32 = 2.4;
 
 impl Guest {
     pub fn new(order: Order, code: u64) -> Self {
-        // A flower blooms once; the others go on for ever.
-        Self { order, code, start: 0.0, speed: 1.0, again: order.world != World::Flower || order.closes }
+        // A flower blooms once; planets go on for ever.
+        let again = !order.world.ends() || order.closes;
+        Self { order, code, start: 0.0, speed: 1.0, again }
     }
 
     /// The scene it would be by itself. Kept, as it is asked for in every frame.
@@ -72,7 +73,7 @@ impl Guest {
         type Kept = Vec<((Order, u64), Arc<Project>)>;
         static KEPT: Mutex<Kept> = Mutex::new(vec![]);
         const MOST: usize = 64;
-        let key = (self.order, self.code);
+        let key = (self.order.clone(), self.code);
         let lock = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = lock().iter().find(|k| k.0 == key) {
             return found.1.clone();
@@ -107,6 +108,13 @@ impl Guest {
         }
     }
 
+    /// Second of the scene at which it has grown, if it does so once.
+    #[cfg(feature = "editor")]
+    pub(crate) fn done(&self) -> Option<f32> {
+        let of = self.scene();
+        (!self.again && self.speed > 0.0).then(|| self.start + timeline::total_frames(&of) as f32 / of.animation.fps / self.speed)
+    }
+
     /// Show it at its best from the start, for a small picture.
     #[cfg(feature = "editor")]
     pub(crate) fn at_its_best(&mut self) {
@@ -124,7 +132,7 @@ pub struct Unfolded<'a> {
 
 impl<'a> Unfolded<'a> {
     pub fn of(p: &'a Project) -> Self {
-        let hosts: Vec<(usize, Guest)> = (0..=p.objects.len()).filter_map(|n| p.shape_of(n).guest.map(|g| (n, g))).collect();
+        let hosts: Vec<(usize, Guest)> = (0..=p.objects.len()).filter_map(|n| p.shape_of(n).guest.clone().map(|g| (n, g))).collect();
         if hosts.is_empty() {
             return Self { project: Cow::Borrowed(p), guests: vec![] };
         }
@@ -212,7 +220,7 @@ mod tests {
     fn a_guest_looks_as_in_a_scene_of_its_own() {
         for (world, reach) in [(World::Flower, BLOOM), (World::Kaleidoscope, REACH), (World::Planets, REACH)] {
             let p = scene(vec![host(world, 7)]);
-            let own = p.objects[0].shape.guest.unwrap().scene();
+            let own = p.objects[0].shape.guest.as_ref().unwrap().scene();
             for second in [0.0, 1.5, 6.0] {
                 let alone = build(&own, &pose_between(&own, second * own.animation.fps), &vec![100; own.objects.len() + 1]);
                 let here = drawn(&p, second * p.animation.fps);
@@ -265,7 +273,7 @@ mod tests {
 
     #[test]
     fn many_guests_fit_and_keep_their_hosts_apart() {
-        let all = (0..MAX_OBJECTS as u64).map(|i| Object { position: [i as f32 * 5.0, 0.0, 0.0], ..host(World::ALL[i as usize % 3].0, i) }).collect();
+        let all = (0..MAX_OBJECTS as u64).map(|i| Object { position: [i as f32 * 5.0, 0.0, 0.0], ..host(World::ALL[i as usize].0, i) }).collect();
         let p = scene(all);
         assert_eq!(Project::from_json(&p.to_json()).unwrap(), p);
         let u = Unfolded::of(&p);

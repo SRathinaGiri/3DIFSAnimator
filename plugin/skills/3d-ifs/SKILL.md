@@ -1,6 +1,6 @@
 ---
 name: 3d-ifs
-description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, random or blooming flower, kaleidoscope, solar system or planetarium, spirograph, 3D text, letters, numbers, names or greetings such as Happy New Year, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, tiny planet or clockwork, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .ifs or .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
+description: Turn a plain-English idea into a finished 3D fractal scene with IFS Animator - an animation (MP4, GIF), picture, 3D-printable model (STL, OBJ) or an editable project. Use this skill whenever the user wants to make, animate, render or change a 3D fractal, iterated function system, spiral, shell, crystal, fractal tree, Menger sponge, Sierpinski, Julia set, Mandelbulb, strange attractor (Lorenz), sphere packing, random or blooming flower, kaleidoscope, solar system or planetarium, rangoli, kolam, snowflake, fireworks, tree through the seasons, galaxy, clockwork gears, city, castle, butterflies, coral reef, jellyfish, crystal cave, spirograph, 3D text, letters, numbers, names or greetings such as Happy New Year, tunnel fly-through, or a dreamy, psychedelic or ornamental 3D world such as a mushroom forest, tower, skull with a halo, or tiny planet, even if they never say "IFS" or name a file format. Also use it to edit IFS Animator .ifs or .json projects. Not for CAD parts with exact dimensions, data charts or 2D illustrations.
 ---
 
 # 3D fractal scenes from plain English
@@ -28,6 +28,7 @@ ifs-render --recipe scene.json -o scene.stl                  geometry of one fra
 ifs-render --flower new --sheet -o f.png -o f.ifs            a new random flower
 ifs-render --kaleidoscope new --sheet -o k.png -o k.ifs      pieces falling between mirrors
 ifs-render --planets new --sheet -o p.png -o p.ifs           suns, planets, moons, trails
+ifs-render --castle new --sheet -o c.png -o c.ifs            and twelve other worlds, see below
 ifs-render --song song.mp3                                   length, tempo and loud parts of a song
 ifs-render --names                                           every name you can use
 ifs-render --fonts                                           fonts of this computer, for text
@@ -41,9 +42,16 @@ object with its own `fold_count`, `petal` and `raise`. A still or a 3D model nee
 `--frame`, because the flower starts as a bud.
 
 **Kaleidoscopes and planets** work the same way, with codes and `--colours`.
-`--kaleidoscope` takes `--mirrors round` or `ball` and `--pieces "hearts,rings"`; `--planets` takes `--trails none`,
+`--kaleidoscope` takes `--mirrors round` or `ball` and `--pieces "hearts,rings"`, and `--words "Giri, 2027"` lets words fall with them
+(`--pieces none`: only the words); `--planets` takes `--trails none`,
 `tails`, `spirograph` or `strings`. Tails repeat without a jump. In the JSON, all objects
 of one world share `chance.seed`, `structure_depth` and `morph`: change those together.
+
+**Thirteen more worlds**, also with codes and `--colours`: `--rangoli`, `--3d-kolam` (thick lines
+woven alike from all sides), `--snow-crystal`, `--tree` (all
+seasons), `--city`, `--castle` and `--crystal-cave` grow once in about 20 seconds, so a still needs
+a late `--frame`; `--fireworks`, `--galaxy`, `--clockwork`, `--butterflies`, `--coral-reef` and
+`--jellyfish` repeat without a jump.
 
 For a phone use `--size 1080x1920`, for a square `--size 1080x1080`, and give the same
 `--size` with `--sheet`, because the framing follows it.
