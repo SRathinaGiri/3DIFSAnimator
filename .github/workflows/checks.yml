@@ -52,6 +52,32 @@ jobs:
       # graphics card. It never ends. With a card this test has to pass.
       - run: cargo test --locked --test render -- --skip shadows_fall_where_light_is_kept_away
 
+  linux:
+    name: Renderer for Linux
+    # An old system, as the program runs on this one and newer ones.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable
+      # The processor stands in for a graphics card.
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers ffmpeg
+      - run: cargo test --locked --no-default-features --lib --test recipes
+      - run: cargo build --locked --release --no-default-features
+      - name: Make a project, a picture, a model and a video
+        run: |
+          render="$GITHUB_WORKSPACE/target/release/ifs-render"
+          ldd "$render"
+          cd "$RUNNER_TEMP"
+          "$render" --graphics-report
+          "$render" --scene DNA --graphics software --size 64x64 --frames 0-5 -o a.ifs -o a.png -o a.stl -o a.mp4 -o frames
+          ls -l a.ifs a.png a.stl a.mp4
+          test "$(ls frames | wc -l)" -eq 6
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ifs-render-linux
+          path: target/release/ifs-render
+
   release:
     name: Release build
     runs-on: windows-latest

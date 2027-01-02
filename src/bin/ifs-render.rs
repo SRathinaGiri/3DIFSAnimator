@@ -76,6 +76,9 @@ impl Card {
             }
             let _starting = graphics::Starting::new();
             self.gpu = Some(Gpu::headless(system)?);
+            if graphics::current() == Some(graphics::System::Software) {
+                eprintln!("note: no graphics card is used. The processor draws, which takes far longer.");
+            }
         }
         Ok(self.gpu.clone().expect("it was just opened"))
     }
@@ -269,6 +272,9 @@ fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: 
         return Ok(());
     }
     ifs_animator::music::ready(&project)?;
+    for font in ifs_animator::letters::missing(&project) {
+        eprintln!("note: the font {font} is not on this computer, so its words will look different.");
+    }
     if sheet && output.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
         return contact_sheet(card.get()?, &project, &output);
     }

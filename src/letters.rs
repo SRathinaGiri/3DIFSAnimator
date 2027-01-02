@@ -197,6 +197,13 @@ pub fn families() -> &'static [String] {
     ALL.get_or_init(|| installed().iter().map(|f| f.family.clone()).collect::<BTreeSet<_>>().into_iter().collect())
 }
 
+/// The fonts a project asks for that this computer does not have, so that its
+/// words will look different.
+pub fn missing(p: &crate::project::Project) -> Vec<String> {
+    let asked: BTreeSet<&str> = (0..=p.objects.len()).filter(|n| p.writes(*n)).map(|n| p.shape_of(n).text.font.as_str()).map(|f| if f.is_empty() { "Arial" } else { f }).collect();
+    asked.into_iter().filter(|a| !families().iter().any(|f| f.eq_ignore_ascii_case(a))).map(str::to_owned).collect()
+}
+
 /// Some fonts that look good as solids, as far as they are there.
 pub fn favourites() -> Vec<&'static str> {
     const GOOD: [&str; 22] = [
@@ -887,6 +894,19 @@ pub fn crowd(l: &Lettering, texts: &[Words], depth: i32, tall: f32) -> Arc<Crowd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_font_is_told() {
+        let mut p = crate::project::Project::default();
+        p.shape.text.font = "No Such Font".into();
+        assert!(missing(&p).is_empty(), "nothing is written");
+        p.shape.kind = crate::project::ShapeKind::Text;
+        assert_eq!(missing(&p), ["No Such Font"]);
+        if let Some(there) = families().first() {
+            p.shape.text.font = there.to_uppercase();
+            assert!(missing(&p).is_empty());
+        }
+    }
 
     fn text(says: &str, cut: LetterCut) -> Lettering {
         Lettering { says: says.into(), cut, ..Lettering::default() }

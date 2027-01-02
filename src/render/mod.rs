@@ -8,7 +8,6 @@ use crate::morph;
 use crate::project::*;
 use crate::timeline::Pose;
 use crate::{scatter, tails};
-use eframe::wgpu;
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 use rayon::prelude::*;
 use std::cell::Cell;
@@ -170,6 +169,11 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("no usable graphics adapter: {e}"))?;
+        // Linux offers the processor as if it were a card, and nobody would notice
+        // why everything takes so long.
+        if cfg!(not(windows)) && system != Some(crate::graphics::System::Software) && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return Err("no graphics card was found, only the processor".into());
+        }
         let (device, queue) =
             pollster::block_on(adapter.request_device(&device_descriptor(&adapter))).map_err(|e| e.to_string())?;
         crate::graphics::listen(&device, &adapter.get_info(), || {});

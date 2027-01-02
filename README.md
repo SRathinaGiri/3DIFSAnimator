@@ -173,6 +173,9 @@ ifs-render --kaleidoscope new --mirrors ball -o kaleidoscope.mp4
 ifs-render --planets new --trails spirograph -o planets.mp4
 ```
 
+On Linux, `cargo build --release --no-default-features` builds only `ifs-render`, which needs neither
+a window nor sound. [Rendering on a rented graphics card](docs/rented.md) tells how to use it.
+
 ### Recipes
 
 A recipe is a short project file with shortcuts, checked strictly so that a typo is an error with

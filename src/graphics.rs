@@ -3,7 +3,6 @@
 //! first tried in a process of its own, and one that crashed is not used again.
 
 use crate::store;
-use eframe::wgpu;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
@@ -16,7 +15,7 @@ pub enum System {
     DirectX,
     OpenGl,
     Metal,
-    /// No graphics card at all: Windows draws with the processor.
+    /// No graphics card at all: the processor draws.
     Software,
 }
 
@@ -27,7 +26,7 @@ pub const ALL: &[System] = &[System::DirectX, System::Vulkan, System::OpenGl, Sy
 #[cfg(target_os = "macos")]
 pub const ALL: &[System] = &[System::Metal];
 #[cfg(not(any(windows, target_os = "macos")))]
-pub const ALL: &[System] = &[System::Vulkan, System::OpenGl];
+pub const ALL: &[System] = &[System::Vulkan, System::OpenGl, System::Software];
 
 /// The argument with which a program tests one system and ends.
 pub const CHECK: &str = "--check-graphics";
@@ -66,6 +65,7 @@ impl System {
     pub fn backends(self) -> wgpu::Backends {
         match self {
             System::Vulkan => wgpu::Backends::VULKAN,
+            System::Software if cfg!(not(windows)) => wgpu::Backends::VULKAN,
             System::DirectX | System::Software => wgpu::Backends::DX12,
             System::OpenGl => wgpu::Backends::GL,
             System::Metal => wgpu::Backends::METAL,

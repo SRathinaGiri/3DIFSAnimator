@@ -27,5 +27,6 @@ mod scatter;
 mod tails;
 pub mod store;
 pub mod timeline;
+#[cfg(feature = "editor")]
 pub mod ui;
 pub mod worlds;

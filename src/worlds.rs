@@ -66,6 +66,7 @@ impl Order {
     }
 
     /// One of them for a small picture, with the frame that shows it best.
+    #[cfg(feature = "editor")]
     pub(crate) fn portrait(&self, seed: u64) -> (Project, u32) {
         if self.world == World::Flower {
             return flower::whole(seed, self.colours);

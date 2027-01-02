@@ -13,14 +13,20 @@ path = "src/lib.rs"
 [[bin]]
 name = "ifs-animator"
 path = "src/main.rs"
+required-features = ["editor"]
 
 [[bin]]
 name = "ifs-render"
 path = "src/bin/ifs-render.rs"
 
+[features]
+default = ["editor"]
+# Without it only ifs-render is built, which needs neither a window nor sound.
+editor = ["dep:eframe", "dep:rfd", "rodio/playback"]
+
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu", "clipboard"] }
+eframe = { version = "0.38.1", optional = true, default-features = false, features = ["default_fonts", "wgpu", "clipboard"] }
 epaint_default_fonts = "0.38.1"
 gif = "0.14.2"
 glam = { version = "0.34.4", features = ["bytemuck"] }
@@ -29,11 +35,13 @@ harfrust = "0.15.0"
 log = "0.4.35"
 pollster = "1.0.3"
 rayon = "1.12.0"
-rfd = "0.18.0"
-rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "mp4", "flac", "vorbis", "wav"] }
+rfd = { version = "0.18.0", optional = true }
+rodio = { version = "0.23", default-features = false, features = ["mp3", "mp4", "flac", "vorbis", "wav"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
+# The same version as in eframe.
+wgpu = "30.0.2"
 
 [profile.release]
 opt-level = 3

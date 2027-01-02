@@ -1942,10 +1942,13 @@ impl Project {
 
     /// A song without a folder, or one that has moved along with the project.
     pub fn find_song(&mut self, dir: &Path) {
-        let song = Path::new(&self.view.audio_file);
-        let beside = |name: &Path| Some(dir.join(name)).filter(|p| p.is_file());
-        if !self.view.audio_file.is_empty()
-            && let Some(found) = if song.is_relative() { beside(song) } else if song.is_file() { None } else { song.file_name().and_then(|n| beside(Path::new(n))) }
+        let song = self.view.audio_file.clone();
+        // By hand, as Linux does not see the folders in a path from Windows.
+        let name = song.rsplit(['/', '\\']).next().unwrap_or("");
+        let gone = !Path::new(&song).is_absolute() || !Path::new(&song).is_file();
+        if !name.is_empty()
+            && gone
+            && let Some(found) = [song.as_str(), name].into_iter().map(|n| dir.join(n)).find(|p| p.is_file())
         {
             self.view.audio_file = found.to_string_lossy().into_owned();
         }
@@ -2918,6 +2921,11 @@ mod tests {
         std::fs::rename(root.join("src"), &moved).unwrap();
         let p = Project::load(&moved.join("again.ifs")).unwrap();
         assert!(Path::new(&p.shape.mesh_path).exists() && Path::new(&p.view.audio_file).exists(), "{} {}", p.shape.mesh_path, p.view.audio_file);
+        // Alone with its song, on a computer that may not be a Windows one.
+        let mut p = Project::default();
+        p.view.audio_file = r"Z:\gone\a.wav".into();
+        p.find_song(&moved.join("songs"));
+        assert!(Path::new(&p.view.audio_file).exists(), "{}", p.view.audio_file);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

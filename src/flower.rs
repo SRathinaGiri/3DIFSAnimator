@@ -98,6 +98,7 @@ impl Tint {
 }
 
 /// The open flower at rest, for a small picture.
+#[cfg(feature = "editor")]
 pub(crate) fn whole(seed: u64, colours: Colours) -> (Project, u32) {
     let p = grow(seed, Wish { colours, closes: false });
     let last = crate::timeline::total_frames(&p) - 1;
