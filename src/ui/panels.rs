@@ -181,6 +181,10 @@ impl App {
     }
 
     fn shape_tab(&mut self, ui: &mut Ui) {
+        if let Some(guest) = self.project.shape.guest {
+            self.guest_controls(ui, guest);
+            return;
+        }
         if let Some(kind) = self.shape_tiles(ui, Some(self.project.shape.kind)) {
             self.texted = kind == ShapeKind::Text && !self.project.writes(0);
             self.project.shape.kind = kind;

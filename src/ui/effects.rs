@@ -13,7 +13,7 @@ use crate::timeline::{self, Pose};
 use eframe::egui::*;
 
 /// What the copies of the chosen object leave behind.
-pub(super) fn trail(ui: &mut Ui, tail: &mut Tail, material: &mut Material) {
+pub(super) fn trail(ui: &mut Ui, tail: &mut Tail, material: &mut Material, guest: bool) {
     let mut chosen = None;
     let now = tail.style;
     let about = [
@@ -23,7 +23,8 @@ pub(super) fn trail(ui: &mut Ui, tail: &mut Tail, material: &mut Material) {
         "Threads from copy to copy, drawn again and again as they move. A single copy is tied to what it grows on.",
         "Fainter and smaller pictures of itself, where it was before",
     ];
-    grid(ui, 5, 0.6, TailStyle::ALL.len(), |ui, size, i| {
+    // A guest has no echoes, which come last.
+    grid(ui, 5, 0.6, TailStyle::ALL.len() - guest as usize, |ui, size, i| {
         let style = TailStyle::ALL[i];
         let r = tile(ui, size, style.label(), now == style, |p, r, hover| {
             let color = if hover || now == style { look().accent } else { look().dim };
@@ -271,7 +272,8 @@ impl App {
     pub(super) fn trail(&mut self, ui: &mut Ui) {
         heading(ui, "Trail");
         let mut now = self.project.shape_of(self.object).tail;
-        trail(ui, &mut now, &mut self.project.material);
+        let guest = self.project.is_guest(self.object);
+        trail(ui, &mut now, &mut self.project.material, guest);
         self.project.shape_mut(self.object).tail = now;
         self.changes_later(ui, |s| s.tail.is_some());
     }
@@ -404,7 +406,8 @@ impl App {
         let from = self.project.last_said(0, index, |t| t.tail).map(|s| s.0);
         let mut now = self.project.step_of(0, index).tail.unwrap_or(earlier);
         self.effect(ui, "Trail", now.style.label(), from, index, |app, ui| {
-            trail(ui, &mut now, &mut app.project.material);
+            let guest = app.project.is_guest(0);
+            trail(ui, &mut now, &mut app.project.material, guest);
             settle(ui, now, earlier, &mut app.project.step_mut(0, index).tail);
         });
 

@@ -4,7 +4,7 @@ use ifs_animator::graphics;
 use ifs_animator::export::{self, Format, Job, Progress};
 use ifs_animator::render::{Gpu, Image, Options, Renderer};
 use ifs_animator::flower::{self, Colours};
-use ifs_animator::worlds::{Mirrors, Order, Trails, World};
+use ifs_animator::worlds::{Mirrors, Order, Pieces, Trails, World};
 use ifs_animator::{kept, mesh_export, presets, project::{MusicPart, Project}, recipe, timeline};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,6 +40,8 @@ options:
   --colours WHICH  for these three: any, one, two or many
   --loop           for --flower: close again, so the animation repeats
   --mirrors WHICH  for --kaleidoscope: any, round or ball
+  --pieces LIST    for --kaleidoscope: only these inside, such as
+                   \"hearts,flat stars\" (--names lists them)
   --trails WHICH   for --planets: none, tails, spirograph or strings
   --sheet          with a .png, draw frames from the whole animation side by side
                    and report how well each one fills the picture
@@ -146,6 +148,7 @@ fn run() -> Result<(), String> {
                 let which = value()?;
                 order.mirrors = Mirrors::ALL.into_iter().find(|c| c.1.eq_ignore_ascii_case(&which)).ok_or("--mirrors is any, round or ball")?.0;
             }
+            "--pieces" => order.pieces = Pieces::named(value()?.split(',')).map_err(|e| format!("--pieces: {e}"))?,
             "--trails" => {
                 let which = value()?;
                 order.trails = Trails::ALL.into_iter().find(|c| c.1.eq_ignore_ascii_case(&which)).ok_or("--trails is none, tails, spirograph or strings")?.0;
@@ -203,14 +206,14 @@ fn run() -> Result<(), String> {
     if let Some(seed) = grown {
         let world = order.world;
         println!("{} {}", World::ALL[world as usize].1.to_lowercase(), flower::code(seed));
-        for (given, name, owner) in [(order.closes, "--loop", World::Flower), (order.mirrors != Mirrors::Any, "--mirrors", World::Kaleidoscope), (order.trails != Trails::default(), "--trails", World::Planets)] {
+        for (given, name, owner) in [(order.closes, "--loop", World::Flower), (order.mirrors != Mirrors::Any, "--mirrors", World::Kaleidoscope), (order.pieces != Pieces::default(), "--pieces", World::Kaleidoscope), (order.trails != Trails::default(), "--trails", World::Planets)] {
             if given && world != owner {
                 return Err(format!("{name} belongs to --{}", World::ALL[owner as usize].1.to_lowercase()));
             }
         }
         project = Some(order.make(seed, size));
     } else if order != Order::default() {
-        return Err("--colours, --loop, --mirrors and --trails belong to --flower, --kaleidoscope and --planets".into());
+        return Err("--colours, --loop, --mirrors, --pieces and --trails belong to --flower, --kaleidoscope and --planets".into());
     }
     let mut project = project.ok_or(USAGE)?;
     if outputs.is_empty() {

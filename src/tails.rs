@@ -228,7 +228,7 @@ fn turned(a: &Affine3A, b: &Affine3A) -> bool {
 
 /// How many extra copies of its own mesh an object draws as echoes.
 pub fn echo_factor(p: &Project, n: usize) -> usize {
-    if p.trails(n, |t| t.style == TailStyle::Echoes) { ECHOES + 1 } else { 1 }
+    if !p.is_guest(n) && p.trails(n, |t| t.style == TailStyle::Echoes) { ECHOES + 1 } else { 1 }
 }
 
 

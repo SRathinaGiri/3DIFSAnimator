@@ -1,5 +1,6 @@
 //! Ready-made materials, palettes, iteration patterns and complete scenes.
 
+use crate::guest::Unfolded;
 use crate::project::*;
 use glam::Vec3;
 
@@ -540,9 +541,12 @@ fn without_tails(p: &Project) -> Project {
 /// Aim and move the camera so the whole form at the first frame is in view.
 pub fn frame(p: &Project, camera: &Camera) -> Camera {
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-    let p = &without_tails(p);
+    let p = without_tails(p);
+    let all = Unfolded::of(&p);
+    let pose = all.pose(&crate::timeline::pose_at(&p, 0));
+    let p = &*all.project;
     let looks = crate::ifs::looks(p);
-    let built = crate::ifs::build(p, &crate::timeline::pose_at(p, 0), &vec![1; p.objects.len() + 1]);
+    let built = crate::ifs::build(p, &pose, &vec![1; p.objects.len() + 1]);
     for (half, i) in built.groups.iter().flat_map(|g| {
         let half = crate::ifs::half_of_look(p, &looks[g.mesh]);
         built.list[g.start..g.end].iter().map(move |i| (half, i))
@@ -567,11 +571,13 @@ pub fn frame(p: &Project, camera: &Camera) -> Camera {
 pub fn lay_ground(p: &mut Project) {
     const FRAMES: u32 = 9;
     let last = crate::timeline::total_frames(p) - 1;
-    let q = &without_tails(p);
+    let plain = without_tails(p);
+    let all = Unfolded::of(&plain);
+    let q = &*all.project;
     let looks = crate::ifs::looks(q);
     let (mut low, mut wide) = (f32::INFINITY, 0.0f32);
     for n in 0..FRAMES {
-        let pose = crate::timeline::pose_at(q, last * n / (FRAMES - 1));
+        let pose = all.pose(&crate::timeline::pose_at(&plain, last * n / (FRAMES - 1)));
         let built = crate::ifs::build(q, &pose, &vec![1; q.objects.len() + 1]);
         for g in &built.groups {
             let (kind, half) = (looks[g.mesh].face.kind, crate::ifs::half_of_look(q, &looks[g.mesh]));
@@ -620,7 +626,9 @@ fn axes(half: Vec3, rows: &[[f32; 4]; 3]) -> (Vec3, [Vec3; 3]) {
 pub fn frame_animation(p: &Project) -> Camera {
     const FRAMES: u32 = 7;
     const MOST: usize = 4000;
-    let p = &without_tails(p);
+    let plain = without_tails(p);
+    let all = Unfolded::of(&plain);
+    let p = &*all.project;
     let looks = crate::ifs::looks(p);
     let last = crate::timeline::total_frames(p) - 1;
     let directions: Vec<Vec3> = (0..90)
@@ -633,7 +641,7 @@ pub fn frame_animation(p: &Project) -> Camera {
     // For each moment, the outermost points of the form and the camera angles.
     let moments: Vec<(Vec<Vec3>, Camera)> = (0..FRAMES)
         .map(|n| {
-            let pose = crate::timeline::pose_at(p, last * n / (FRAMES - 1));
+            let pose = all.pose(&crate::timeline::pose_at(&plain, last * n / (FRAMES - 1)));
             let built = crate::ifs::build(p, &pose, &vec![1; p.objects.len() + 1]);
             let mut outer = vec![(f32::MIN, Vec3::ZERO); directions.len()];
             for g in &built.groups {

@@ -1232,7 +1232,10 @@ fn spots_at_rest(p: &Project, pose: &Pose, n: usize, parent: &[Part], seen_in: O
         return vec![Spot { at, grown: 1.0, id: 0, order: 0.0, apart: Apart::default(), faded: 0.0, there: 1.0 }];
     };
     let o = &p.objects[n - 1];
-    let sides = placements(o, half_of_copy(p.shape_of(above)), whole);
+    let sides = match o.within.and_then(|w| w.place) {
+        Some(place) => vec![place * standing(o, whole)],
+        None => placements(o, half_of_copy(p.shape_of(above)), whole),
+    };
     let on = parent.iter();
     let along = |c: &Part| if o.takes_moves { c.apart } else { Apart::default() };
     let loose = 1.0 - tr.grip.clamp(0.0, 1.0);
@@ -1416,11 +1419,13 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
     let looks = looks(p);
     let fields = magnet::fields(p, pose);
     let mut groups: Vec<Group> = Vec::new();
-    // Parts of it whose colours run along a tail already.
+    // Parts of it that have their place in the colours already: tails whose
+    // colours run along them, and guests.
     let mut along: Vec<std::ops::Range<usize>> = Vec::new();
     for n in 0..objects {
         let (shape, tr) = (p.shape_of(n), pose.of(n));
         let cast = Cast::of(p, n);
+        let source = p.within(n).map_or(m.gradient_source, |w| w.source);
         let mut forms = Forms::new(p, n, tr);
         let mut spots = match p.parent_of(n) {
             None => spots(p, pose, n, &[], None),
@@ -1459,12 +1464,12 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         };
         let all: Vec<Part> = if waves {
             let parent = p.parent_of(n).map_or(vec![], |a| used(p, n, &placed[a]));
-            let mut all = waving(p, pose, n, &parent, &forms.at_most(), m.gradient_source, kept.as_ref());
+            let mut all = waving(p, pose, n, &parent, &forms.at_most(), source, kept.as_ref());
             all.retain(|c| sane(&c.at));
             all
         } else {
             let runs = Runs::of(p, n);
-            let copies = forms.copies(m.gradient_source, &runs, &|_| true);
+            let copies = forms.copies(source, &runs, &|_| true);
             let last = runs.last(p, n);
             spots
             .par_iter()
@@ -1478,14 +1483,18 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         };
         // What grows on it starts from its undisturbed place.
         placed.push(all);
+        if p.is_guest(n) {
+            // But its own parts go wherever it is seen.
+            placed[n] = magnet::moved(p, pose, &fields, n, placed[n].clone(), &placed);
+        }
         let felt;
-        let all = if fields.is_empty() {
+        let all = if fields.is_empty() || p.is_guest(n) || p.within(n).is_some() {
             &placed[n]
         } else {
             felt = magnet::moved(p, pose, &fields, n, placed[n].clone(), &placed);
             &felt
         };
-        let colour = |at: &Affine3A, t: f32| match m.gradient_source {
+        let colour = |at: &Affine3A, t: f32| match source {
             ColorSource::Height => at.translation.z,
             ColorSource::Radius => at.translation.length(),
             ColorSource::Level => p.level_of(n) as f32 / deepest as f32,
@@ -1495,10 +1504,14 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
             let start = raw.len();
             raw.extend(all.iter().filter(|c| c.there > 2.0 * Part::SPECK).map(|c| Raw { at: c.at, t: colour(&c.at, c.t), grown: c.grown, form: c.form, letter: c.letter, apart: c.apart, faded: c.faded, seed: seed(c.id), grain: 1.0 }));
             groups.extend(sort_out(&mut raw, start, n, &cast, &looks, m.hollow, false));
+            if p.within(n).is_some() {
+                along.push(start..raw.len());
+            }
         }
         let tail = tr.works(shape).tail;
-        if tail.style != TailStyle::None && !(n == 0 && p.no_main) {
-            let echo = tail.style == TailStyle::Echoes;
+        let echo = tail.style == TailStyle::Echoes;
+        // A guest has no mesh of its own that echoes could show.
+        if tail.style != TailStyle::None && !(n == 0 && p.no_main) && !(echo && p.is_guest(n)) {
             let room = if echo { MAX_INSTANCES.min(MAX_TRIANGLES / mesh_triangles[n].max(1)) } else { MAX_INSTANCES };
             let start = raw.len();
             let rainbow = tail.rainbow;
@@ -1529,10 +1542,12 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
     let drifted = (seconds / 10.0).round().max(1.0) * pose.progress;
     let mut list = Vec::with_capacity(raw.len());
     for g in &groups {
+        let within = p.within(g.object);
         let own = g.object.checked_sub(1).map(|i| &p.objects[i]).filter(|o| o.own_colors).map(|o| o.colors);
         let colors = own.or(m.gradient_enabled.then_some([m.gradient_left, m.gradient_mid, m.gradient_right]));
         // The main hue turns everything; an object's own hue comes on top.
-        let degrees = pose.transform.hue + if g.object == 0 { 0.0 } else { pose.of(g.object).hue };
+        let degrees = pose.transform.hue + if g.object == 0 { 0.0 } else { pose.of(g.object).hue } + within.filter(|w| w.host > 0).map_or(0.0, |w| pose.of(w.host).hue);
+        let (speed, phase) = if within.is_some() { (1.0, 0.0) } else { (m.gradient_speed, phase) };
         let hue = hue_matrix(degrees);
         let turned = |c: Vec3| if degrees == 0.0 { c } else { (hue * c).clamp(Vec3::ZERO, Vec3::ONE) };
         let form = p.shape_of(g.object);
@@ -1540,12 +1555,14 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         let shine = 1.0 + if g.mesh == objects { works.tail.shine } else { form.shine };
         let accent = turned(rgb(p.shape_of(g.object).petal.marking_color));
         let form_apart = p.scattered_by(g.object).map(|by| spans[by]);
-        let s = &works.surface;
+        // Made of glass or mirrors as a whole.
+        let hosts = within.map(|w| pose.of(w.host).works(p.shape_of(w.host)).surface).filter(|s| s.look != Look::Plain);
+        let s = hosts.as_ref().unwrap_or(&works.surface);
         let surface = if g.tail && works.tail.gives_light() { [-works.tail.light.min(1.0), 0.0, 0.0, 0.0] } else if s.look == Look::Plain || g.mesh == objects { [0.0; 4] } else { [s.look as u32 as f32 * 2.0 + s.clear.min(0.999), s.tint, s.rainbow * 0.08, s.bend] };
         list.par_extend(raw[g.start..g.end].par_iter().map(|piece| {
             let Raw { at: a, t, grown, form: melted, .. } = piece;
             let color = if let Some(colors) = colors {
-                let mut t = t.clamp(0.0, 1.0).powf(1.0 / m.gradient_speed);
+                let mut t = t.clamp(0.0, 1.0).powf(1.0 / speed);
                 if phase != 0.0 {
                     // There-and-back so the gradient cycles without a seam.
                     t = 1.0 - (2.0 * (t * 0.5 + phase).rem_euclid(1.0) - 1.0).abs();

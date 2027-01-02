@@ -433,9 +433,10 @@ impl App {
     fn pick(&mut self, s: &Screen, pointer: Option<Pos2>, more: bool) {
         let Some(pointer) = pointer else { return };
         let built = self.renderer.placed();
+        let all = crate::guest::Unfolded::of(&self.project);
         let mut best: Option<(f32, usize)> = None;
-        for g in built.groups.iter().filter(|g| !g.tail) {
-            let shape = self.project.shape_of(g.object);
+        for g in built.groups.iter().filter(|g| !g.tail && g.object <= all.project.objects.len()) {
+            let shape = all.project.shape_of(g.object);
             let radius = (shape.size_x + shape.size_y + shape.size_z) / 6.0;
             for i in &built.list[g.start..g.end] {
                 let at = Vec3::new(i.rows[0][3], i.rows[1][3], i.rows[2][3]);
@@ -443,7 +444,7 @@ impl App {
                 let depth = (at - s.cam.eye).dot(s.cam.forward);
                 let reach = (radius * scale / s.unit(at)).max(4.0);
                 if best.is_none_or(|b| depth - radius * scale < b.0) && s.at(at).is_some_and(|p| p.distance(pointer) < reach) {
-                    best = Some((depth - radius * scale, g.object));
+                    best = Some((depth - radius * scale, all.host(g.object)));
                 }
             }
         }

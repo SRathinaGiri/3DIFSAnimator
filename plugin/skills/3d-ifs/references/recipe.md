@@ -71,6 +71,27 @@ the front, or swing there and back, as from behind it reads backwards.
   new places. It works with `becomes` too: `"becomes": "Star"` turns every letter into a star,
   and `"becomes": "Text", "says": "2027"` brings letters back.
 
+**Flowers, kaleidoscopes and planets as one object.** `"shape": { "guest": "Flower", "size": 5 }`
+puts a whole random flower, animation included, in place of the shape, on the main form or
+any object. `Kaleidoscope` and `Planets` work too. Copies, `fold_mode`, paths, `turn`,
+`enters` and `leaves` move all of it; it counts as one object. With settings,
+`"guest": { "world": "Flower", ... }`:
+
+| Key | Meaning |
+| --- | --- |
+| `code` | `"new"` (the usual) or the code of an earlier one, which the saved project shows |
+| `colours` | Any, One, Two or Many |
+| `closes` | Flower: close again at the end |
+| `mirrors` | Kaleidoscope: Any, Round or Ball |
+| `pieces` | Kaleidoscope: only these inside, such as `["Hearts", "Rings"]`. Up to seven are all used; `--names` lists the 18 |
+| `trails` | Planets: None, Tails, Spirograph or Strings |
+| `start`, `speed` | Second at which its own animation begins, and how fast it runs |
+| `again` | Start anew when it is over. Usual for all but flowers, which open once in about 9 seconds |
+
+It looks up along Z. Growing on something, give it `"turn": [0, 90, 0]` to look outwards, or
+`"stand": true`. A garden: a few objects with `"parent": null`, different `position`, and
+`start` 0, 0.7, 1.5 and so on. Scene light and material apply; `becomes` and Echoes do not.
+
 **Petals.** `"type": "Petal"` is a thin curved leaf along X with its foot at one end;
 `size` is `[length, width, length]`. `"petal": { ... }` takes `tip` (-1 heart, 0 round,
 1 pointed), `widest` (0.15 to 0.9), `foot` (0 to 1), `cup` (-1.5 to 1.5), `curl`

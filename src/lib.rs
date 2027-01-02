@@ -8,6 +8,7 @@ pub mod effects;
 pub mod equations;
 pub mod export;
 mod figures;
+pub mod guest;
 pub mod flower;
 pub mod morph;
 pub mod motion;

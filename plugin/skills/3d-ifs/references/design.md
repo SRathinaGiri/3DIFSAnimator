@@ -11,6 +11,7 @@
 | snow, stars, sparkles, bubbles, fireflies | a tiny Gem or Sphere, Everywhere 32 at `distance` 2 to 3, with 3 `copies`, `rotate` [20, 40, 60], `move` [1, 1, 1] in its own scale |
 | floating island | Cone on its tip (`"parent": null`, `turn` [180, 0, 0]) with a flat Cylinder on top as ground |
 | flower, rose, blossom, bouquet flower | `ifs-render --flower new` (see SKILL.md): real petals that open from a bud. Draw a few, take the closest, then edit its JSON |
+| several flowers, a flower garden, flowers on a tree, two kaleidoscopes beside a name | `"guest"` in a shape: a whole flower, kaleidoscope or planetarium as one object |
 | kaleidoscope, falling glass, tumbling pieces | `ifs-render --kaleidoscope new`, or structure Falling Pieces with a mirror `fold_mode` |
 | planets, solar system, orrery, spirograph, string art | `ifs-render --planets new --trails ...`, or structure Orbits |
 | mandala, snowflake | PolyFold 5 to 12, or Snow Crystal style levels: Gem on All six sides, 3 or 4 deep |

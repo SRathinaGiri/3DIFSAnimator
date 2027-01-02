@@ -8,7 +8,7 @@ use crate::ifs;
 use crate::project::{Chance, FoldMode, OrbitPart, Shape};
 use glam::{Affine3A, Mat3, Mat3A, Quat, Vec3, vec3};
 use std::collections::VecDeque;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::{Arc, Mutex};
 
 /// Repeatable random numbers.
@@ -337,8 +337,9 @@ struct System {
     planets: Vec<Planet>,
 }
 
-fn orbit(d: &mut Dice, a: f32, e: f32, tilt: f32, rounds: i32) -> Orbit {
-    let (node, lean, turn) = (d.range(0.0, TAU), d.range(-tilt, tilt), d.range(0.0, TAU));
+/// An orbit in a plane that leans so far, towards `node`.
+fn orbit(d: &mut Dice, a: f32, e: f32, (node, lean): (f32, f32), rounds: i32) -> Orbit {
+    let turn = d.range(0.0, TAU);
     let q = Quat::from_rotation_z(node) * Quat::from_rotation_x(lean) * Quat::from_rotation_z(turn);
     Orbit { a, e, along: q * Vec3::X, across: q * Vec3::Y, rounds, start: d.range(0.0, 1.0) }
 }
@@ -348,10 +349,13 @@ fn system(seed: u32, planets: usize) -> System {
     let d = &mut Dice(mix(seed as u64 ^ 0x0AB1_7000));
     let count = d.pick(&[1, 1, 1, 1, 2, 3]);
     let sun = d.range(0.075, 0.12) / (count as f32).cbrt();
-    let pair = Orbit { a: if count == 1 { 0.0 } else { sun * d.range(1.25, 1.7) }, ..orbit(d, 0.0, 0.0, 0.3, d.0 as i32 % 4 + 3) };
+    let apart = if count == 1 { 0.0 } else { sun * d.range(1.25, 1.7) };
+    let (plane, rounds) = ((d.range(0.0, TAU), d.range(-0.3, 0.3)), d.0 as i32 % 4 + 3);
+    let pair = orbit(d, apart, 0.0, plane, rounds);
     let suns: Vec<Moon> = (0..count).map(|i| Moon { orbit: Orbit { start: i as f32 / count as f32, ..pair }, r: sun }).collect();
-    // From a flat system like ours to orbits at every angle.
-    let tilt = d.pick(&[0.08f32, 0.45, 0.9, PI]);
+    // Every planet has a plane of its own. Steps of the golden angle keep
+    // neighbours from leaning the same way.
+    let (first_node, steep) = (d.range(0.0, TAU), d.pick(&[0.9f32, 1.2, FRAC_PI_2]));
     let stretch = d.pick(&[0.12f32, 0.35, 0.6]);
     let (first, fastest) = (0.24f32, d.range(5.0, 13.0));
     let mut out: Vec<Planet> = (0..planets)
@@ -369,15 +373,17 @@ fn system(seed: u32, planets: usize) -> System {
                 let e = d.range(0.0, 0.25);
                 let rounds = pace * d.count(3, 9) + d.count(0, 4);
                 let way = if d.chance(0.3) { -1 } else { 1 };
-                moons.push(Moon { orbit: orbit(d, a, e, tilt.min(1.2), rounds * way), r: r * d.range(0.22, 0.42) });
+                let plane = (d.range(0.0, TAU), d.range(0.4, FRAC_PI_2));
+                moons.push(Moon { orbit: orbit(d, a, e, plane, rounds * way), r: r * d.range(0.22, 0.42) });
             }
             let ring = d.chance(0.28).then(|| Quat::from_rotation_z(d.range(0.0, TAU)) * Quat::from_rotation_x(d.range(0.1, 0.8)));
-            Planet { orbit: orbit(d, a, e, tilt, rounds), r, moons, ring }
+            let plane = (first_node + i as f32 * 2.399_963, d.range(0.3, steep));
+            Planet { orbit: orbit(d, a, e, plane, rounds), r, moons, ring }
         })
         .collect();
     if !out.is_empty() && out.iter().all(|p| p.moons.is_empty()) {
         let p = out.last_mut().expect("not empty");
-        p.moons.push(Moon { orbit: orbit(d, p.r * 2.6, 0.1, 0.4, 11), r: p.r * 0.35 });
+        p.moons.push(Moon { orbit: orbit(d, p.r * 2.6, 0.1, (0.0, 0.9), 11), r: p.r * 0.35 });
     }
     let reach = out.iter().map(|p| p.orbit.farthest() + p.moons.iter().map(|m| m.orbit.farthest() + m.r).fold(p.r * 2.2, f32::max)).fold(0.3, f32::max);
     let k = 1.0 / reach;
@@ -543,6 +549,22 @@ mod tests {
         s.chance.shares = 5;
         let parts: usize = (0..5).map(|i| { s.chance.share = i; falling(&s, 3, 100.0) }).inspect(|p| assert!(p.iter().all(|a| whole.contains(a)))).map(|p| p.len()).sum();
         assert_eq!(parts, whole.len());
+    }
+
+    #[test]
+    fn planets_and_moons_have_planes_of_their_own() {
+        let plane = |o: &Orbit| o.along.cross(o.across);
+        for seed in 0..60 {
+            let s = system(seed, 7);
+            for (i, p) in s.planets.iter().enumerate() {
+                for q in &s.planets[..i] {
+                    assert!(plane(&p.orbit).angle_between(plane(&q.orbit)) > 0.02, "{seed}");
+                }
+                assert!(plane(&p.orbit).angle_between(Vec3::Z) > 0.25 && p.moons.iter().all(|m| plane(&m.orbit).angle_between(Vec3::Z) > 0.35), "{seed}");
+            }
+            let widest = s.planets.iter().flat_map(|p| s.planets.iter().map(|q| plane(&p.orbit).angle_between(plane(&q.orbit)))).fold(0.0, f32::max);
+            assert!(widest > 0.8, "{seed}: {widest}");
+        }
     }
 
     #[test]

@@ -52,6 +52,7 @@ impl Made {
             (s.size_x, s.size_y, s.size_z) = (size, size, size);
             p.transform = Transform { iterations: 1.0, ..Transform::default() };
         }
+        s.guest = None;
         match self {
             Self::Letters | Self::Whole | Self::Turns => {
                 (s.kind, s.structure) = (ShapeKind::Text, StructureKind::None);

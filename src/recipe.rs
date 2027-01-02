@@ -5,6 +5,8 @@
 //! files, recipes are checked strictly, so a misspelt key is an error rather
 //! than a setting that quietly does nothing.
 
+use crate::flower;
+use crate::guest::Guest;
 use crate::presets;
 use crate::project::*;
 use serde_json::{Map, Value, json};
@@ -13,6 +15,9 @@ use serde_json::{Map, Value, json};
 pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
     macro_rules! labels {
         ($t:ty) => { <$t>::ALL.iter().map(|v| v.label()).collect() };
+    }
+    macro_rules! pairs {
+        ($t:ty) => { <$t>::ALL.iter().map(|v| v.1).collect() };
     }
     vec![
         ("scene", presets::STARTERS.iter().map(|s| s.name).collect()),
@@ -48,6 +53,11 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("curve", labels!(PathCurve)),
         ("cut", labels!(LetterCut)),
         ("align", labels!(LineUp)),
+        ("world", pairs!(crate::worlds::World)),
+        ("colours", pairs!(crate::flower::Colours)),
+        ("mirrors", pairs!(crate::worlds::Mirrors)),
+        ("trails", pairs!(crate::worlds::Trails)),
+        ("pieces", crate::worlds::Pieces::ALL.to_vec()),
     ]
 }
 
@@ -665,6 +675,32 @@ fn make_anew(notes: &mut Notes, p: &mut Project, Anew { object: n, index: i, wha
     }
 }
 
+/// A flower, kaleidoscope or planetarium, by its name or with all its settings.
+fn guest(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
+    let mut g = if patch.is_string() { json!({ "world": patch }) } else { patch.clone() };
+    *full = json!(Guest::default());
+    if let Some(o) = g.as_object_mut() {
+        // Flowers bloom once unless they close again; the others go on.
+        let flower = o.get("world").and_then(Value::as_str).is_none_or(|w| w.eq_ignore_ascii_case("flower"));
+        let closes = o.get("closes").and_then(Value::as_bool).unwrap_or(false);
+        o.entry("again").or_insert(json!(!flower || closes));
+        let code = o.entry("code").or_insert(json!("new"));
+        if code == "new" {
+            *code = json!(flower::code(flower::new_seed()));
+        } else if code.as_str().and_then(flower::seed).is_none() {
+            notes.error(&format!("{at}.code"), "needs \"new\" or a code such as \"1A2B-3C4D-5E6F7\"");
+        }
+    }
+    if let Some(list) = g.as_object_mut().and_then(|o| o.remove("pieces")) {
+        let names = list.as_array().and_then(|l| l.iter().map(Value::as_str).collect::<Option<Vec<_>>>());
+        match names.ok_or("needs a list of names: [\"Hearts\", \"Rings\"]".to_owned()).and_then(crate::worlds::Pieces::named) {
+            Ok(all) => full["pieces"] = json!(all),
+            Err(e) => notes.error(&format!("{at}.pieces"), e),
+        }
+    }
+    lay_over(notes, at, full, &mut g);
+}
+
 fn shape(mut v: Value) -> Value {
     if v.is_string() {
         v = json!({ "type": v });
@@ -865,6 +901,11 @@ fn lay_over(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
                 } else {
                     lay_over(notes, &here, slot, v);
                 }
+            }
+        }
+        (f, p) if at.ends_with("shape.guest") => {
+            if !p.is_null() {
+                guest(notes, at, f, p);
             }
         }
         (f, p) if at.ends_with(".flies") || at.ends_with(".dust") => {
@@ -1161,6 +1202,24 @@ fn idle(notes: &mut Notes, p: &Project) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_is_named_or_described() {
+        let p = cook(r#"{"shape": {"guest": "kaleidoscope", "size": 6}, "objects": [
+            {"parent": null, "shape": {"guest": {"world": "Flower", "code": "1A2B-3C4D-5E6F7", "start": 2}}},
+            {"parent": null, "shape": {"guest": {"closes": true}}}]}"#).unwrap().project;
+        let [a, b, c] = [0, 1, 2].map(|n| p.shape_of(n).guest.unwrap());
+        assert_eq!((a.order.world, a.again, p.shape.size_x), (crate::worlds::World::Kaleidoscope, true, 6.0));
+        assert_eq!((flower::code(b.code).as_str(), b.start, b.again), ("1A2B-3C4D-5E6F7", 2.0, false));
+        assert!(c.again && c.code != a.code && c.code != 0);
+        let p = cook(r#"{"shape": {"guest": {"world": "Kaleidoscope", "pieces": ["hearts", "Rings"]}}}"#).unwrap().project;
+        assert_eq!(p.shape.guest.unwrap().order.pieces.names(), ["Rings", "Hearts"]);
+        assert!(cook(r#"{"shape": {"guest": {"world": "Kaleidoscope", "pieces": ["teapots"]}}}"#).unwrap_err().contains("no piece \"teapots\""));
+        let wrong = cook(r#"{"shape": {"guest": {"world": "Rose", "code": "rose", "sped": 2}}}"#).unwrap_err();
+        for part in ["Kaleidoscope, Planets", "guest.code", "guest.sped"] {
+            assert!(wrong.contains(part), "{part}: {wrong}");
+        }
+    }
 
     #[test]
     fn objects_let_go_and_leave_tails() {

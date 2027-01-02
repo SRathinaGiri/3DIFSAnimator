@@ -2,6 +2,7 @@
 
 use crate::bvh::{self, Bounds, Node};
 use crate::glow;
+use crate::guest::Unfolded;
 use crate::ifs::{self, Group, Instances, MeshLook};
 use crate::mesh::{self, Mesh};
 use crate::morph;
@@ -1343,6 +1344,9 @@ impl Renderer {
     /// Put one frame together from all its pictures. The last one is what
     /// [`Self::placed`] and [`Self::parts`] then give.
     fn expose(&mut self, p: &Project, samples: &[Sample], o: &Options) -> Result<Stats, String> {
+        let all = Unfolded::of(p);
+        let samples: Vec<Sample> = samples.iter().map(|s| Sample { pose: all.pose(&s.pose), ..*s }).collect();
+        let p = &*all.project;
         let pose = &samples.last().expect("at least one picture").pose;
         let blurred = samples.len() > 1;
         let (w, h) = (o.width.max(1), o.height.max(1));

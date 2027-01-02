@@ -4,9 +4,10 @@ use crate::flower::{self, Colours, Tint};
 use crate::motion::{Dice, mix};
 use crate::presets;
 use crate::project::*;
+use serde::{Deserialize, Serialize};
 
 /// How the mirrors of a kaleidoscope stand.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mirrors {
     #[default]
     Any,
@@ -20,7 +21,7 @@ impl Mirrors {
 }
 
 /// What planets and moons leave behind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trails {
     None,
     #[default]
@@ -33,8 +34,73 @@ impl Trails {
         [(Trails::None, "None"), (Trails::Tails, "Tails"), (Trails::Spirograph, "Spirograph"), (Trails::Strings, "Strings")];
 }
 
+/// What may fall in a kaleidoscope, one bit for each of [`Pieces::ALL`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pieces(u32);
+impl Default for Pieces {
+    fn default() -> Self {
+        Self((1 << Self::ALL.len()) - 1)
+    }
+}
+impl Pieces {
+    /// Bands, strings and stones, in the order `kaleidoscope` lists them.
+    pub const ALL: [&'static str; 18] = [
+        "Mobius strips", "Rings", "Wide ribbons", "Springs", "Knots", "Rods", "Thin ribbons", "Balls", "Gems", "Octahedra",
+        "Soft cubes", "Spiky stars", "Flat stars", "Hearts", "Prisms", "Dodecahedra", "Doughnuts", "Cube frames",
+    ];
+    /// As many are all used when no more are chosen.
+    const FEW: usize = 7;
+
+    pub fn has(self, piece: usize) -> bool {
+        self.0 >> piece & 1 == 1
+    }
+
+    /// Put one in or take it out. The last one stays.
+    pub fn set(&mut self, piece: usize, on: bool) {
+        let new = if on { self.0 | 1 << piece } else { self.0 & !(1 << piece) };
+        if new != 0 {
+            self.0 = new;
+        }
+    }
+
+    /// A number that differs for every choice.
+    #[cfg(feature = "editor")]
+    pub(crate) fn bits(self) -> u64 {
+        self.0.into()
+    }
+
+    pub fn only(piece: usize) -> Self {
+        Self(1 << piece)
+    }
+
+    pub fn names(self) -> Vec<&'static str> {
+        (0..Self::ALL.len()).filter(|i| self.has(*i)).map(|i| Self::ALL[i]).collect()
+    }
+
+    /// The pieces with these names, or which of them does not exist.
+    pub fn named<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
+        let mut all = 0;
+        for name in names {
+            let found = Self::ALL.iter().position(|n| n.eq_ignore_ascii_case(name.trim()));
+            all |= 1 << found.ok_or_else(|| format!("there is no piece \"{}\"; choose from {}", name.trim(), Self::ALL.join(", ")))?;
+        }
+        if all == 0 { Err("a kaleidoscope needs at least one kind of piece".into()) } else { Ok(Self(all)) }
+    }
+}
+impl Serialize for Pieces {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.names().serialize(s)
+    }
+}
+impl<'a> Deserialize<'a> for Pieces {
+    fn deserialize<D: serde::Deserializer<'a>>(d: D) -> Result<Self, D::Error> {
+        let names = Vec::<String>::deserialize(d)?;
+        Self::named(names.iter().map(String::as_str)).map_err(serde::de::Error::custom)
+    }
+}
+
 /// What the random generator makes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum World {
     #[default]
     Flower,
@@ -46,13 +112,15 @@ impl World {
 }
 
 /// Everything that is decided before chance does the rest.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Order {
     pub world: World,
     pub colours: Colours,
     /// For flowers: close again at the end.
     pub closes: bool,
     pub mirrors: Mirrors,
+    pub pieces: Pieces,
     pub trails: Trails,
 }
 impl Order {
@@ -60,7 +128,7 @@ impl Order {
     pub fn make(&self, seed: u64, picture: Option<(u32, u32)>) -> Project {
         match self.world {
             World::Flower => flower::grow_for(seed, flower::Wish { colours: self.colours, closes: self.closes }, picture),
-            World::Kaleidoscope => kaleidoscope(seed, self.colours, self.mirrors, picture),
+            World::Kaleidoscope => kaleidoscope(seed, self.colours, self.mirrors, self.pieces, picture),
             World::Planets => planetarium(seed, self.colours, self.trails, picture),
         }
     }
@@ -80,7 +148,7 @@ impl Order {
 }
 
 /// Half the size of the space everything moves in.
-const REACH: f32 = 5.0;
+pub(crate) const REACH: f32 = 5.0;
 
 /// The colours of one world, `n` of them.
 fn paints(d: &mut Dice, colours: Colours, n: usize) -> Vec<Tint> {
@@ -142,7 +210,7 @@ fn run(p: &mut Project, duration: f32, morph: f32, camera_motion: CameraMotion) 
 }
 
 /// Small pieces that fall between mirrors, turn after turn.
-pub fn kaleidoscope(seed: u64, colours: Colours, mirrors: Mirrors, picture: Option<(u32, u32)>) -> Project {
+pub fn kaleidoscope(seed: u64, colours: Colours, mirrors: Mirrors, pieces: Pieces, picture: Option<(u32, u32)>) -> Project {
     let d = &mut Dice(mix(seed ^ 0xCA1E_1D05));
     let round = match mirrors {
         Mirrors::Any => d.chance(0.6),
@@ -177,13 +245,22 @@ pub fn kaleidoscope(seed: u64, colours: Colours, mirrors: Mirrors, picture: Opti
         s(ShapeKind::Frame, 0.8, 0.8, 0.8, 100.0),
     ];
     let families = [&bands[..], &strings[..], &stones[..]];
-    let mut kinds: Vec<(usize, usize)> = [0, 1, 2].map(|f| (f, d.count(0, families[f].len() as i32 - 1) as usize)).to_vec();
+    // Those of each family that were chosen.
+    let mut number = 0..Pieces::ALL.len();
+    let chosen = families.map(|f| (0..f.len()).zip(&mut number).filter(|(_, n)| pieces.has(*n)).map(|(k, _)| k).collect::<Vec<usize>>());
+    let mut kinds: Vec<(usize, usize)> = (0..3).filter(|f| !chosen[*f].is_empty()).map(|f| (f, d.pick(&chosen[f]))).collect();
     for _ in 0..d.count(1, 4) {
         let f = d.pick(&[0, 1, 2, 2, 2]);
-        let more = (f, d.count(0, families[f].len() as i32 - 1) as usize);
+        if chosen[f].is_empty() {
+            continue;
+        }
+        let more = (f, d.pick(&chosen[f]));
         if !kinds.contains(&more) {
             kinds.push(more);
         }
+    }
+    if chosen.iter().map(Vec::len).sum::<usize>() <= Pieces::FEW {
+        kinds = (0..3).flat_map(|f| chosen[f].iter().map(move |k| (f, *k))).collect();
     }
     kinds.sort_by_key(|k| mix(seed ^ (k.0 * 100 + k.1) as u64));
     let depth = match fold_mode {
@@ -335,11 +412,38 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for i in 0..24u64 {
             let (colours, mirrors) = (Colours::ALL[i as usize % 4].0, Mirrors::ALL[i as usize % 3].0);
-            let p = kaleidoscope(i, colours, mirrors, None);
-            assert_eq!(p, kaleidoscope(i, colours, mirrors, None));
+            let p = kaleidoscope(i, colours, mirrors, Pieces::default(), None);
+            assert_eq!(p, kaleidoscope(i, colours, mirrors, Pieces::default(), None));
             assert!(seen.insert(p.to_json()));
             check(&p, &format!("kaleidoscope {i}"));
         }
+    }
+
+    #[test]
+    fn only_chosen_pieces_fall_in_a_kaleidoscope() {
+        let kinds = |p: &Project| (0..=p.objects.len()).map(|n| p.shape_of(n).kind.label()).collect::<std::collections::HashSet<_>>();
+        let of = |seed: u64, names: &[&str]| kaleidoscope(seed, Colours::Any, Mirrors::Any, Pieces::named(names.iter().copied()).unwrap(), None);
+        for seed in 0..12 {
+            assert_eq!(kinds(&of(seed, &["hearts", "Flat stars"])), ["Heart", "Star"].into());
+            for i in 0..Pieces::ALL.len() {
+                let p = of(seed, &[Pieces::ALL[i]]);
+                assert!(p.objects.is_empty());
+                if seed == 0 {
+                    check(&p, Pieces::ALL[i]);
+                }
+                // All but one, where chance still chooses.
+                let mut rest = Pieces::default();
+                rest.set(i, false);
+                let q = kaleidoscope(seed, Colours::Any, Mirrors::Any, rest, None);
+                // Both ribbons are petals.
+                assert!([2, 6].contains(&i) || !kinds(&q).contains(p.shape.kind.label()), "{}", Pieces::ALL[i]);
+                assert!((1..8).contains(&(q.objects.len() + 1)));
+            }
+        }
+        assert!(Pieces::named(["teapots"]).is_err() && Pieces::named([]).is_err());
+        let mut last = Pieces::only(3);
+        last.set(3, false);
+        assert!(last.has(3));
     }
 
     #[test]

@@ -847,6 +847,8 @@ impl Default for Chance {
 pub struct Shape {
     #[serde(rename = "type")]
     pub kind: ShapeKind,
+    /// A flower, kaleidoscope or planetarium in place of the shape.
+    pub guest: Option<crate::guest::Guest>,
     pub mesh_path: String,
     pub size_x: f32,
     pub size_y: f32,
@@ -890,6 +892,7 @@ impl Default for Shape {
     fn default() -> Self {
         Self {
             kind: ShapeKind::Cube,
+            guest: None,
             mesh_path: String::new(),
             size_x: 2.0,
             size_y: 2.0,
@@ -1613,6 +1616,9 @@ pub struct Object {
     pub colors: [Rgb; 3],
     pub shape: Shape,
     pub transform: Transform,
+    /// Set for the parts of a guest, in a scene that was unfolded.
+    #[serde(skip)]
+    pub within: Option<crate::guest::Within>,
 }
 impl Default for Object {
     fn default() -> Self {
@@ -1633,6 +1639,7 @@ impl Default for Object {
             colors: [[54, 166, 255], [255, 191, 0], [255, 92, 138]],
             shape: Shape::default(),
             transform: Transform { iterations: 1.0, ..Transform::default() },
+            within: None,
         }
     }
 }
@@ -2103,6 +2110,9 @@ impl Project {
             *self.shape_mut(n) = shape;
             *self.start_mut(n) = t;
         }
+        // From now on this is the first frame.
+        let second = pose.frame / self.animation.fps;
+        self.shapes_mut().filter_map(|s| s.guest.as_mut()).for_each(|g| g.start -= second);
         self.keyframes = Keyframes::default();
         // Nothing moves any more.
         self.view.audio_file.clear();
@@ -2529,7 +2539,7 @@ impl Project {
     pub fn echoes(&self, object: usize) -> Vec<usize> {
         let form = |n: usize| {
             let s = self.shape_of(n);
-            (s.kind, s.structure, s.fold_mode, &s.mesh_path)
+            (s.kind, s.structure, s.fold_mode, &s.mesh_path, s.guest.map(|g| (g.order, g.code)))
         };
         let next = |on: usize| (1..=self.objects.len()).find(|n| self.parent_of(*n) == Some(on) && form(*n) == form(on));
         std::iter::successors(next(object), |n| next(*n)).collect()
@@ -2703,6 +2713,10 @@ impl Project {
             }
             first.onto(s);
             c(&mut s.shine, 0.0, 4.0);
+            if let Some(g) = &mut s.guest {
+                c(&mut g.start, -3600.0, 3600.0);
+                c(&mut g.speed, 0.0, 20.0);
+            }
             effects(Some(&mut s.tail), Some(&mut s.wave), Some(&mut s.magnet), Some(&mut s.surface));
             c(&mut s.dance.ripple, 0.0, 10.0);
             for step in s.dance.steps_mut() {

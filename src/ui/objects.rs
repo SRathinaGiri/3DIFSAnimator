@@ -3,7 +3,10 @@
 use super::thumbs::{miniature, signature, studio};
 use super::{App, Show, Tab, style::*};
 use crate::project::{Shape, Sides, *};
+use crate::flower;
+use crate::guest::Guest;
 use crate::presets;
+use crate::worlds::{Order, World};
 use eframe::egui::*;
 
 /// New objects are thinned out rather than asking for more copies than this.
@@ -14,7 +17,13 @@ enum Wish {
     Delete(usize),
     Level(usize),
     Shape(usize, ShapeKind),
+    Guest(usize, World),
     Fold(usize),
+}
+
+/// One that has never existed.
+fn fresh(world: World) -> Guest {
+    Guest::new(Order { world, ..Order::default() }, flower::new_seed())
 }
 
 /// What an entry or exit does in a few words.
@@ -31,6 +40,10 @@ impl App {
 
     pub(super) fn object_name(&self, n: usize) -> String {
         let s = self.project.shape_of(n);
+        if let Some(g) = s.guest {
+            let name = World::ALL.iter().find(|w| w.0 == g.order.world).map_or("", |w| w.1);
+            return format!("{} {name}", self.object_number(n));
+        }
         if s.kind == ShapeKind::Text || s.structure == StructureKind::Writing {
             let words: String = s.text.says.split_whitespace().collect::<Vec<_>>().join(" ");
             let short: String = words.chars().take(12).collect();
@@ -282,6 +295,7 @@ impl App {
             Some(Wish::Delete(n)) => self.delete_object(n),
             Some(Wish::Level(n)) => self.add_level(n),
             Some(Wish::Shape(n, kind)) => self.grow_shape(n, kind),
+            Some(Wish::Guest(n, world)) => self.add_guest(Some(n), fresh(world)),
             Some(Wish::Fold(n)) => {
                 if !self.folded.remove(&n) {
                     if self.project.family(n).contains(&self.object) {
@@ -303,6 +317,13 @@ impl App {
                 let n = self.project.add_object(Object { parent: None, size: 1.0, position: [6.0 * alone as f32, 0.0, 0.0], ..Object::default() });
                 self.choose_new(n);
             }
+            ui.horizontal(|ui| {
+                for (world, name) in World::ALL {
+                    if ui.add(Button::new(name).min_size(vec2(0.0, 24.0))).on_hover_text("Stand a new one next to the others, as one object with its own animation. The Shape tab changes it, and the Random tab shows more to choose from.").clicked() {
+                        self.add_guest(None, fresh(world));
+                    }
+                }
+            });
         });
         if self.project.objects.is_empty() {
             note(ui, "Press + on an object to grow something on it.");
@@ -384,6 +405,9 @@ impl App {
         alone.shape.tail = Tail::default();
         let sig = signature(&(&alone.shape, &alone.transform, &alone.material));
         let picture = self.thumbs.get(ui.ctx(), &self.state, &format!("object{n}"), sig, || {
+            if let Some(g) = &mut alone.shape.guest {
+                g.at_its_best();
+            }
             let p = miniature(alone);
             let pose = crate::timeline::pose_at(&p, 0);
             (p, pose)
@@ -449,6 +473,11 @@ impl App {
                         }
                     }
                     ui.end_row();
+                }
+                for (world, name) in World::ALL {
+                    if ui.add(Button::new(name).min_size(vec2(100.0, 0.0))).clicked() {
+                        wish = Some(Wish::Guest(n, world));
+                    }
                 }
             });
         });
@@ -612,6 +641,7 @@ impl App {
             });
         }
 
+        let guest = self.project.is_guest(self.object);
         let o = &mut self.project.objects[index];
         let default = Object::default();
         if parent.is_some() {
@@ -637,9 +667,11 @@ impl App {
         let [x, y, z] = &mut o.turn;
         xyz(ui, "Turn", [x, y, z], 0.5, -3600.0..=3600.0, "°", "Turn the whole object where it stands");
 
-        heading(ui, "Colours");
-        ui.checkbox(&mut o.own_colors, "Its own colours").on_hover_text("Otherwise it shares the scene's colours");
-        if o.own_colors {
+        if !guest {
+            heading(ui, "Colours");
+            ui.checkbox(&mut o.own_colors, "Its own colours").on_hover_text("Otherwise it shares the scene's colours");
+        }
+        if o.own_colors && !guest {
             grid(ui, 5, 0.3, presets::PALETTES.len(), |ui, size, i| {
                 let (name, c) = presets::PALETTES[i];
                 let r = tile(ui, size, "", o.colors == c, |p, r, _| gradient_bar(p, r.with_max_y(r.max.y + 14.0).shrink(3.0), c));

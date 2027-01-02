@@ -760,7 +760,7 @@ impl App {
         match crate::mesh::import(&path) {
             Ok(_) => {
                 // The Shape tab calls this with the chosen object in the main form's place.
-                self.project.shape.kind = ShapeKind::Custom;
+                (self.project.shape.kind, self.project.shape.guest) = (ShapeKind::Custom, None);
                 self.project.shape.mesh_path = path.to_string_lossy().into_owned();
                 self.renderer.reload_mesh();
                 self.tab = Tab::Shape;

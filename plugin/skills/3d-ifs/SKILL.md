@@ -41,7 +41,7 @@ object with its own `fold_count`, `petal` and `raise`. A still or a 3D model nee
 `--frame`, because the flower starts as a bud.
 
 **Kaleidoscopes and planets** work the same way, with codes and `--colours`.
-`--kaleidoscope` takes `--mirrors round` or `ball`; `--planets` takes `--trails none`,
+`--kaleidoscope` takes `--mirrors round` or `ball` and `--pieces "hearts,rings"`; `--planets` takes `--trails none`,
 `tails`, `spirograph` or `strings`. Tails repeat without a jump. In the JSON, all objects
 of one world share `chance.seed`, `structure_depth` and `morph`: change those together.
 

@@ -238,6 +238,9 @@ impl App {
 
     /// Choose what the copies melt into during a move.
     fn becomes(&mut self, ui: &mut Ui, index: usize) {
+        if self.project.is_guest(0) {
+            return;
+        }
         heading(ui, "Shape");
         let now = self.project.keyframes.items[index].config.transform.becomes;
         let before = self.project.forms_before(0, index).pop().map(|s| s.kind).unwrap_or_default();

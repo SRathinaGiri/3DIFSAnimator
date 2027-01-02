@@ -4,10 +4,11 @@
 use crate::motion::{Dice, mix};
 use crate::presets;
 use crate::project::*;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// How the petals are coloured.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Colours {
     /// The flower decides for itself.
     #[default]

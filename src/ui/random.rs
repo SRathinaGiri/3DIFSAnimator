@@ -2,15 +2,18 @@
 
 use super::{App, look, style::*, thumbs::miniature};
 use crate::flower::{self, Colours};
-use crate::project::*;
+use crate::guest::Guest;
+use crate::project::{Shape, *};
 use crate::timeline;
-use crate::worlds::{Mirrors, Order, Trails, World};
+use crate::worlds::{Mirrors, Order, Pieces, Trails, World};
 use eframe::egui::*;
 
 const OFFERED: usize = 8;
 
 #[derive(Default)]
 pub struct Garden {
+    /// Put what is made into the scene, as one object.
+    inside: bool,
     order: Order,
     /// Seeds shown to choose from.
     offered: Vec<u64>,
@@ -42,9 +45,46 @@ fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, all: &[(T, &str)]) ->
     *value != before
 }
 
+/// What falls in a kaleidoscope, each to tick. Returns true when that changed.
+fn pieces(ui: &mut Ui, now: &mut Pieces) -> bool {
+    let before = *now;
+    let inside = now.names().len();
+    let title = if *now == Pieces::default() { "Pieces inside: all".into() } else { format!("Pieces inside: {inside} of {}", Pieces::ALL.len()) };
+    ui.add_space(4.0);
+    CollapsingHeader::new(RichText::new(title).strong()).id_salt("pieces").show(ui, |ui| {
+        ui.columns_const(|columns: &mut [Ui; 2]| {
+            for (i, name) in Pieces::ALL.iter().enumerate() {
+                let ui = &mut columns[i % 2];
+                let mut on = now.has(i);
+                let last = on && inside == 1;
+                let r = ui.add_enabled(!last, Checkbox::new(&mut on, *name)).on_hover_text("Right-click for this one only").on_disabled_hover_text("Something has to be inside");
+                if r.changed() {
+                    now.set(i, on);
+                }
+                if r.secondary_clicked() {
+                    *now = Pieces::only(i);
+                }
+            }
+        });
+        if *now != Pieces::default() && ui.button("All of them").clicked() {
+            *now = Pieces::default();
+        }
+        note(ui, "Up to seven ticked are all inside. Of more, chance takes a few each time.");
+    });
+    *now != before
+}
+
 impl App {
     fn grow_random(&mut self, seed: u64) {
         let order = self.garden.order;
+        if self.garden.inside {
+            if self.project.objects.len() < MAX_OBJECTS {
+                self.add_guest(None, Guest::new(order, seed));
+            } else {
+                self.say(format!("A scene holds up to {} objects.", MAX_OBJECTS + 1), true);
+            }
+            return;
+        }
         self.garden.current = Some((order.world, seed));
         let v = &self.settings.view;
         let picture = (v.render_width as u32, v.render_height as u32);
@@ -54,7 +94,88 @@ impl App {
         self.play();
     }
 
+    /// Let a guest stand in the scene, or grow on an object.
+    pub(super) fn add_guest(&mut self, on: Option<usize>, guest: Guest) {
+        const SIZE: f32 = 5.0;
+        let alone = self.project.listed().filter(|n| self.project.parent_of(*n).is_none()).count();
+        let shape = Shape { guest: Some(guest), size_x: SIZE, size_y: SIZE, size_z: SIZE, ..Shape::default() };
+        let n = self.project.add_object(match on {
+            // It looks up by itself, and outwards on another.
+            Some(_) => Object { parent: on, shape, turn: [0.0, 90.0, 0.0], ..Object::default() },
+            None => Object { parent: None, shape, size: 1.0, position: [6.0 * alone as f32, 0.0, 0.0], ..Object::default() },
+        });
+        self.choose_new(n);
+        // It begins when it comes in.
+        let comes = self.project.stay_of(self.object).0.map_or(0.0, |i| timeline::segment_start(&self.project, i) as f32 / self.project.animation.fps);
+        if let Some(g) = &mut self.project.shape_mut(self.object).guest {
+            g.start = comes;
+        }
+    }
+
+    /// The Shape tab of an object that is a guest.
+    pub(super) fn guest_controls(&mut self, ui: &mut Ui, mut g: Guest) {
+        let wide = ui.available_width();
+        let world = g.order.world;
+        if choice(ui, &mut g.order.world, &World::ALL) {
+            g.again = Guest::new(g.order, g.code).again;
+        }
+        ui.add_space(2.0);
+        let another = Button::new(RichText::new("Another one").strong().color(look().on_accent)).fill(look().accent);
+        if ui.add_sized([wide, 30.0], another).on_hover_text("One that has never existed, in the same place and with the same moves").clicked() {
+            g.code = flower::new_seed();
+        }
+        heading(ui, "Colours");
+        choice(ui, &mut g.order.colours, &Colours::ALL);
+        match world {
+            World::Flower => {
+                if ui.checkbox(&mut g.order.closes, "Close again at the end").changed() {
+                    g.again = g.order.closes;
+                }
+            }
+            World::Kaleidoscope => {
+                heading(ui, "Mirrors");
+                choice(ui, &mut g.order.mirrors, &Mirrors::ALL);
+                pieces(ui, &mut g.order.pieces);
+            }
+            World::Planets => {
+                heading(ui, "Trails");
+                choice(ui, &mut g.order.trails, &Trails::ALL);
+            }
+        }
+        heading(ui, "Its own animation");
+        slider(ui, "Begins at", &mut g.start, 0.0..=30.0, 0.0, " s", "Second of the scene at which it begins to open, fall or travel. Until then it waits.");
+        slider(ui, "Speed", &mut g.speed, 0.0..=4.0, 1.0, "x", "1 is as fast as in a scene of its own, 0 holds it still");
+        ui.checkbox(&mut g.again, "Again and again").on_hover_text("Begins anew when it is over. Otherwise it stays as it is at the end.");
+        heading(ui, "Code");
+        ui.horizontal(|ui| {
+            let code = flower::code(g.code);
+            ui.label(RichText::new(&code).monospace());
+            if ui.button("Copy").clicked() {
+                ui.ctx().copy_text(code);
+                self.say("Code copied", false);
+            }
+        });
+        heading(ui, "Proportions");
+        let s = &mut self.project.shape;
+        s.guest = Some(g);
+        let mut size = s.size_x.max(s.size_y).max(s.size_z);
+        let before = size;
+        if slider(ui, "Size", &mut size, 0.5..=20.0, 5.0, "", "Width of the whole") {
+            let k = (size / before).clamp(0.01, 100.0);
+            [&mut s.size_x, &mut s.size_y, &mut s.size_z].into_iter().for_each(|v| *v *= k);
+        }
+        ui.add_space(6.0);
+        if ui.add_sized([wide, 26.0], Button::new("Use an ordinary shape instead")).on_hover_text("Its place, pattern and moves stay").clicked() {
+            (s.guest, s.size_x, s.size_y, s.size_z) = (None, 2.0, 2.0, 2.0);
+        }
+        note(ui, "It counts as one object: patterns, symmetry, paths, entries and exits take all of it along. The light and the backdrop are those of the scene.");
+    }
+
     pub(super) fn random_tab(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.garden.inside, false, "As a new scene").on_hover_text("It replaces the scene and brings its own light, backdrop and camera");
+            ui.selectable_value(&mut self.garden.inside, true, "Into this scene").on_hover_text("It joins the scene as one object, next to what is already there");
+        });
         let order = &mut self.garden.order;
         let mut changed = choice(ui, &mut order.world, &World::ALL);
         ui.add_space(2.0);
@@ -65,7 +186,7 @@ impl App {
             World::Planets => ("Make new planets", "planetarium"),
         };
         let button = Button::new(RichText::new(action).size(15.0).strong().color(look().on_accent)).fill(look().accent);
-        if ui.add_sized([ui.available_width(), 38.0], button).on_hover_text("Every press makes one that has never existed. Undo brings yours back.").clicked() {
+        if ui.add_sized([ui.available_width(), 38.0], button).on_hover_text(if self.garden.inside { "Every press adds one that has never existed" } else { "Every press makes one that has never existed. Undo brings yours back." }).clicked() {
             self.grow_random(flower::new_seed());
         }
 
@@ -79,6 +200,7 @@ impl App {
             World::Kaleidoscope => {
                 heading(ui, "Mirrors");
                 changed |= choice(ui, &mut order.mirrors, &Mirrors::ALL);
+                changed |= pieces(ui, &mut order.pieces);
                 note(ui, "Beads, strings, bands and Mobius strips fall between mirrors. With every turn they land in a new pattern.");
             }
             World::Planets => {
@@ -102,7 +224,7 @@ impl App {
             self.garden.offered = (0..OFFERED).map(|_| flower::new_seed()).collect();
         }
         let order = Order { closes: false, ..self.garden.order };
-        let sig = order.world as u64 | (order.colours as u64) << 4 | (order.mirrors as u64) << 8 | (order.trails as u64) << 12;
+        let sig = order.world as u64 | (order.colours as u64) << 4 | (order.mirrors as u64) << 8 | (order.trails as u64) << 12 | order.pieces.bits() << 16;
         grid(ui, 2, 0.72, OFFERED, |ui, size, i| {
             let seed = self.garden.offered[i];
             let chosen = self.garden.current == Some((world, seed));
