@@ -45,8 +45,16 @@ Try a few frames first. That shows how long the whole will take:
 ./ifs-render my-project.ifs --size 1920x1080 -o film.mp4
 ```
 
-Should the connection break, the program would end with it. Start it within `tmux`, or write single
-pictures by giving a folder as the output. With `--frames`, several machines can share the work.
+Should the connection break, the program would end with it, so start it within `tmux`. A film that is
+stopped halfway is lost, and so are single pictures. For a long one, make parts that stay once they
+are done. Several machines can share them too:
+
+```
+./ifs-render my-project.ifs --size 1920x1080 --frames 0-899 -o part1.mp4
+./ifs-render my-project.ifs --size 1920x1080 --frames 900-1799 -o part2.mp4
+printf "file part1.mp4\nfile part2.mp4\n" > parts.txt
+ffmpeg -f concat -i parts.txt -c copy film.mp4
+```
 
 If a note says that no graphics card is used, stop: the processor draws, and you pay for a card that
 does nothing. When you are done, copy the film back and delete your files on the machine.

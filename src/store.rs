@@ -234,8 +234,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ifs-publish-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // The second one is new, the others are there; the first in other letters.
-        for name in ["A0.PNG", "a2.png", "a3.png"] {
+        // The second one is new, the others are there; the first in other letters,
+        // which makes it another file except on Windows.
+        for name in [if cfg!(windows) { "A0.PNG" } else { "a0.png" }, "a2.png", "a3.png"] {
             std::fs::write(dir.join(name), format!("old {name}")).unwrap();
         }
         let before = all_in(&dir);
@@ -283,7 +284,7 @@ mod tests {
         let (shop, moves) = ready(yes);
         shop.publish(&moves).unwrap();
         let after = all_in(&dir);
-        assert!(after.iter().all(|f| f.1 == "new") && after.len() == if cfg!(windows) { 4 } else { 5 }, "{after:?}");
+        assert!(after.iter().all(|f| f.1 == "new") && after.len() == 4, "{after:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
