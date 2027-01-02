@@ -1087,6 +1087,9 @@ pub struct Transform {
     /// Its eye was closed in this move: it is gone from its first picture on,
     /// whatever its entry and exit say. They are kept for when it opens again.
     pub hidden: bool,
+    /// How much of it was missing at the start before its eye was closed there.
+    /// Only for the start.
+    pub absent_before: f32,
     #[serde(skip)]
     pub passing: Passing,
     /// Degrees each copy is lifted out of the flat plane about the centre, from
@@ -1176,6 +1179,7 @@ impl Transform {
         enters: None,
         leaves: None,
         hidden: false,
+        absent_before: 0.0,
         passing: Passing { away: 0.0, fade: 0.0, fewer: 0.0, off: [0.0; 3] },
         raise: 0.0,
         raise_step: 0.0,
@@ -1259,6 +1263,7 @@ impl Transform {
             enters: None,
             leaves: None,
             hidden: false,
+            absent_before: 0.0,
             grip: 0.0,
             scatter: 0.0,
             flies: None,
@@ -1307,6 +1312,7 @@ impl Transform {
             enters: None,
             leaves: None,
             hidden: false,
+            absent_before: 0.0,
             passing: Passing::default(),
             raise: self.raise + step.raise,
             raise_step: self.raise_step + step.raise_step,
@@ -1360,6 +1366,7 @@ impl Transform {
             enters: None,
             leaves: None,
             hidden: false,
+            absent_before: 0.0,
             passing: Passing::default(),
             raise: l(self.raise, o.raise),
             raise_step: l(self.raise_step, o.raise_step),
@@ -2407,13 +2414,19 @@ impl Project {
             }
             match index {
                 _ if self.eye(object, index) => {}
-                None | Some(0) => self.start_mut(object).absent = 0.0,
+                None | Some(0) => {
+                    let t = self.start_mut(object);
+                    (t.absent, t.absent_before) = (t.absent_before, 0.0);
+                }
                 Some(i) => self.step_mut(object, i).enters = Some(Passage::CUT),
             }
         } else {
             let plain = self.start_of(object).absent == 0.0;
             match index {
-                None => self.start_mut(object).absent = 1.0,
+                None => {
+                    let t = self.start_mut(object);
+                    (t.absent_before, t.absent) = (t.absent, 1.0);
+                }
                 // What opening it would add again is not worth keeping.
                 Some(0) if plain && self.step_of(object, 0).enters.is_none() => self.start_mut(object).absent = 1.0,
                 Some(i) if i > 0 && self.passages(object, i).0 == Some(Passage::CUT) => self.step_mut(object, i).enters = None,
@@ -2442,7 +2455,8 @@ impl Project {
         }
         let from_start = index == 0 && entry.is_cut();
         if index == 0 {
-            self.start_mut(object).absent = if from_start { entry.less } else { 1.0 };
+            let t = self.start_mut(object);
+            (t.absent, t.absent_before) = (if from_start { entry.less } else { 1.0 }, 0.0);
         }
         let t = self.step_mut(object, index);
         (t.enters, t.hidden) = ((!from_start).then_some(entry), false);
@@ -2456,7 +2470,7 @@ impl Project {
 
     /// The moves during which an object first comes in and then goes, if any.
     pub fn stay_of(&self, object: usize) -> (Option<usize>, Option<usize>) {
-        let arrives = if self.start_of(object).absent > 0.5 { self.stays(object).position(|s| s.0.is_some()) } else { None };
+        let arrives = if self.start_of(object).absent > GONE { self.stays(object).position(|s| s.0.is_some()) } else { None };
         let leaves = self.stays(object).position(|s| s.1.is_some());
         (arrives, leaves)
     }
@@ -2471,7 +2485,8 @@ impl Project {
         // Later comings and goings stay as they are.
         let last = leaves.map_or(usize::MAX, |l| l.max(arrives.unwrap_or(0)).max(was.1.unwrap_or(0)));
         let leaves = leaves.filter(|l| arrives.is_none_or(|a| *l > a));
-        self.start_mut(object).absent = if arrives.is_some() { 1.0 } else { 0.0 };
+        let t = self.start_mut(object);
+        (t.absent, t.absent_before) = (if arrives.is_some() { 1.0 } else { 0.0 }, 0.0);
         for i in 0..self.keyframes.items.len() {
             let t = self.step_mut(object, i);
             if i <= last {
@@ -2794,6 +2809,8 @@ impl Project {
             let max = MAX_ITERATIONS as f32;
             c(&mut t.iterations, if step { -max } else { 1.0 }, max);
             c(&mut t.absent, if step { -1.0 } else { 0.0 }, 1.0);
+            // Only what is gone has something to come back to.
+            c(&mut t.absent_before, 0.0, if step || t.absent <= GONE { 0.0 } else { GONE });
             c(&mut t.grip, if step { -1.0 } else { 0.0 }, 1.0);
             c(&mut t.scatter, if step { -1.0 } else { 0.0 }, 1.0);
             if let Some(f) = &mut t.flies {
@@ -3210,6 +3227,40 @@ mod tests {
         // One that waited for its turn takes over, and after the last move nothing can.
         assert_eq!(after(Transform { enters: Some(Passage::CUT), ..still }, 1), (40.0, 0.0));
         assert_eq!(after(still, 0), (40.0, 100.0));
+    }
+
+    #[test]
+    fn the_eye_at_the_start_keeps_how_much_was_there() {
+        for n in 0..3 {
+            for less in [0.0, 0.4, 0.501, 0.8, GONE] {
+                let mut p = Project::default();
+                p.objects = vec![Object::default(), Object { parent: None, ..Object::default() }];
+                p.start_mut(n).absent = less;
+                p.sanitize();
+                let was = p.clone();
+                assert!(p.eye(n, None) && crate::ifs::requested_copies(&p, &crate::timeline::pose_at(&p, 0))[n] > 0, "{n} {less}");
+                p.set_eye(n, None, false);
+                p = Project::from_json(&p.to_json()).unwrap();
+                assert!(!p.eye(n, None) && crate::ifs::requested_copies(&p, &crate::timeline::pose_at(&p, 0))[n] == 0, "{n} {less}");
+                p.set_eye(n, None, true);
+                assert!(p == was, "{n} {less}");
+            }
+        }
+    }
+
+    /// What is there from the start, however little of it, does not arrive later.
+    #[test]
+    fn what_returns_was_there_before() {
+        for less in [0.0, 0.5, 0.501, 0.8, GONE, 1.0] {
+            let mut p = Project::default();
+            p.objects = vec![Object::default()];
+            p.keyframes.items = vec![Keyframe::default(); 4];
+            p.sanitize();
+            p.start_mut(1).absent = less;
+            p.step_mut(1, 1).leaves = Some(Passage::GROW);
+            p.step_mut(1, 3).enters = Some(Passage::GROW);
+            assert_eq!(p.stay_of(1).0, (less > GONE).then_some(3), "{less}");
+        }
     }
 
     #[test]

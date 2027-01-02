@@ -957,6 +957,11 @@ fn presence(pose: &Pose, n: usize) -> f32 {
     (1.0 - pose.of(n).absent).max(0.0)
 }
 
+/// Whether nothing of an object is there, as the eyes of the editor see it.
+fn gone(pose: &Pose, n: usize) -> bool {
+    pose.of(n).absent > crate::project::GONE
+}
+
 /// The copies of a parent an object grows on.
 fn used(p: &Project, n: usize, parent: &[Part]) -> Vec<Part> {
     let every = if n == 0 { 1 } else { p.objects[n - 1].every.max(1) as usize };
@@ -1143,7 +1148,7 @@ fn waving(p: &Project, pose: &Pose, n: usize, parent: &[Part], forms: &Forms, so
             }
             let mut then = clock.pose(&film, pose.frame);
             let presence = presence(&then, n);
-            if presence < 1e-3 {
+            if gone(&then, n) {
                 return vec![];
             }
             if costly {
@@ -1266,7 +1271,7 @@ pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
     let above = p.parent_of(n).map_or(vec![], |a| used(p, n, &copies_at(p, &seen(p, pose, n), a)));
     let presence = presence(pose, n);
     let waves = waves_now(p, pose, n);
-    if presence < 1e-3 && !waves {
+    if gone(pose, n) && !waves {
         return vec![];
     }
     let mut spots = spots(p, pose, n, &above, None);
@@ -1289,7 +1294,7 @@ pub(crate) fn copies_at(p: &Project, pose: &Pose, n: usize) -> Vec<Part> {
 
 /// How many copies [`copies_at`] would make.
 pub(crate) fn copies_count(p: &Project, pose: &Pose, n: usize) -> usize {
-    if presence(pose, n) < 1e-3 {
+    if gone(pose, n) {
         return 0;
     }
     let own = Forms::asked(p, pose, n);
@@ -1309,7 +1314,7 @@ pub fn requested_copies(p: &Project, pose: &Pose) -> Vec<usize> {
             let on = if o.takes_moves { asked[parent] } else { copies_count(p, &seen(p, pose, n), parent) };
             on.div_ceil(o.every.max(1) as usize).saturating_mul(directions(o).len())
         });
-        asked.push(if presence(pose, n) < 1e-3 { 0 } else { own.saturating_mul(places) });
+        asked.push(if gone(pose, n) { 0 } else { own.saturating_mul(places) });
     }
     asked
 }
@@ -1438,7 +1443,7 @@ pub fn build(p: &Project, pose: &Pose, mesh_triangles: &[usize]) -> Instances {
         let presence = presence(pose, n);
         if waves {
             // Every copy comes and goes in its own time.
-        } else if presence < 1e-3 {
+        } else if gone(pose, n) {
             spots.clear();
         } else if presence != 1.0 {
             spots.iter_mut().for_each(|s| s.at.matrix3 *= presence);

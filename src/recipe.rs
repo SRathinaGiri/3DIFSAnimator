@@ -66,12 +66,17 @@ pub struct Cooked {
     pub project: Project,
     /// Things that were accepted but probably not meant.
     pub warnings: Vec<String>,
+    /// The codes of its random scenes that the recipe left open, in order.
+    pub codes: Vec<String>,
 }
 
 #[derive(Default)]
 struct Notes {
     errors: Vec<String>,
     warnings: Vec<String>,
+    codes: Vec<String>,
+    /// Those to take instead of new ones, the last one first.
+    given: Vec<String>,
 }
 
 impl Notes {
@@ -105,9 +110,14 @@ pub fn cook(text: &str) -> Result<Cooked, String> {
 
 /// The same for a picture of the given size, which the framing then suits.
 pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, String> {
+    cook_again(text, picture, &[])
+}
+
+/// The same with the codes that an earlier cooking found, see [`Cooked::codes`].
+pub fn cook_again(text: &str, picture: Option<(u32, u32)>, codes: &[String]) -> Result<Cooked, String> {
     let recipe: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
     let Value::Object(mut recipe) = recipe else { return Err("a recipe is a JSON object: { ... }".into()) };
-    let mut notes = Notes::default();
+    let mut notes = Notes { given: codes.iter().rev().cloned().collect(), ..Notes::default() };
     recipe.remove("about");
 
     // What the recipe builds on.
@@ -419,7 +429,7 @@ pub fn cook_for(text: &str, picture: Option<(u32, u32)>) -> Result<Cooked, Strin
             g.size = asked.size;
         }
     }
-    Ok(Cooked { project, warnings: notes.warnings })
+    Ok(Cooked { project, warnings: notes.warnings, codes: notes.codes })
 }
 
 /// Where a recipe says what a move does to an object.
@@ -687,7 +697,9 @@ fn guest(notes: &mut Notes, at: &str, full: &mut Value, patch: &mut Value) {
         o.entry("again").or_insert(json!(!once || closes));
         let code = o.entry("code").or_insert(json!("new"));
         if code == "new" {
-            *code = json!(flower::code(flower::new_seed()));
+            let new = notes.given.pop().unwrap_or_else(|| flower::code(flower::new_seed()));
+            *code = json!(new);
+            notes.codes.push(new);
         } else if code.as_str().and_then(flower::seed).is_none() {
             notes.error(&format!("{at}.code"), "needs \"new\" or a code such as \"1A2B-3C4D-5E6F7\"");
         }
@@ -1218,6 +1230,16 @@ fn idle(notes: &mut Notes, p: &Project) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A film that was stopped has to go on with the flowers it began with.
+    #[test]
+    fn a_recipe_left_to_chance_can_be_cooked_again() {
+        let text = r#"{"objects": [{"parent": null, "shape": {"guest": "Flower"}}, {"parent": null, "shape": {"guest": {"world": "Galaxy", "code": "new"}}}, {"parent": null, "shape": {"guest": {"world": "Tree", "code": "1A2B-3C4D-5E6F7"}}}], "moves": [{"seconds": 5}]}"#;
+        let (a, b) = (cook(text).unwrap(), cook(text).unwrap());
+        assert!(a.codes.len() == 2 && a.codes != b.codes && a.project != b.project);
+        let again = cook_again(text, None, &a.codes).unwrap();
+        assert!(again.project == a.project && again.codes == a.codes);
+    }
 
     #[test]
     fn a_guest_is_named_or_described() {

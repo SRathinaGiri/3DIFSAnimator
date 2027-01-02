@@ -34,6 +34,33 @@ fn beside(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// What a name given by [`beside`] stands for, or nothing for other names.
+pub fn draft_of(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let (stem, end) = name.rsplit_once(".partial")?;
+    let (stem, number) = stem.rsplit_once('.')?;
+    let (process, count) = number.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(process) && digits(count) && (end.is_empty() || end.starts_with('.'))).then(|| format!("{stem}{end}"))
+}
+
+/// Delete a [`Draft`] or [`Workshop`] of a program that was killed. One that
+/// holds earlier files of someone stays.
+pub fn sweep(path: &Path) {
+    if draft_of(path).is_none() {
+        return;
+    }
+    if !path.is_dir() {
+        let _ = std::fs::remove_file(path);
+    } else if !path.join(EARLIER).exists() {
+        for file in std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))) {
+            let _ = std::fs::remove_file(file);
+        }
+        // Only if it is empty now.
+        let _ = std::fs::remove_dir(path);
+    }
+}
+
 /// A new file that takes the place of `path` once it is complete, and vanishes
 /// if it never is.
 pub struct Draft {
@@ -110,6 +137,9 @@ pub fn write_with(path: &Path, fill: impl FnOnce(&mut File) -> std::io::Result<(
     draft.finish()
 }
 
+/// Where a [`Workshop`] puts files aside that are being replaced.
+const EARLIER: &str = "earlier files";
+
 /// A new folder inside `folder` that vanishes with all it holds.
 pub struct Workshop(PathBuf);
 
@@ -148,7 +178,7 @@ impl Workshop {
                 _ => {}
             }
         }
-        let old = self.0.join("earlier files");
+        let old = self.0.join(EARLIER);
         std::fs::create_dir(&old).map_err(|e| said(&old, e))?;
         // Earlier files that were set aside, and new ones that are in place.
         enum Done {

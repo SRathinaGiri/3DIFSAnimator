@@ -675,6 +675,7 @@ fn reversed(p: &Project, index: usize) -> Keyframe {
         flies: (a.scatter > 0.0 && a.flight() != b.flight()).then(|| a.flight()),
         flew: None,
         hidden: false,
+        absent_before: 0.0,
         passing: Passing::default(),
         veered: 0.0,
         rest: back(t.rest, a.rest, b.rest),

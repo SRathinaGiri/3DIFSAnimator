@@ -3,11 +3,16 @@
 use super::settings::{files, size_row};
 use super::{App, style::*};
 use crate::export::{self, Format, Job};
-use crate::project::View;
+use crate::project::{Project, View};
 use crate::render::output_size;
 use crate::{kept, mesh_export, timeline};
 use eframe::egui::*;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Duration, Instant};
+
+/// How long what was found on the disk is shown before looking again.
+const AGAIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
@@ -26,6 +31,17 @@ pub struct State {
     ffmpeg: Option<bool>,
     /// How everything was when the window opened, for Cancel.
     before: Option<(View, Target, Target, Option<(u32, u32)>)>,
+    /// What an earlier export left, and when that was looked up. Doing so reads
+    /// the disk, which is too much for every picture of the window.
+    left: Option<(Instant, Left)>,
+}
+
+#[derive(Clone)]
+struct Left {
+    folder: PathBuf,
+    all: usize,
+    bytes: u64,
+    ready: usize,
 }
 
 /// Every kind of export, by name.
@@ -48,11 +64,23 @@ impl State {
     pub fn new(choice: &str) -> Self {
         let all = Format::ALL.map(Target::Animation).into_iter().chain([Target::Picture, Target::Model]);
         let target = all.into_iter().find(|t| t.name() == choice).unwrap_or(Target::Animation(Format::H264));
-        Self { open: false, target, chosen: target, range: None, ffmpeg: None, before: None }
+        Self { open: false, target, chosen: target, range: None, ffmpeg: None, before: None, left: None }
     }
 
     pub fn choice(&self) -> &'static str {
         self.chosen.name()
+    }
+
+    fn left(&mut self, p: &Project, path: &Path, f: Format, (start, end): (u32, u32)) -> Left {
+        if let Some((_, left)) = self.left.as_ref().filter(|l| l.0.elapsed() < AGAIN) {
+            return left.clone();
+        }
+        let folder = kept::folder(path);
+        let (all, bytes) = kept::all(&folder);
+        let ready = if all > 0 { kept::ready(&folder, &kept::key(p, &export::options_for(p, f)), start, end) } else { 0 };
+        let left = Left { folder, all, bytes, ready };
+        self.left = Some((Instant::now(), left.clone()));
+        left
     }
 }
 
@@ -80,6 +108,9 @@ impl App {
             job.cancel();
         }
         let text = if finishing { "Finishing".to_owned() } else { format!("Exporting {done} / {total}") };
+        if let Some(w) = job.warning() {
+            ui.label(RichText::new("⚠").color(look().accent)).on_hover_text(w);
+        }
         ui.add(ProgressBar::new(done as f32 / total as f32).desired_width(170.0).text(text));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
@@ -105,6 +136,7 @@ impl App {
     pub(super) fn export_window(&mut self, ctx: &Context) {
         if !self.export.open {
             self.export.ffmpeg = None;
+            self.export.left = None;
             return;
         }
         let ffmpeg = *self.export.ffmpeg.get_or_insert_with(|| export::ffmpeg().is_some());
@@ -206,16 +238,24 @@ impl App {
             }
             let busy = self.job.is_some();
             if let (Target::Animation(f), Some(path), false) = (target, &self.path, busy) {
-                let folder = kept::folder(path);
-                let (all, bytes) = kept::all(&folder);
+                let (start, end) = self.export.range.unwrap_or((0, last));
+                let Left { folder, all, bytes, ready } = self.export.left(&self.project, path, f, (start, end));
+                ui.ctx().request_repaint_after(AGAIN);
                 if all > 0 {
                     heading(ui, "From an export that was stopped");
-                    let (start, end) = self.export.range.unwrap_or((0, last));
-                    let ready = kept::ready(&folder, &kept::key(&self.project, &export::options_for(&self.project, f)), start, end);
                     let size = format!("{all} finished frames take {} MB", bytes.div_ceil(1 << 20));
                     note(ui, &if ready > 0 { format!("{ready} of {} frames are ready and will be used. {size}.", end - start + 1) } else { format!("{size}. They do not fit, as the scene, size or quality is another one now.") });
-                    if ui.button("Delete these frames").on_hover_text("An export then starts from the beginning").clicked() {
+                    if ui.button("Delete these frames").on_hover_text("An export then starts from the beginning").clicked()
+                        && rfd::MessageDialog::new()
+                            .set_level(rfd::MessageLevel::Warning)
+                            .set_title("Delete these frames?")
+                            .set_description(format!("This deletes {all} finished frames ({} MB) from\n{}\n\nOther files in that folder stay.", bytes.div_ceil(1 << 20), folder.display()))
+                            .set_buttons(rfd::MessageButtons::YesNo)
+                            .show()
+                            == rfd::MessageDialogResult::Yes
+                    {
                         kept::forget(&folder);
+                        self.export.left = None;
                     }
                 }
             }
@@ -264,7 +304,7 @@ impl App {
         let (start, end) = self.export.range.unwrap_or((0, timeline::total_frames(&self.project) - 1));
         let mut job = Job { project: self.project.clone(), format, path, start, end, replace: export::Replace::Any, keep: None };
         // A scene never saved has no folder of its own yet.
-        job.keep = Some(kept::folder(self.path.as_ref().unwrap_or(&job.path)));
+        job.keep = Some(kept::folder(self.path.as_ref().unwrap_or(&job.path)).into());
         let there = match export::in_the_way(&job) {
             Ok(there) => there,
             Err(e) => return self.say(format!("Export failed: {e}"), true),

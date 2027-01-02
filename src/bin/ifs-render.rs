@@ -2,6 +2,7 @@
 
 use ifs_animator::graphics;
 use ifs_animator::export::{self, Format, Job, Progress};
+use ifs_animator::kept::Keep;
 use ifs_animator::render::{Gpu, Image, Options, Renderer};
 use ifs_animator::flower::{self, Colours};
 use ifs_animator::worlds::{Mirrors, Order, Pieces, Trails, World};
@@ -27,7 +28,8 @@ The output name decides what is written:
 -o can be given several times.
 
 An animation that is stopped keeps its finished frames in a folder beside the
-project or recipe. The same command then goes on from there.
+project or recipe, or else beside the output. The same command then goes on from
+there, with the same random scene where the code was left to chance.
 
 options:
   --scene NAME     use a built-in scene (see --list)
@@ -98,11 +100,12 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut card = Card { wanted: None, gpu: None };
     let mut recipe = None;
-    // Beside which file finished frames are kept.
+    // Beside which file finished frames are kept, and what to note there.
     let mut source = None;
+    let mut note = String::new();
     let (mut project, mut outputs, mut frame, mut range, mut size) = (None, vec![], 0u32, None, None);
     let (mut h265, mut transparent, mut sheet) = (false, false, false);
-    let (mut grown, mut order) = (None, Order::default());
+    let (mut grown, mut by_chance, mut order) = (None, false, Order::default());
     let pair = |s: &str, sep: char| -> Option<(u32, u32)> {
         let (a, b) = s.split_once(sep)?;
         Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
@@ -138,7 +141,8 @@ fn run() -> Result<(), String> {
             world if World::ALL.iter().any(|w| w.0.flag() == world) => {
                 order.world = World::ALL.iter().find(|w| w.0.flag() == world).expect("just found").0;
                 let code = value()?;
-                let seed = if code.eq_ignore_ascii_case("new") { Some(flower::new_seed()) } else { flower::seed(&code) };
+                by_chance = code.eq_ignore_ascii_case("new");
+                let seed = if by_chance { Some(flower::new_seed()) } else { flower::seed(&code) };
                 grown = Some(seed.ok_or(format!("{code} is not a code; use \"new\" or a code like 1A2B-3C4D-5E6F7"))?);
             }
             "--colours" | "--colors" => {
@@ -196,17 +200,33 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    // Only films are kept, so a picture never goes on from one.
+    let film = !sheet && outputs.iter().any(|o| matches!(format_of(o, h265), Ok(Some(_))));
     if let Some(path) = recipe {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-        let cooked = recipe::cook_for(&text, size).map_err(|e| format!("{path} has mistakes\n{e}"))?;
+        let mut cooked = recipe::cook_for(&text, size).map_err(|e| format!("{path} has mistakes\n{e}"))?;
+        if film && !cooked.codes.is_empty() {
+            let start = format!("recipe {} ", kept::mark(&format!("{size:?} {text}")));
+            if let Some(codes) = go_on(&kept::folder(Path::new(&path)), &start) {
+                let codes: Vec<String> = codes.split(' ').map(str::to_owned).collect();
+                cooked = recipe::cook_again(&text, size, &codes).map_err(|e| format!("{path} has mistakes\n{e}"))?;
+            }
+            note = start + &cooked.codes.join(" ");
+        }
         cooked.warnings.iter().for_each(|w| println!("warning: {w}"));
         let mut cooked = cooked.project;
         cooked.find_song(Path::new(&path).parent().unwrap_or(Path::new("")));
         project = Some(cooked);
         source = Some(PathBuf::from(path));
     }
-    if let Some(seed) = grown {
+    if let Some(mut seed) = grown {
         let world = order.world;
+        if film && by_chance {
+            let start = format!("world {} ", kept::mark(&format!("{size:?} {order:?}")));
+            let before = outputs.iter().find_map(|o| go_on(&kept::folder(o), &start));
+            seed = before.and_then(|code| flower::seed(&code)).unwrap_or(seed);
+            note = start + &flower::code(seed);
+        }
         println!("{} {}", world.label().to_lowercase(), flower::code(seed));
         for (given, name, owner) in [(order.closes, "--loop", World::Flower), (order.mirrors != Mirrors::Any, "--mirrors", World::Kaleidoscope), (order.pieces != Pieces::default(), "--pieces", World::Kaleidoscope), (!order.words.is_empty(), "--words", World::Kaleidoscope), (order.trails != Trails::default(), "--trails", World::Planets)] {
             if given && world != owner {
@@ -227,7 +247,29 @@ fn run() -> Result<(), String> {
     project.view.transparent_export |= transparent;
     project.sanitize();
 
-    outputs.into_iter().try_for_each(|output| write(&mut card, project.clone(), output, frame, range, h265, sheet, source.as_deref()))
+    outputs.into_iter().try_for_each(|output| write(&mut card, project.clone(), output, frame, range, h265, sheet, source.as_deref(), &note))
+}
+
+/// What an export that was stopped has noted, to go on with the same scene.
+fn go_on(folder: &Path, start: &str) -> Option<String> {
+    let (codes, frames) = kept::noted(folder, start)?;
+    eprintln!("note: this goes on with {codes}, of which {frames} frames are ready. For a new one, delete the folder {}.", folder.display());
+    Some(codes)
+}
+
+/// The kind of film that a name stands for, or none if it is something else.
+fn format_of(output: &Path, h265: bool) -> Result<Option<Format>, String> {
+    let ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    Ok(Some(match ext.as_str() {
+        "png" | "stl" | "obj" | "ply" | "ifs" | "json" => return Ok(None),
+        "mp4" if h265 => Format::H265,
+        "mp4" => Format::H264,
+        "webm" => Format::Webm,
+        "mov" => Format::ProRes,
+        "gif" => Format::Gif,
+        "" => Format::Sequence,
+        other => return Err(format!("cannot write .{other} files")),
+    }))
 }
 
 /// Six frames from start to end in one picture, with what can be measured.
@@ -278,7 +320,7 @@ fn contact_sheet(gpu: Arc<Gpu>, project: &Project, output: &Path) -> Result<(), 
     Ok(())
 }
 
-fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)>, h265: bool, sheet: bool, source: Option<&Path>) -> Result<(), String> {
+fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: Option<(u32, u32)>, h265: bool, sheet: bool, source: Option<&Path>, note: &str) -> Result<(), String> {
     let last = timeline::total_frames(&project) - 1;
     if output.extension().is_some_and(|e| e.eq_ignore_ascii_case("ifs") || e.eq_ignore_ascii_case("json")) {
         project.save(&output)?;
@@ -294,8 +336,9 @@ fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: 
     }
     let gpu = card.get()?;
     let ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let format = match ext.as_str() {
-        "png" | "stl" | "obj" | "ply" => {
+    let format = match format_of(&output, h265)? {
+        Some(format) => format,
+        None => {
             let mut r = Renderer::new(gpu);
             let (pose, mut o) = (timeline::pose_at(&project, frame.min(last)), export::options(&project));
             if ext != "png" {
@@ -321,13 +364,6 @@ fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: 
             println!("{}: {} copies, {} triangles", output.display(), stats.instances, stats.triangles);
             return Ok(());
         }
-        "mp4" if h265 => Format::H265,
-        "mp4" => Format::H264,
-        "webm" => Format::Webm,
-        "mov" => Format::ProRes,
-        "gif" => Format::Gif,
-        "" => Format::Sequence,
-        other => return Err(format!("cannot write .{other} files")),
     };
     let (start, end) = range.unwrap_or((0, last));
     if start > end || start > last {
@@ -337,12 +373,18 @@ fn write(card: &mut Card, project: Project, output: PathBuf, frame: u32, range: 
     let shown = progress.clone();
     let (over, waits) = std::sync::mpsc::channel::<()>();
     let teller = std::thread::spawn(move || {
+        let mut warned = false;
         while waits.recv_timeout(std::time::Duration::from_millis(500)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            if let Some(w) = shown.warning().filter(|_| !warned) {
+                eprintln!("\nnote: {w}");
+                warned = true;
+            }
             eprint!("\rframe {} / {}", shown.done.load(Relaxed), shown.total.load(Relaxed));
         }
     });
     let began = std::time::Instant::now();
-    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last), replace: export::Replace::Any, keep: source.map(kept::folder) }, &progress);
+    let keep = Keep { folder: kept::folder(source.unwrap_or(&output)), note: note.into() };
+    let message = export::run(gpu, &Job { project, format, path: output, start, end: end.min(last), replace: export::Replace::Any, keep: Some(keep) }, &progress);
     drop(over);
     let _ = teller.join();
     eprintln!();

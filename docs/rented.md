@@ -25,7 +25,10 @@ sudo apt-get install libvulkan1 ffmpeg
 ```
 
 The report must name your graphics card under *Vulkan* and say that it works. If it does not, take
-another machine before you copy anything to it.
+another machine before you copy anything to it. OpenGL may fail there, which does not matter.
+
+One measured example: on an RTX 5090, a heavy film of 1800 frames at 3840 x 1080 took 45 minutes. In
+a small size, single frames of it took 0.14 to 4 seconds there, and 12 to over 100 on a GeForce GT 710.
 
 ## Bring your project
 

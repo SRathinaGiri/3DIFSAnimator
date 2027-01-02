@@ -749,7 +749,7 @@ fn a_stopped_export_goes_on() {
     });
     let p = p.unwrap();
     let keep = ifs_animator::kept::folder(&dir.join("film.ifs"));
-    let job = |p: &Project, format, name: &str, keep: Option<&std::path::PathBuf>| Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 23, replace: Replace::Any, keep: keep.cloned() };
+    let job = |p: &Project, format, name: &str, keep: Option<&std::path::PathBuf>| Job { project: p.clone(), format, path: dir.join(name), start: 0, end: 23, replace: Replace::Any, keep: keep.cloned().map(Into::into) };
     export::run(r.gpu.clone(), &job(&p, Format::Sequence, "whole", None), &Progress::default()).unwrap();
     // Stopped after a few, whenever that is.
     let progress = export::start(r.gpu.clone(), job(&p, Format::Gif, "a.gif", Some(&keep)));

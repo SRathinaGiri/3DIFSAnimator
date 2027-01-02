@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  An open-source studio for procedural animation: turn any of 16 generated worlds into an animated
+  object, repeat it across a 3D pattern, and control how each object moves, appears and disappears.
+</p>
+
+<p align="center">
   <a href="https://github.com/SRathinaGiri/3DIFSAnimator/releases/latest"><img src="docs/cards/download.png" width="32%" alt="Download for Windows"></a>
   <a href="#features"><img src="docs/cards/features.png" width="32%" alt="Features"></a>
   <a href="#first-steps"><img src="docs/cards/first-steps.png" width="32%" alt="First steps"></a>
