@@ -176,7 +176,8 @@ ifs-render --castle new -o castle.mp4
 ifs-render --planets new --trails spirograph -o planets.mp4
 ```
 
-On Linux, `cargo build --release --no-default-features` builds only `ifs-render`, which needs neither
+For Linux, take the **linux-x64.tar.gz** from Releases, or build it with
+`cargo build --release --no-default-features`. It is only `ifs-render`, which needs neither
 a window nor sound. [Rendering on a rented graphics card](docs/rented.md) tells how to use it.
 
 ### Recipes

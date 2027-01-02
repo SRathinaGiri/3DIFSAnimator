@@ -86,7 +86,7 @@ any object. So do `Kaleidoscope`, `Planets`, `Rangoli`, `3D kolam`, `Snow crysta
 | `closes` | Flower: close again at the end |
 | `mirrors` | Kaleidoscope: Any, Round or Ball |
 | `pieces` | Kaleidoscope: only these inside, such as `["Hearts", "Rings"]`. Up to seven are all used; `--names` lists the 18, `[]` takes none if there are words or things |
-| `words` | Kaleidoscope: words that fall too, such as `"Giri, 2027"` |
+| `words` | Kaleidoscope: words that fall too, such as `"Hope, 2027"` |
 | `things` | Kaleidoscope: shapes that fall too, such as `["Gear", { "shape": { "type": "Skull" }, "colors": ["#ffffff", "#ffcc00", "#ff0000"] }]` |
 | `trails` | Planets: None, Tails, Spirograph or Strings |
 | `start`, `speed` | Second at which its own animation begins, and how fast it runs |

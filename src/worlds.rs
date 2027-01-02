@@ -582,12 +582,12 @@ mod tests {
     fn words_and_objects_fall_in_a_kaleidoscope() {
         let red = [[200, 0, 0]; 3];
         let gear = Thing { name: "1 Gear".into(), shape: Shape { kind: ShapeKind::Gear, structure: StructureKind::Menger, size_x: 40.0, guest: Some(Default::default()), ..Shape::default() }, colors: red };
-        let mut order = Order { words: " Giri, ,2027 ".into(), things: vec![gear.clone()], pieces: Pieces::named([]).unwrap(), ..Order::default() };
+        let mut order = Order { words: " Hope, ,2027 ".into(), things: vec![gear.clone()], pieces: Pieces::named([]).unwrap(), ..Order::default() };
         let p = kaleidoscope(4, &order, None);
         check(&p, "own pieces");
         let shapes: Vec<&Shape> = (0..=p.objects.len()).map(|n| p.shape_of(n)).collect();
         assert_eq!(shapes.iter().map(|s| s.kind).collect::<Vec<_>>(), [ShapeKind::Text, ShapeKind::Text, ShapeKind::Gear]);
-        assert_eq!((&*shapes[0].text.says, &*shapes[1].text.says), ("Giri", "2027"));
+        assert_eq!((&*shapes[0].text.says, &*shapes[1].text.says), ("Hope", "2027"));
         assert!(shapes.iter().all(|s| s.structure == StructureKind::Falling && s.guest.is_none() && (crate::ifs::half_size(s).max_element() - REACH).abs() < 0.01));
         assert_eq!(p.objects[1].colors, red);
         // Together with all others there is still room.

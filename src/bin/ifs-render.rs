@@ -46,7 +46,7 @@ options:
   --pieces LIST    for --kaleidoscope: only these inside, such as
                    \"hearts,flat stars\" (--names lists them), or none
   --words LIST     for --kaleidoscope: words of yours inside, such as
-                   \"Giri,2027\"
+                   \"Hope,2027\"
   --trails WHICH   for --planets: none, tails, spirograph or strings
   --sheet          with a .png, draw frames from the whole animation side by side
                    and report how well each one fills the picture

@@ -1231,9 +1231,9 @@ mod tests {
         let p = cook(r#"{"shape": {"guest": {"world": "Kaleidoscope", "pieces": ["hearts", "Rings"]}}}"#).unwrap().project;
         assert_eq!(p.shape.guest.unwrap().order.pieces.names(), ["Rings", "Hearts"]);
         assert!(cook(r#"{"shape": {"guest": {"world": "Kaleidoscope", "pieces": ["teapots"]}}}"#).unwrap_err().contains("no piece \"teapots\""));
-        let p = cook(r##"{"shape": {"guest": {"world": "Kaleidoscope", "words": "Giri, 2027", "things": ["Gear", {"shape": {"type": "Skull", "size": 3}, "colors": ["#cc0000", "#cc0000", "#cc0000"]}]}}}"##).unwrap().project;
+        let p = cook(r##"{"shape": {"guest": {"world": "Kaleidoscope", "words": "Hope, 2027", "things": ["Gear", {"shape": {"type": "Skull", "size": 3}, "colors": ["#cc0000", "#cc0000", "#cc0000"]}]}}}"##).unwrap().project;
         let order = p.shape.guest.unwrap().order;
-        assert_eq!((order.spoken(), order.things[0].shape.kind, order.things[1].shape.size_x), (vec!["Giri", "2027"], ShapeKind::Gear, 3.0));
+        assert_eq!((order.spoken(), order.things[0].shape.kind, order.things[1].shape.size_x), (vec!["Hope", "2027"], ShapeKind::Gear, 3.0));
         assert!(cook(r#"{"shape": {"guest": {"world": "Kaleidoscope", "things": ["Teapot"]}}}"#).is_err());
         let wrong = cook(r#"{"shape": {"guest": {"world": "Rose", "code": "rose", "sped": 2}}}"#).unwrap_err();
         for part in ["Kaleidoscope, Planets", "guest.code", "guest.sped"] {

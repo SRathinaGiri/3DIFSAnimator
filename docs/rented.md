@@ -16,9 +16,11 @@ quick on any card, and there saving the video takes as long as drawing it.
 
 ## Get it ready
 
+Download **linux-x64.tar.gz** from [Releases](https://github.com/SRathinaGiri/3DIFSAnimator/releases/latest)
+and unpack it with `tar xzf`. Then:
+
 ```
 sudo apt-get install libvulkan1 ffmpeg
-chmod +x ifs-render
 ./ifs-render --graphics-report
 ```
 

@@ -87,7 +87,7 @@ impl App {
         let own = order.own() > 0;
         let mut changed = pieces(ui, &mut order.pieces, own);
         heading(ui, "Your words inside");
-        let field = ui.add(TextEdit::singleline(&mut order.words).hint_text("Giri, 2027").desired_width(f32::INFINITY)).on_hover_text("They tumble with the other pieces. Put commas between them.");
+        let field = ui.add(TextEdit::singleline(&mut order.words).hint_text("Hope, 2027").desired_width(f32::INFINITY)).on_hover_text("They tumble with the other pieces. Put commas between them.");
         changed |= field.lost_focus();
         heading(ui, "Your objects inside");
         let mut gone = None;
